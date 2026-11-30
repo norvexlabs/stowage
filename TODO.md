@@ -682,27 +682,20 @@ Cloud alone proven.
 - **Yank freshness**: a yank writes a new signed manifest, but the earlier, un-yanked one stays
   validly signed, so someone with registry write access and without the key can re-tag it back.
   Needs a signed, expiring channel record (TUF-style timestamp) that installs check.
-- **Fewer attestation reads**: `ship`'s check that an artifact carries its SBOM reads and verifies
-  the whole attestation (an OS bundle's runs to MiB): read no predicate where presence alone
-  matters. (Signature checks already pass over the referrers cosign annotates with another
-  predicate; an unannotated SBOM bundle is still read up to 4 MiB.)
 - **Unsigned revisions slow `upgrade --version`**: an unsigned revision of V with unreadable
   signatures stops `upgrade --version` (fail closed), and V's revisions are checked one at a time,
   newest first, so many unsigned revisions make it slow: check them concurrently (bounded).
-- `ship` makes the installer image again on every run (payload, tar and gzip in memory, about
-  three copies of the executable) only to compare its digest with the published one, and twice
-  on a mutable re-push whose installer changed: stream it, or hash without compressing first.
-- `ship` checks signatures twice per artifact, and before signing a digest it just pushed:
-  skip the pre-check for fresh digests.
 - `docker save` writes gzip layers that `ship` decompresses and recompresses: export as OCI and
   push the layers as they are.
-- `releases` and pointer fallback read release manifests one at a time, and the fallback checks
-  each candidate's signatures one at a time: read and check concurrently
-  (bounded), and stop at a candidate's first missing signature.
+- `ship` compresses each platform's installer layer on every run (in parallel) only to compare the
+  installer's digest with the published one: keep the layers' sums between runs, keyed by what
+  they are made of.
+- `ship` checks a digest it just pushed for a signature before signing it: skip that check for a
+  fresh digest.
+- The pointer fallback (a yank's, a ship's of a yanked release) verifies each candidate whole, one
+  at a time: stop at a candidate's first missing signature.
 - `upgrade --version` reads every release manifest of the repository (8 at a time) to find one
   version: the channel's tag template, carried in the payload, would bound the reads to V's tags.
-- `planPinned` scans every source release for each pinned image: index the sources once.
-- `ship` reads the changelog section twice (graph and manifest): pass it through.
 
 - **No suite runs a failing start-first successor**: the quoting of its last lines is unit-tested
   against the engine's calls; an e2e case (a release whose new container exits) would prove it

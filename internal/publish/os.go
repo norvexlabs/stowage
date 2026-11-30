@@ -323,10 +323,6 @@ func (p *Publisher) buildOS(ctx context.Context, o ShipOptions, a *artifact, ima
 // the bundle's key, which covers everything it holds.
 func (p *Publisher) bundledCtl(o ShipOptions, key string, images, configs, manifests map[string]string) ([]byte, error) {
 	s := p.Project.Spec
-	text, _, err := p.Project.Changelog.Section(o.Version)
-	if err != nil {
-		return nil, fmt.Errorf("changelog: %w", err)
-	}
 	m := release.Manifest{
 		SchemaVersion:  release.SchemaVersion,
 		Name:           s.Name,
@@ -336,7 +332,7 @@ func (p *Publisher) bundledCtl(o ShipOptions, key string, images, configs, manif
 		Inputs:         key,
 		Scheme:         release.SchemeOf(s.Version.Scheme),
 		Artifacts:      release.Artifacts{Images: images, Configs: configs, Manifests: manifests},
-		Changelog:      release.Changelog{Project: text},
+		Changelog:      release.Changelog{Project: o.changelog},
 	}
 	man, err := m.EncodeBundled()
 	if err != nil {

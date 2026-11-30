@@ -101,6 +101,9 @@ type Graph struct {
 	Revision       int    `json:"revision"`
 	Channel        string `json:"channel"`
 	Nodes          []Node `json:"nodes"`
+	// Changelog is the project's changelog section the digests hashed: what the release manifest
+	// and the bundled installer record, so a provider read once cannot answer them otherwise.
+	Changelog string `json:"-"`
 }
 
 // Node returns the node with the given id.
@@ -315,6 +318,7 @@ func Build(p *project.Project, r Release) (*Graph, error) {
 	}
 	sort.Strings(deps)
 	g.Nodes = append(g.Nodes, Node{ID: KindRelease, Kind: KindRelease, Deps: deps, Inputs: all.Sum(), Fields: all.Fields()})
+	g.Changelog = text
 	return g, nil
 }
 

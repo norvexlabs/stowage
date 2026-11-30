@@ -3,6 +3,20 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.51.1]
+
+### Fixed
+
+- A ship asks a `command` changelog provider for the version's section once: the release records
+  the text its inputs cover, even from a provider that answers otherwise on a later call.
+
+### Changed
+
+- `ship` and `promote` are faster: each artifact's signature and SBOM attestation are checked once
+  within a ship, the release's installer images are compressed in parallel, a pinned image is looked
+  for once whatever the number of releases recording it, and the release manifests a ship,
+  `releases`, `yank` or `prune` lists are read concurrently.
+
 ## [0.51.0] - 2026-11-27
 
 ### Fixed

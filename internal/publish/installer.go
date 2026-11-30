@@ -22,6 +22,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/types"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/norvexlabs/stowage/internal/graph"
 	"github.com/norvexlabs/stowage/internal/installerbin"
@@ -211,24 +212,38 @@ func (p *Publisher) installerIndex(m *release.Manifest) (v1.ImageIndex, error) {
 		return nil, err
 	}
 	key := installerKey(appended.Bytes(), p.Installer)
+	// lastIndex is unlocked: installerIndex is called by Ship's one goroutine alone.
 	if p.lastIndex.idx != nil && p.lastIndex.key == key {
 		return p.lastIndex.idx, nil
 	}
-	var entries []mutate.IndexAddendum
-	for _, pl := range installerbin.Platforms {
+	// Each platform's layer is compressed once, on a core of its own: the images are independent
+	// and installerLayer's cache is locked. The index lists them in installerbin.Platforms' order.
+	// A platform that fails lets the others finish before its error returns (a ship then stops).
+	entries := make([]mutate.IndexAddendum, len(installerbin.Platforms))
+	insts := make([]*installerbin.Installer, len(installerbin.Platforms))
+	for i, pl := range installerbin.Platforms {
 		platform, err := v1.ParsePlatform(pl)
 		if err != nil {
 			return nil, err
 		}
-		inst := p.Installer[pl]
-		if inst == nil {
+		if insts[i] = p.Installer[pl]; insts[i] == nil {
 			return nil, fmt.Errorf("no installer for %s", pl)
 		}
-		img, err := p.installerImage(m, appended.Bytes(), inst, *platform)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", pl, err)
-		}
-		entries = append(entries, mutate.IndexAddendum{Add: img, Descriptor: v1.Descriptor{Platform: platform}})
+		entries[i].Descriptor = v1.Descriptor{Platform: platform}
+	}
+	var g errgroup.Group
+	for i, pl := range installerbin.Platforms {
+		g.Go(func() error {
+			img, err := p.installerImage(m, appended.Bytes(), insts[i], *entries[i].Descriptor.Platform)
+			if err != nil {
+				return fmt.Errorf("%s: %w", pl, err)
+			}
+			entries[i].Add = img
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 	idx := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, types.OCIImageIndex), entries...)
 	p.lastIndex.key, p.lastIndex.idx = key, idx

@@ -232,6 +232,10 @@ type env struct {
 	deletesMu sync.Mutex
 	deletes   map[string]int
 	getsOf    map[string]int
+	// pairReleaseReads holds each read of a release manifest by tag until two were in flight at
+	// once (or a second passed); maxReleaseReads is the most in flight.
+	pairReleaseReads              bool
+	releaseReads, maxReleaseReads atomic.Int32
 }
 
 // fakeSigner records signatures by digest reference.
@@ -251,6 +255,20 @@ type fakeSigner struct {
 	sboms, attest int
 	// platforms is the platform each SBOM made was read for, by digest reference.
 	platforms map[string]string
+	// verifies and reads count the signature checks and the attestation reads, by digest
+	// reference.
+	countMu         sync.Mutex
+	verifies, reads map[string]int
+}
+
+// count adds one to m[d], made when nil.
+func (f *fakeSigner) count(m *map[string]int, d name.Digest) {
+	f.countMu.Lock()
+	defer f.countMu.Unlock()
+	if *m == nil {
+		*m = map[string]int{}
+	}
+	(*m)[d.String()]++
 }
 
 func (f *fakeSigner) SBOM(_ context.Context, d name.Digest, platform string) ([]byte, error) {
@@ -293,6 +311,7 @@ func (f *fakeSigner) Attest(_ context.Context, d name.Digest, doc []byte) error 
 }
 
 func (f *fakeSigner) Attestation(_ context.Context, d name.Digest) ([]byte, error) {
+	f.count(&f.reads, d)
 	if f.down || (f.downOn != "" && strings.Contains(d.String(), f.downOn)) {
 		return nil, errors.New("registry unreachable")
 	}
@@ -318,6 +337,7 @@ func (f *fakeSigner) Sign(_ context.Context, d name.Digest) error {
 }
 
 func (f *fakeSigner) Verify(_ context.Context, d name.Digest) error {
+	f.count(&f.verifies, d)
 	if f.down || (f.downOn != "" && strings.Contains(d.String(), f.downOn)) {
 		return errors.New("registry unreachable")
 	}
@@ -408,6 +428,16 @@ func newEnv(t *testing.T) *env {
 		}
 		if r.Method == http.MethodPut || r.Method == http.MethodPost {
 			e.writes.Add(1)
+		}
+		if e.pairReleaseReads && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "-release/manifests/") &&
+			!strings.Contains(r.URL.Path, "/manifests/sha256:") {
+			n := e.releaseReads.Add(1)
+			defer e.releaseReads.Add(-1)
+			for m := e.maxReleaseReads.Load(); n > m && !e.maxReleaseReads.CompareAndSwap(m, n); m = e.maxReleaseReads.Load() {
+			}
+			for deadline := time.Now().Add(time.Second); e.maxReleaseReads.Load() < 2 && time.Now().Before(deadline); {
+				time.Sleep(time.Millisecond)
+			}
 		}
 		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/manifests/") {
 			e.gets.Add(1)

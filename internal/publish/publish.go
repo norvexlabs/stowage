@@ -26,6 +26,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/norvexlabs/stowage/internal/digest"
 	"github.com/norvexlabs/stowage/internal/graph"
@@ -131,6 +132,16 @@ type Publisher struct {
 	layers struct {
 		sync.Mutex
 		of map[[sha256.Size]byte]layerSums
+	}
+	// trusted is, by repo@digest, what the running ship found signed (verify) and the SBOM it
+	// found attested by a trusted key (attestation): a positive answer holds for the ship, so each
+	// artifact's signatures and attestation are read and checked once there — not again by the
+	// release's verification or the audit gate. A negative answer or a failure is never kept; nil
+	// maps (outside a ship) keep nothing, so every other command reads the registry each time.
+	trusted struct {
+		sync.Mutex
+		signed   map[string]bool
+		attested map[string][]byte
 	}
 	Now func() time.Time
 	Log io.Writer
@@ -413,7 +424,7 @@ func (p *Publisher) auditGate(ctx context.Context, m *release.Manifest, policy *
 			targets = append(targets, t)
 		}
 	}
-	rep, err := sbom.Audit(ctx, p.Signer.Attestation, *p.Scan, targets, p.logf)
+	rep, err := sbom.Audit(ctx, p.attestation, *p.Scan, targets, p.logf)
 	if err != nil {
 		return "", err
 	}
@@ -466,6 +477,45 @@ func (p *Publisher) auditGate(ctx context.Context, m *release.Manifest, policy *
 // signed reports whether the project signs its releases.
 func (p *Publisher) signed() bool { return p.Project.Spec.Signs() }
 
+// verify is p.Signer.Verify, its nil answer kept for the running ship (trusted).
+func (p *Publisher) verify(ctx context.Context, d name.Digest) error {
+	p.trusted.Lock()
+	ok := p.trusted.signed[d.String()]
+	p.trusted.Unlock()
+	if ok {
+		return nil
+	}
+	if err := p.Signer.Verify(ctx, d); err != nil {
+		return err
+	}
+	p.trusted.Lock()
+	if p.trusted.signed != nil {
+		p.trusted.signed[d.String()] = true
+	}
+	p.trusted.Unlock()
+	return nil
+}
+
+// attestation is p.Signer.Attestation, a document it returns kept for the running ship (trusted).
+func (p *Publisher) attestation(ctx context.Context, d name.Digest) ([]byte, error) {
+	p.trusted.Lock()
+	doc, ok := p.trusted.attested[d.String()]
+	p.trusted.Unlock()
+	if ok {
+		return doc, nil
+	}
+	doc, err := p.Signer.Attestation(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	p.trusted.Lock()
+	if p.trusted.attested != nil {
+		p.trusted.attested[d.String()] = doc
+	}
+	p.trusted.Unlock()
+	return doc, nil
+}
+
 // ensureSigned signs d unless a trusted key already has, so a re-ship adds no signature, then
 // checks the new signature verifies with a trusted key — before the caller moves any tag to d.
 func (p *Publisher) ensureSigned(ctx context.Context, d name.Digest) error {
@@ -475,7 +525,7 @@ func (p *Publisher) ensureSigned(ctx context.Context, d name.Digest) error {
 	if p.Signer == nil {
 		return errors.New("signing is configured and no signer is set: refusing to publish an unsigned artifact")
 	}
-	err := p.Signer.Verify(ctx, d)
+	err := p.verify(ctx, d)
 	if err == nil {
 		return nil
 	}
@@ -485,7 +535,7 @@ func (p *Publisher) ensureSigned(ctx context.Context, d name.Digest) error {
 	if err := p.Signer.Sign(ctx, d); err != nil {
 		return fmt.Errorf("sign %s: %w", d, err)
 	}
-	if err := p.Signer.Verify(ctx, d); err != nil {
+	if err := p.verify(ctx, d); err != nil {
 		return fmt.Errorf("signed %s, and the signature does not verify (is the signing key's public half in signing.public_keys?): %w", d, err)
 	}
 	p.logf("signed %s", d)
@@ -499,21 +549,21 @@ func (p *Publisher) ensureSBOMOf(ctx context.Context, d, src name.Digest, what s
 	if !p.signed() {
 		return nil
 	}
-	_, err := p.Signer.Attestation(ctx, d)
+	_, err := p.attestation(ctx, d)
 	if err == nil {
 		return nil
 	}
 	if !errors.Is(err, ErrNoAttestation) {
 		return err
 	}
-	doc, err := p.Signer.Attestation(ctx, src)
+	doc, err := p.attestation(ctx, src)
 	if err != nil {
 		return fmt.Errorf("the SBOM of %s %s, for %s: %w", what, src, d, err)
 	}
 	if err := p.Signer.Attest(ctx, d, doc); err != nil {
 		return fmt.Errorf("attest the SBOM of %s: %w", d, err)
 	}
-	if _, err := p.Signer.Attestation(ctx, d); err != nil {
+	if _, err := p.attestation(ctx, d); err != nil {
 		return fmt.Errorf("attested the SBOM of %s, and the attestation does not read back by a trusted key: %w", d, err)
 	}
 	p.logf("attested the SBOM of %s (%s's)", d, what)
@@ -537,7 +587,7 @@ func (p *Publisher) ensureSBOM(ctx context.Context, d name.Digest, platform stri
 	if p.Signer == nil || p.SBOM == nil {
 		return errors.New("signing is configured and no signer or SBOM maker is set: refusing to publish an image without its SBOM")
 	}
-	_, err := p.Signer.Attestation(ctx, d)
+	_, err := p.attestation(ctx, d)
 	if err == nil {
 		return nil
 	}
@@ -551,7 +601,7 @@ func (p *Publisher) ensureSBOM(ctx context.Context, d name.Digest, platform stri
 	if err := p.Signer.Attest(ctx, d, doc); err != nil {
 		return fmt.Errorf("attest the SBOM of %s: %w", d, err)
 	}
-	if _, err := p.Signer.Attestation(ctx, d); err != nil {
+	if _, err := p.attestation(ctx, d); err != nil {
 		return fmt.Errorf("attested the SBOM of %s, and the attestation does not read back by a trusted key: %w", d, err)
 	}
 	p.logf("attested the SBOM of %s", d)
@@ -615,6 +665,8 @@ type ShipOptions struct {
 	// publishes the disks the release it promotes published. shapes.kairos.disks: always sets it
 	// for every ship but a promotion.
 	Disks bool
+	// changelog is the section the release's graph hashed (graph.Graph.Changelog), set by Ship.
+	changelog string
 }
 
 type imageAction int
@@ -638,6 +690,14 @@ type imagePlan struct {
 // Ship publishes the project's current tree as a release of the channel.
 func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 	s := p.Project.Spec
+	p.trusted.Lock()
+	p.trusted.signed, p.trusted.attested = map[string]bool{}, map[string][]byte{}
+	p.trusted.Unlock()
+	defer func() {
+		p.trusted.Lock()
+		p.trusted.signed, p.trusted.attested = nil, nil
+		p.trusted.Unlock()
+	}()
 	if p.signed() && p.Signer == nil {
 		return nil, errors.New("signing is configured and no signer is set: refusing to publish an unsigned release")
 	}
@@ -671,6 +731,7 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 		return nil, err
 	}
 	relNode, _ := g.Node(graph.KindRelease)
+	o.changelog = g.Changelog
 	// A promotion builds nothing: it carries what its release was built with.
 	untracked := ""
 	switch {
@@ -950,10 +1011,6 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 		}
 	}
 
-	text, _, err := p.Project.Changelog.Section(o.Version)
-	if err != nil {
-		return nil, fmt.Errorf("changelog: %w", err)
-	}
 	m := &release.Manifest{
 		SchemaVersion:  release.SchemaVersion,
 		Name:           s.Name,
@@ -967,7 +1024,7 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 		Scheme:         release.SchemeOf(s.Version.Scheme),
 		StowageVersion: p.StowageVersion,
 		Artifacts:      release.Artifacts{Images: images, Configs: configs, Manifests: manifests, OS: osDigest, Disks: disks, BootDisks: boot},
-		Changelog:      release.Changelog{Project: text},
+		Changelog:      release.Changelog{Project: g.Changelog},
 	}
 	if src := o.Promoted; src != nil {
 		m.Changelog = src.Manifest.Changelog
@@ -1291,18 +1348,17 @@ func (p *Publisher) planPinned(ctx context.Context, pl *imagePlan, repo string, 
 	if d != nil && !mutable {
 		return nil, fmt.Errorf("image %s: %s exists with another digest on an immutable channel", pl.image, pl.tag)
 	}
-	for _, src := range sources {
-		if src.Manifest.Artifacts.Images[pl.image] == want {
-			ref, err := p.Registry.Digest(repo, want)
-			if err != nil {
-				return nil, err
-			}
-			if h, err := p.Registry.Head(ctx, ref); err != nil {
-				return nil, err
-			} else if h != nil {
-				pl.action, pl.from = actRetag, ref
-				return pl, nil
-			}
+	// One digest is wanted: whether any source records it is one question, and one HEAD answers it.
+	if slices.ContainsFunc(sources, func(src *Ref) bool { return src.Manifest.Artifacts.Images[pl.image] == want }) {
+		ref, err := p.Registry.Digest(repo, want)
+		if err != nil {
+			return nil, err
+		}
+		if h, err := p.Registry.Head(ctx, ref); err != nil {
+			return nil, err
+		} else if h != nil {
+			pl.action, pl.from = actRetag, ref
+			return pl, nil
 		}
 	}
 	pl.action, pl.from = actCopy, ud
@@ -1542,7 +1598,7 @@ func (p *Publisher) verifyRelease(ctx context.Context, rel *Ref, tag string) err
 		if err != nil {
 			return err
 		}
-		if err := p.Signer.Verify(ctx, d); errors.Is(err, ErrUnsigned) {
+		if err := p.verify(ctx, d); errors.Is(err, ErrUnsigned) {
 			problems = append(problems, err.Error())
 		} else if err != nil {
 			return err
@@ -1750,6 +1806,9 @@ func (p *Publisher) scan(ctx context.Context, channel string) ([]*Ref, error) {
 	return p.scanReleases(ctx, channel, false)
 }
 
+// releaseReaders bounds the release manifests scanReleases reads at once.
+const releaseReaders = 8
+
 // scanReleases is scan; strict fails on a tag it does not read instead of skipping it, for a
 // caller that deletes what no release names.
 func (p *Publisher) scanReleases(ctx context.Context, channel string, strict bool) ([]*Ref, error) {
@@ -1768,22 +1827,32 @@ func (p *Publisher) scanReleases(ctx context.Context, channel string, strict boo
 	for _, r := range version.ReservedTags {
 		pointers[r] = true
 	}
+	tags = slices.DeleteFunc(tags, func(t string) bool { return pointers[t] })
+	// Read releaseReaders at a time, each answer in its tag's place, then judged in the listing's
+	// order, as one read after another would: a tag holding something this stowage does not read
+	// (another artifact, a newer manifest format) is skipped, so one stray tag cannot block every
+	// ship, yank and prune; any other failure to read fails the listing, so a release is never
+	// missed — the first in the listing's order, whichever read ended first.
+	refs, errs := make([]*Ref, len(tags)), make([]error, len(tags))
+	var g errgroup.Group
+	g.SetLimit(releaseReaders)
+	for i, t := range tags {
+		g.Go(func() error {
+			refs[i], errs[i] = p.readRelease(ctx, t)
+			return nil
+		})
+	}
+	_ = g.Wait() // each read's error is in errs
 	var out []*Ref
-	for _, t := range tags {
-		if pointers[t] {
-			continue
-		}
-		r, err := p.readRelease(ctx, t)
-		if err != nil {
-			// A tag holding something this stowage does not read (another artifact, a newer
-			// manifest format) is skipped, so one stray tag cannot block every ship, yank and
-			// prune; any failure to read fails the listing, so a release is never missed.
+	for i, t := range tags {
+		if err := errs[i]; err != nil {
 			if strict || !errors.Is(err, registry.ErrNotArtifact) {
 				return nil, err
 			}
 			p.logf("warning: skipping %s: %v", t, err)
 			continue
 		}
+		r := refs[i]
 		if r == nil || (channel != "" && r.Manifest.Channel != channel) || r.Manifest.Tag != t {
 			continue
 		}

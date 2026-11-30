@@ -94,5 +94,5 @@ backup. On Kubernetes
 A `command` provider answers per op: `version.get` → `{"version"}`; `scheme.validate`
 `{version}` → `{"valid", "reason"}`; `scheme.compare` `{a, b}` → `{"result": -1|0|1}`;
 `changelog.versions` → `{"versions": [...]}`; `changelog.section` `{version}` → `{"text"}` (exit 2:
-no section). Its config is `cmd` (required) and `timeout_s` (1 to 3600, default 30). It runs from the project root, and
+no section; a ship asks it once, and the release records that answer). Its config is `cmd` (required) and `timeout_s` (1 to 3600, default 30). It runs from the project root, and
 its stdout is capped at 1 MiB.

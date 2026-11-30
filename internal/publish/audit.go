@@ -23,7 +23,7 @@ func (p *Publisher) Audit(ctx context.Context, channel, v string, revision int, 
 	if err != nil {
 		return nil, err
 	}
-	rep, err := sbom.Audit(ctx, p.Signer.Attestation, s, targets, p.logf)
+	rep, err := sbom.Audit(ctx, p.attestation, s, targets, p.logf)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +47,7 @@ func (p *Publisher) ExportSBOMs(ctx context.Context, channel, v string, revision
 		return sbom.Index{}, err
 	}
 	m := r.Manifest
-	return sbom.Export(ctx, p.Signer.Attestation, targets, dir, sbom.Index{Project: m.Name, Version: m.ProjectVersion, Revision: m.Revision, Channel: m.Channel, Tag: m.Tag})
+	return sbom.Export(ctx, p.attestation, targets, dir, sbom.Index{Project: m.Name, Version: m.ProjectVersion, Revision: m.Revision, Channel: m.Channel, Tag: m.Tag})
 }
 
 // auditTargets are the artifacts of a that carry an SBOM, each image of the installer's index with

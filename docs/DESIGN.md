@@ -516,6 +516,10 @@ The release manifest is an OCI artifact, media type `application/vnd.stowage.rel
 A release shipped without disks records `"boot_disks": {"release": "<tag>", "stowage_version":
 "…", "disks": {…}}` in their place: the disk set its installs boot.
 
+A ship asks the changelog provider for the version's section once, as it builds the graph: the
+manifest's `changelog.project` and the OS bundle's `<short>-stow` record the text the inputs
+digests hashed, which a `command` provider answering otherwise on a later call cannot change.
+
 `ship` fills `images`, `installer`, `chart`, `os`, `disks` and `boot_disks` today; the Platform changelog and
 `compat` are filled as their phases land (§ 11), and a consumer must treat a missing one as "not
 published". `release_seq` is claimed from a per-channel record (`<prefix>/<name>-release-seq:<channel>`)
@@ -576,6 +580,10 @@ Off until the project configures a key (`signing: { provider: cosign-key, key: �
 - **Order**: an image is signed by digest before its tag moves; the release manifest is pushed by
   digest, signed, then tagged — so no tag of a signed project ever holds an unsigned artifact. A
   signature already made by a trusted key is not made again, which keeps `ship` idempotent.
+  Within one ship, a digest found signed, or its SBOM found attested, by a trusted key is not
+  checked again — not by the release's verification nor by the audit gate, which reads that
+  attestation as it was checked; a negative answer or a failure is never kept, and every other
+  command (`verify`, `audit`, `yank`, `prune`) reads the registry each time.
 - **What is signed**: every artifact an install pulls **and the release manifest** (the
   publisher's own bookkeeping, the `-release-seq` record, is not). The manifest signature is
   the root of trust: it pins every other digest, and every consumer pulls by digest only — so the
