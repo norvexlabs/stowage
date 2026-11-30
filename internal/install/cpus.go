@@ -16,7 +16,7 @@ const HostCoresVar = "STOWAGE_CPUS"
 func coreRequests(s *spec.Spec) []tune.CoreRequest {
 	var out []tune.CoreRequest
 	for _, name := range sortedKeys(s.Services) {
-		if svc := s.Services[name]; svc.CPUs > 0 {
+		if svc := s.Services[name]; svc.CPUs.Asked() {
 			out = append(out, tune.CoreRequest{Service: name, Cores: svc.CPUs, IRQ: svc.IRQ == spec.IRQOn})
 		}
 	}

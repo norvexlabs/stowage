@@ -135,6 +135,7 @@ func Run(root, specPath string, now time.Time) (*Result, error) {
 	l.composeLists()
 	l.vmSize()
 	l.vmCores()
+	l.coreShares()
 	l.tune()
 	l.host()
 	l.front()
@@ -969,26 +970,49 @@ func (l *linter) vmCores() {
 	if k == nil || k.Size == nil {
 		return
 	}
-	asked := 0
-	var names []string
-	for _, name := range slices.Sorted(maps.Keys(l.s.Services)) {
-		if n := l.s.Services[name].CPUs; n >= 1 && n <= MaxServiceCPUs {
-			asked += n
+	// asked are the cores the services ask on a VM of cpus CPUs, a share resolved on its cores
+	// beside CPU 0's, and the services asking them, a share's with what it resolves to.
+	asked := func(cpus int) (int, []string) {
+		total := 0
+		var names []string
+		for _, name := range slices.Sorted(maps.Keys(l.s.Services)) {
+			c := l.s.Services[name].CPUs
+			if _, bad := c.Problem(); bad != "" || !c.Asked() {
+				continue
+			}
+			n := c.Resolve(cpus - 1)
+			total += n
+			if c.Share() {
+				name += fmt.Sprintf(" (%d of cpus: %s)", n, c)
+			}
 			names = append(names, name)
 		}
-	}
-	if asked == 0 {
-		return
+		return total, names
 	}
 	say := func(m *spec.Machine, key string, f func(at, format string, args ...any)) bool {
-		if m == nil || m.CPUs < 1 || asked <= m.CPUs-1 {
+		if m == nil || m.CPUs < 1 {
 			return false
 		}
-		f("shapes.kairos.size."+key+".cpus", "%d: services.*.cpus (%s) ask %d whole cores, and a VM of %d CPUs has %d beside the one of CPU 0, which stays the host's: its start fails", m.CPUs, strings.Join(names, ", "), asked, m.CPUs, m.CPUs-1)
+		n, names := asked(m.CPUs)
+		if n <= m.CPUs-1 {
+			return false
+		}
+		f("shapes.kairos.size."+key+".cpus", "%d: services.*.cpus (%s) ask %d whole cores, and a VM of %d CPUs has %d beside the one of CPU 0, which stays the host's: its start fails", m.CPUs, strings.Join(names, ", "), n, m.CPUs, m.CPUs-1)
 		return true
 	}
 	if !say(k.Size.Min, "min", l.errf) {
 		say(k.Size.Recommended, "recommended", l.warnf)
+	}
+}
+
+// coreShares checks the services' shares of the host's cores together (spec.SharesProblem).
+func (l *linter) coreShares() {
+	cores := map[string]spec.Cores{}
+	for name, svc := range l.s.Services {
+		cores[name] = svc.CPUs
+	}
+	if msg := spec.SharesProblem(cores); msg != "" {
+		l.errf("services", "%s", msg)
 	}
 }
 

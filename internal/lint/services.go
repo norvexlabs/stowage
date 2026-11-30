@@ -14,21 +14,18 @@ import (
 	"github.com/norvexlabs/stowage/internal/spec"
 )
 
-// MaxServiceCPUs is the most whole cores a service is given (services.<name>.cpus).
-const MaxServiceCPUs = 64
-
 // serviceHost checks what a service asks of the host beyond its memory: its whole cores (an IRQ
 // posture needs them), its nftables table (a file of the project holding its table alone), its
 // address of its own on a NIC the release names, from an input, and how a start replaces it.
 func (l *linter) serviceHost(at, name string, svc spec.Service) {
 	l.serviceUpdate(at, name, svc)
-	if svc.CPUs != 0 && (svc.CPUs < 1 || svc.CPUs > MaxServiceCPUs) {
-		l.errf(at+".cpus", "%d: whole cores, 1 to %d", svc.CPUs, MaxServiceCPUs)
+	if k, msg := svc.CPUs.Problem(); msg != "" {
+		l.errf(at+".cpus"+k, "%s", msg)
 	}
 	switch svc.IRQ {
 	case "":
 	case spec.IRQOff, spec.IRQOn:
-		if svc.CPUs == 0 {
+		if !svc.CPUs.Asked() {
 			l.errf(at+".irq", "is about the service's cores: give it cpus")
 		}
 	default:

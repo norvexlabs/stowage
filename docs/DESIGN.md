@@ -2377,7 +2377,16 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   allocated, not named: a release cannot know a host's CPU ids, so the install gives whole cores
   from the top, a core's threads together, never CPU 0's (the host's timers and default interrupts),
   the same on every start and boot, and `tune` computes the same sets for the NICs' steering, with
-  no state between them. An interrupt is judged where it runs,
+  no state between them. A service's cores are a count or a share in the memory share's form
+  (`{percent, min, max}`), computed at each start on the cores beside CPU 0's — the ones a service
+  may take, so shares summing to 100 % fit without their floors — rounded down, never over the
+  percent asked, `min` (1 unset) winning: a release sized for its least VM and a large server is
+  one value. One rule (`spec.Cores.Resolve`) serves the start, the upgrade's check, `tune` and
+  lint, which computes each share on `size.min` and `size.recommended` as the install would. A
+  count stays a number in the payload's JSON, so a release's digest does not change with the form.
+  Left out: the NICs' NUMA node choosing a service's cores (no multi-socket host asks yet), and a
+  software mirror of the OS disk (Kairos installs on one device and its partition discovery does
+  not read md arrays, kairos-io/kairos#3870): a server's mirror is its controller's RAID volume. An interrupt is judged where it runs,
   its effective affinity, but the kernel moves an MSI interrupt only when it next fires: one that
   never fired (a virtio NIC's config interrupt) would keep its old CPUs for good, so when those lie
   outside the affinity asked it is judged by the one asked. One that fires is judged by its

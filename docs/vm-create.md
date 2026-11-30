@@ -293,7 +293,9 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   a terminal; refused on another platform) is the disk the OS installs on, wiped: a path under
   `/dev/` (letters, digits and `_ . : + @ / = -`, no `..`; a `/dev/disk/by-id/` path names it
   whatever the boot order), or `auto`, Kairos's choice: the largest disk, a data disk if it is the
-  largest. The seed then holds an install block, `install: {auto: true, device: <DISK>,
+  largest. It is one disk: Kairos installs on one device, never a software mirror of two, so a
+  server's redundancy for its OS is its controller's: a RAID 1 volume of its disk controller,
+  given as `--device` (its `/dev/disk/by-id/` path). The seed then holds an install block, `install: {auto: true, device: <DISK>,
   poweroff: true}`: the installer wipes the disk, installs the OS on it (the persistent partition
   the rest of the disk, which must hold the OS and the app's space, the steps' size) and powers
   the server off; the operator takes both sticks out and powers it on, and its first boot installs

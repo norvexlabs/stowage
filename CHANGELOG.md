@@ -3,6 +3,26 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.53.0]
+
+### Added
+
+- A service's cores as a share of the host's: `services.<name>.cpus: { percent: 50, min: 1, max: 8 }`
+  takes that percent of the host's cores beside CPU 0's at each start, rounded down, between its
+  `min` (1 when left out) and `max`, so a host given more cores gives the service more at its next
+  start, and `STOWAGE_CPUS` follows; `cpus: N` still pins N cores. Lint computes each share on the
+  Kairos shape's least and recommended VM, refuses a share's percent outside 1–100, a `min` or
+  `max` of 0 or over 64, a `min` over its `max`, and percents together over 100 (or one share alone at
+  100 %, uncapped, beside a fixed count); `tune` reports each service's cores as a start gives them, and
+  `k8s tune` prints a share for the chart's CPU requests. A release whose `cpus` lint refuses (one published without its lint) is refused by the
+  start and by an upgrade, whatever the host, and `tune` reports it `n/a`.
+
+### Changed
+
+- `examples/full`'s api takes half the host's cores as a share; its least VM is 3 CPUs.
+- The bare-metal docs say a server's OS mirror is its disk controller's RAID volume, given as
+  `--device`: Kairos installs on one disk, never a software mirror.
+
 ## [0.52.0] - 2026-11-30
 
 ### Added

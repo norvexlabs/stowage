@@ -848,12 +848,16 @@ func TestK8sTuneListsWhatTheKubeletMustAllow(t *testing.T) {
 		Power:      "performance",
 		Interfaces: map[string]spec.HostInterface{"uplink": {Primary: true, Reason: "out"}, "vpn0": {Kind: spec.InterfaceTUN, Forward: []string{"uplink"}, Reason: "the peers"}},
 	}
-	e.release.Spec.Services = map[string]spec.Service{"proxy": {HostNetwork: true, Transparent: []string{"vpn0"}}}
+	e.release.Spec.Services = map[string]spec.Service{"proxy": {HostNetwork: true, Transparent: []string{"vpn0"}}, "dns": {CPUs: spec.Cores{Count: 1}, IRQ: spec.IRQOn}, "api": {CPUs: spec.Cores{Percent: 50, Min: 1, Max: 8}}}
 	if err := e.installer(nil).K8sTune(); err != nil {
 		t.Fatal(err)
 	}
 	if out := e.out.String(); !strings.Contains(out, "  interface vpn0: a tun device its service opens (the host's network)   the peers\n    iptables -I FORWARD -i vpn0 -o <the NIC playing uplink> -j ACCEPT\n    iptables -I FORWARD -i <the NIC playing uplink> -o vpn0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n    ip6tables -I FORWARD -i vpn0 -o <the NIC playing uplink> -j ACCEPT\n") || !strings.Contains(out, `    nft: iifname "vpn0" meta l4proto { tcp, udp } socket transparent 1 accept`) {
 		t.Errorf("no forwarding nor interception:\n%s", out)
+	}
+	// A service's whole cores: a count as such, a share as written, the chart's requests sizing it.
+	if out := e.out.String(); !strings.Contains(out, "  service api: whole cores of its own as a share of the host's (cpus: { percent: 50, min: 1, max: 8 }), which Stowage does not compute for a node: set the chart's CPU requests and limits by hand to its percent of the node's cores beside CPU 0's, rounded down, within its min (1 unset) and max, the NICs' interrupts off them: the chart's pod") || !strings.Contains(out, "  service dns: 1 whole core of its own, the NICs' interrupts on them too: the chart's pod") {
+		t.Errorf("no services' cores:\n%s", out)
 	}
 	if out := e.out.String(); !strings.Contains(out, "every node (host)") || !strings.Contains(out, "  module ice: loaded at boot, a=x, b=1   the NIC\n  module irdma: blocked   the queues\n  package tcpdump (Debian's name)   capture\n") || !strings.Contains(out, "\n  kernel argument iommu=pt   DMA\n  kernel argument nosmt   one thread\n  sysctl vm.swappiness = 10   RAM\n  power performance: ") {
 		t.Errorf("%s", out)

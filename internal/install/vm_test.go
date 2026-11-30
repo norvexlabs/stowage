@@ -1237,7 +1237,7 @@ func TestEveryStartForwardsAndInterceptsOnTheRoles(t *testing.T) {
 			"uplink": {Primary: true},
 			"vpn0":   {Kind: spec.InterfaceTUN, Forward: []string{"uplink"}},
 		}}
-		s.Services = map[string]spec.Service{"proxy": {HostNetwork: true, Transparent: []string{"vpn0"}}, "api": {CPUs: 1}}
+		s.Services = map[string]spec.Service{"proxy": {HostNetwork: true, Transparent: []string{"vpn0"}}, "api": {CPUs: spec.Cores{Count: 1}}}
 	})
 	in := &Installer{R: r, O: Options{Dir: t.TempDir(), Firewall: filepath.Join(t.TempDir(), "nftables.d"), Host: host, Log: io.Discard}}
 	env := NewEnvFile()
@@ -1305,7 +1305,7 @@ func TestATunRolesDeviceIsItsRulesDevice(t *testing.T) {
 			"vpn0":   {Kind: spec.InterfaceTUN, Device: "ovl-0-0", Forward: []string{"uplink"}},
 		}}
 		s.L4.Routes = []spec.L4Route{{Name: "peer", Protocol: "udp", Port: 17008, Upstream: "api:17008", Interfaces: []string{"vpn0"}}}
-		s.Services = map[string]spec.Service{"proxy": {HostNetwork: true, Transparent: []string{"vpn0"}}, "api": {CPUs: 1}}
+		s.Services = map[string]spec.Service{"proxy": {HostNetwork: true, Transparent: []string{"vpn0"}}, "api": {CPUs: spec.Cores{Count: 1}}}
 	})
 	in := &Installer{R: r, O: Options{Dir: t.TempDir(), Firewall: filepath.Join(t.TempDir(), "nftables.d"), Host: host, Log: io.Discard}}
 	env := NewEnvFile()

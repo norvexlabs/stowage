@@ -266,8 +266,9 @@ type Service struct {
 	// Memory is its share of the host's RAM (Docker and the VM): the percent of it its memory
 	// limit is, capped at the share's maximum, never below the limit its compose file sets.
 	Memory *Share `yaml:"memory"`
-	// CPUs are the whole cores it runs on alone, which the install picks from the host's.
-	CPUs int `yaml:"cpus"`
+	// CPUs are the whole cores it runs on alone, a count or a share of the host's, which the
+	// install picks from the host's at each start.
+	CPUs Cores `yaml:"cpus"`
 	// IRQ is where the host's NICs' interrupts and receive steering go: off its cores (off, the
 	// default) or on them too (on).
 	IRQ string `yaml:"irq"`

@@ -402,11 +402,11 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"set from a secret", []edit{{sp, `prompt: "Probe addresses ingest trusts, comma-separated (empty: none)", optional: true`, `prompt: "Probe addresses ingest trusts, comma-separated (empty: none)", optional: true, secret: true`}}, nil, "services.ingest.sets.trusted: TRUSTED_PROBES is secret"},
 		{"set from a mode's input", []edit{{sp, `prompt: "Probe addresses ingest trusts, comma-separated (empty: none)", optional: true`, `prompt: "Probe addresses ingest trusts, comma-separated (empty: none)", optional: true, when: tls`}}, nil, "services.ingest.sets.trusted: TRUSTED_PROBES is asked only when tls"},
 		{"set default", []edit{{sp, `prompt: "Probe addresses ingest trusts, comma-separated (empty: none)", optional: true`, `prompt: "Probe addresses ingest trusts, comma-separated (empty: none)", optional: true, default: "192.0.2.1; drop"`}}, nil, `services.ingest.sets.trusted: TRUSTED_PROBES's default: element "192.0.2.1; drop"`},
-		{"sets without a table", []edit{{sp, "api: { memory: { percent: 10, min: 256M }, feeds", "api: { memory: { percent: 10, min: 256M }, sets: { probes: TRUSTED_PROBES }, feeds"}}, nil, "services.api.sets: fills the sets of api's own table: give it nftables"},
+		{"sets without a table", []edit{{sp, "api: { memory: { percent: 10, min: 256M }, cpus", "api: { memory: { percent: 10, min: 256M }, sets: { probes: TRUSTED_PROBES }, cpus"}}, nil, "services.api.sets: fills the sets of api's own table: give it nftables"},
 		{"feeds empty", []edit{{sp, "feeds: [ingest]", "feeds: []"}}, nil, "services.api.feeds: is empty"},
 		{"feeds twice", []edit{{sp, "feeds: [ingest]", "feeds: [ingest, ingest]"}}, nil, "services.api.feeds[1]: ingest is given twice"},
 		{"feeds no table", []edit{{sp, "feeds: [ingest]", "feeds: [echo]"}}, nil, "services.api.feeds[0]: echo has no nftables table (services.echo.nftables)"},
-		{"flush_conntrack without a table", []edit{{sp, "api: { memory: { percent: 10, min: 256M }, feeds", "api: { memory: { percent: 10, min: 256M }, flush_conntrack: true, feeds"}}, nil, "services.api.flush_conntrack: api has no nftables table (services.api.nftables)"},
+		{"flush_conntrack without a table", []edit{{sp, "api: { memory: { percent: 10, min: 256M }, cpus", "api: { memory: { percent: 10, min: 256M }, flush_conntrack: true, cpus"}}, nil, "services.api.flush_conntrack: api has no nftables table (services.api.nftables)"},
 		{"feeds itself", []edit{{sp, "sets: { trusted: TRUSTED_PROBES }, flush", "sets: { trusted: TRUSTED_PROBES }, feeds: [ingest], flush"}}, nil, "services.ingest.feeds[0]: is ingest itself"},
 		{"transparent empty", []edit{{sp, "transparent: [vpn0]", "transparent: []"}}, nil, "services.vpn.transparent: is empty"},
 		{"transparent without a table", []edit{{sp, "nftables: deploy/vpn.nft, transparent", "transparent"}}, nil, "services.vpn.transparent: vpn's own table steers the traffic to its sockets: give it nftables"},
@@ -758,6 +758,13 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"ethtool feature", []edit{{sp, `features: { rx-gro-list: "off" }`, `features: { rx-gro-list: "maybe" }`}}, nil, `host.interfaces.edge.ethtool.features.rx-gro-list: "maybe": on or off`},
 		{"ethtool on a tun", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: tun, ethtool: { eee: \"off\" },"}}, nil, "host.interfaces.vpn0.ethtool: a tun device has no NIC's settings"},
 		{"service cpus", []edit{{sp, "echo: { cpus: 1, irq: on }", "echo: { cpus: 65, irq: on }"}}, nil, "services.echo.cpus: 65: whole cores, 1 to 64"},
+		{"service cpus share percent 0", []edit{{sp, "api: { memory: { percent: 10, min: 256M }, cpus: { percent: 50, min: 1, max: 8 }", "api: { memory: { percent: 10, min: 256M }, cpus: { percent: 0 }"}}, nil, "percent: 0: a whole percent of the host's cores beside the one of CPU 0, 1 to 100"},
+		{"service cpus share percent 101", []edit{{sp, "api: { memory: { percent: 10, min: 256M }, cpus: { percent: 50, min: 1, max: 8 }", "api: { memory: { percent: 10, min: 256M }, cpus: { percent: 101 }"}}, nil, "services.api.cpus.percent: 101: a whole percent"},
+		{"service cpus share min 65", []edit{{sp, "api: { memory: { percent: 10, min: 256M }, cpus: { percent: 50, min: 1, max: 8 }", "api: { memory: { percent: 10, min: 256M }, cpus: { percent: 50, min: 65 }"}}, nil, "services.api.cpus.min: 65: whole cores, 1 to 64"},
+		{"service cpus share max 65", []edit{{sp, "api: { memory: { percent: 10, min: 256M }, cpus: { percent: 50, min: 1, max: 8 }", "api: { memory: { percent: 10, min: 256M }, cpus: { percent: 50, max: 65 }"}}, nil, "services.api.cpus.max: 65: whole cores, 1 to 64"},
+		{"service cpus share min over max", []edit{{sp, "api: { memory: { percent: 10, min: 256M }, cpus: { percent: 50, min: 1, max: 8 }", "api: { memory: { percent: 10, min: 256M }, cpus: { percent: 50, min: 3, max: 2 }"}}, nil, "services.api.cpus.min: 3: over the share's max 2, which it would always win over"},
+		{"service cpus shares over 100", []edit{{sp, "echo: { cpus: 1, irq: on }", "echo: { cpus: { percent: 51 }, irq: on }"}}, nil, "services: the shares of the host's cores (api 50 %, echo 51 %) total 101 %, over 100: lower them"},
+		{"service cpus shares at 100 beside a count", []edit{{sp, "cpus: { percent: 50, min: 1, max: 8 }, feeds", "cpus: { percent: 100 }, feeds"}}, nil, "services: the shares of the host's cores (api 100 %) total 100 %, which leaves none for the cores echo ask (cpus: N): lower them"},
 		{"service irq", []edit{{sp, "echo: { cpus: 1, irq: on }", "echo: { cpus: 1, irq: maybe }"}}, nil, `services.echo.irq: "maybe": off`},
 		{"service irq without cpus", []edit{{sp, "echo: { cpus: 1, irq: on }", "echo: { irq: on }"}}, nil, "services.echo.irq: is about the service's cores: give it cpus"},
 		{"service of no compose service", []edit{{sp, "echo: { cpus: 1, irq: on }", "echoes: { cpus: 1 }"}}, nil, `services.echoes: service "echoes" is not in deploy/compose.yaml`},
@@ -2682,7 +2689,7 @@ func FuzzCheckL4Bind(f *testing.F) {
 // memShares is examples/full's services block, which gives two services a memory share.
 const memShares = `services:                                                      # what a compose service asks of the host, beyond its compose file
   postgres: { memory: { percent: 25, max: 16G } }              # percent of the host's RAM, recomputed at each start, capped at 16 GiB
-  api: { memory: { percent: 10, min: 256M }, feeds: [ingest], update: start-first, update_signal: SIGUSR2, update_socket: /run/atlas/handoff, update_ready: ready, update_decline_status: 75 }  # 10 % of the host's RAM, never under 256 MiB; feeds ingest's sets (a load of its table recreates it too); its new container healthy beside the old before the old stops; the old one told to go once the new one wrote ready; exit 75 asks for stop-first
+  api: { memory: { percent: 10, min: 256M }, cpus: { percent: 50, min: 1, max: 8 }, feeds: [ingest], update: start-first, update_signal: SIGUSR2, update_socket: /run/atlas/handoff, update_ready: ready, update_decline_status: 75 }  # 10 % of the host's RAM, never under 256 MiB; half the host's cores beside CPU 0's (1 to 8), recomputed at each start; feeds ingest's sets (a load of its table recreates it too); its new container healthy beside the old before the old stops; the old one told to go once the new one wrote ready; exit 75 asks for stop-first
 `
 
 // servicesBlock is examples/full's whole services block: its memory shares, then the services' cores,
@@ -2694,7 +2701,7 @@ const servicesBlock = memShares + `  echo: { cpus: 1, irq: on }                 
 `
 
 // vmSizeLine is examples/full's shapes.kairos.size.
-const vmSizeLine = "size: { min: { cpus: 2, memory: 2G, disk: 20G }, recommended: { cpus: 4, memory: 8G, disk: 40G } }"
+const vmSizeLine = "size: { min: { cpus: 3, memory: 2G, disk: 20G }, recommended: { cpus: 4, memory: 8G, disk: 40G } }"
 
 // The memory shares at their bounds are clean: 1 % and 90 % each, 90 % together (the errors
 // past them are TestEachRuleFiresOnFull's).
@@ -2719,7 +2726,7 @@ func TestMemoryShareMaxAndVMSizeBounds(t *testing.T) {
 		{memShares, "services:\n  api: { memory: { percent: 10, max: 256M } }\n", "  api:\n    image: ${STOWAGE_IMAGE_API}\n", "  api:\n    deploy: { replicas: \"4\" }\n    image: ${STOWAGE_IMAGE_API}\n"},
 		{memShares, "services:\n  postgres: { memory: { percent: 25, max: 512M } }\n", "    mem_limit: 256m ", "    scale: 2\n    mem_limit: 256m "},
 		{memShares, "services:\n  postgres: { memory: { percent: 25, max: 1536M } }\n", "    mem_limit: 256m ", "    mem_reservation: 1.5g\n    mem_limit: 256m "},
-		{vmSizeLine, "size: { min: { cpus: 2, memory: 1G, disk: 16G }, recommended: { cpus: 2, memory: 1G, disk: 16G } }"},
+		{vmSizeLine, "size: { min: { cpus: 3, memory: 1G, disk: 16G }, recommended: { cpus: 3, memory: 1G, disk: 16G } }"},
 		{vmSizeLine, "size: { recommended: { memory: 1025M } }"},
 	} {
 		root := testutil.CopyExample(t, "full")
@@ -3103,6 +3110,7 @@ func TestTheServicesCoresFitTheVM(t *testing.T) {
 		{"64", "size: { min: { memory: 2G } }", false, false},
 	} {
 		root := testutil.CopyExample(t, "full")
+		testutil.Edit(t, root, specFile, "cpus: { percent: 50, min: 1, max: 8 }, feeds", "feeds")
 		testutil.Edit(t, root, specFile, "echo: { cpus: 1, irq: on }", "echo: { cpus: "+c.cpus+", irq: on }")
 		testutil.Edit(t, root, specFile, vmSizeLine, c.size)
 		res := run(t, root)
@@ -3110,6 +3118,58 @@ func TestTheServicesCoresFitTheVM(t *testing.T) {
 		gotWarn := slices.ContainsFunc(res.Findings, func(f Finding) bool { return f.Severity == Warning && strings.Contains(f.Message, kept) })
 		if gotErr != c.err || gotWarn != c.warn || len(errorsOf(res)) > 0 && !c.err {
 			t.Errorf("cpus %s, %s: %+v", c.cpus, c.size, res.Findings)
+		}
+	}
+}
+
+// The shares' bounds on their clean side: percents together at 100 with no count beside them, and a
+// share's min and max at the most cores a service is given.
+func TestCoreSharesAtTheirBounds(t *testing.T) {
+	t.Parallel()
+	for _, e := range [][2]string{
+		{"echo: { cpus: 1, irq: on }", "echo: { cpus: { percent: 50 }, irq: on }"},
+		{"cpus: { percent: 50, min: 1, max: 8 }, feeds", "cpus: { percent: 50, min: 64, max: 64 }, feeds"},
+	} {
+		root := testutil.CopyExample(t, "full")
+		testutil.Edit(t, root, specFile, e[0], e[1])
+		if e[1] == "cpus: { percent: 50, min: 64, max: 64 }, feeds" {
+			testutil.Edit(t, root, specFile, vmSizeLine, "size: { recommended: { memory: 8G } }")
+		}
+		if errs := errorsOf(run(t, root)); len(errs) > 0 {
+			t.Errorf("%s: %v", e[1], errs)
+		}
+	}
+}
+
+// A share of the host's cores is resolved on the VM's size as the install resolves it, beside the
+// fixed counts: its min, a floor over its percent, and its max, a cap under it, each on both sides
+// of the VM's bound (examples/full: echo a core, api a share).
+func TestACoreShareFitsTheVM(t *testing.T) {
+	t.Parallel()
+	const kept = "beside the one of CPU 0, which stays the host's: its start fails"
+	for _, c := range []struct {
+		share, size string
+		err, warn   bool
+	}{
+		// 3 CPUs: 2 beside CPU 0's; 50 % of 2 is 1, the min 2 wins: echo's 1 and 2 are 3.
+		{"{ percent: 50, min: 2 }", "size: { min: { cpus: 3 }, recommended: { cpus: 4 } }", true, false},
+		// 4 CPUs: 3 beside; 50 % of 3 is 1, the min 2 wins: 3, which fits.
+		{"{ percent: 50, min: 2 }", "size: { min: { cpus: 4 }, recommended: { cpus: 4 } }", false, false},
+		// 4 CPUs: 3 beside; 100 % of 3 capped at 2: 3, which fits.
+		{"{ percent: 100, max: 2 }", "size: { recommended: { cpus: 4 } }", false, false},
+		// 3 CPUs: 2 beside; 100 % of 2 capped at 2: 3, over: a warning on recommended.
+		{"{ percent: 100, max: 2 }", "size: { recommended: { cpus: 3 } }", false, true},
+		// 5 CPUs: 4 beside; 75 % of 4 is 3: 4, which fits; 4 CPUs: 3 beside, 75 % of 3 is 2: 3, which fits.
+		{"{ percent: 75 }", "size: { min: { cpus: 4 }, recommended: { cpus: 5 } }", false, false},
+	} {
+		root := testutil.CopyExample(t, "full")
+		testutil.Edit(t, root, specFile, "cpus: { percent: 50, min: 1, max: 8 }, feeds", "cpus: "+c.share+", feeds")
+		testutil.Edit(t, root, specFile, vmSizeLine, c.size)
+		res := run(t, root)
+		gotErr := slices.ContainsFunc(errorsOf(res), func(e string) bool { return strings.Contains(e, kept) })
+		gotWarn := slices.ContainsFunc(res.Findings, func(f Finding) bool { return f.Severity == Warning && strings.Contains(f.Message, kept) })
+		if gotErr != c.err || gotWarn != c.warn || len(errorsOf(res)) > 0 && !c.err {
+			t.Errorf("cpus %s, %s: %+v", c.share, c.size, res.Findings)
 		}
 	}
 }

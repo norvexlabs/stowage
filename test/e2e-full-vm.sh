@@ -107,7 +107,7 @@ jq -e --arg u "$MAC_UPLINK" --arg e "$MAC_EDGE" '[.interfaces[] | {role, mac}] =
 jq -e '.await_given == ["SEARCH_KEY"] and (has("await_secrets") | not)' "$STATE/seed.json" >/dev/null ||
 	{ jq 'del(.host_key_private, .user_data)' "$STATE/seed.json"; fail "the seed does not say the first install waits for SEARCH_KEY"; }
 rm "$WORK/vm-answers.yaml"
-vm_vars 2 4096 20
+vm_vars 3 4096 20
 vm_apply "the machine"
 # On $V2's OS, past the switch, the first install waits for the key: none made yet.
 vm_await "${E2E_VM_WAIT:-60m}" 0 "$V2" power
@@ -367,7 +367,32 @@ tls_echo=$( (echo no-sni; sleep 2) | timeout 20 openssl s_client -connect "$IP:1
 grep -q ' no-sni$' <<<"$tls_echo" || { echo "$tls_echo"; fail "a client sending no server name did not get the route's certificate"; }
 if timeout 5 bash -c "exec 3<>/dev/tcp/$IP/17009" 2>/dev/null; then fail "the echo's plaintext port 17009 answers this host"; fi
 
-step "on the VM: a reboot loads the services' tables before Docker brings their containers back"
+# api_cores <n>: within 3 minutes (a boot's start recreates the api when its set changes), the api's
+# container runs on n whole cores (its cpuset, a core a CPU on this VM), their count in its
+# environment (STOWAGE_CPUS); and tune reports its set.
+api_cores() {
+	local id set env n deadline=$((SECONDS + 180))
+	while :; do
+		id=$(on_vm sudo docker ps -q --filter label=com.docker.compose.service=api | head -1)
+		set='' env='' n=0
+		if [[ -n $id ]]; then
+			set=$(on_vm sudo docker inspect -f '{{.HostConfig.CpusetCpus}}' "$id" || true)
+			# ssh joins its words for the VM's shell, which splits them again: a template of spaces goes quoted once more.
+			env=$(on_vm sudo docker inspect -f "'{{range .Config.Env}}{{println .}}{{end}}'" "$id" | sed -n 's/^STOWAGE_CPUS=//p' || true)
+			n=$(tr ',' '\n' <<<"$set" | grep -c . || true)
+		fi
+		[[ $n == "$1" && $env == "$1" ]] && break
+		((SECONDS < deadline)) || fail "the api runs on CPUs '$set' with STOWAGE_CPUS=$env (container '${id:-none}'), not $1 whole cores of its share"
+		sleep 10
+	done
+	on_vm at-stow tune 2>&1 | drained -qE "^ok +cpu service api cores +CPUs .* $1 whole cores? of the [0-9]+ beside CPU 0's" ||
+		{ on_vm at-stow tune 2>&1 | grep -i cores || true; fail "tune does not report the api's $1 cores"; }
+}
+
+step "on the VM: the api's share of the cores (services.api.cpus) on 3 CPUs: 1 of the 2 beside CPU 0's"
+api_cores 1
+
+step "on the VM: powered off and given 5 CPUs, a boot loads the services' tables before Docker brings their containers back, the api's share now 2 cores"
 # The first boot switched to $V2's OS on trial, the install made over SSH after the health gate:
 # the gate marked it good, or this reboot would fall back to $V1's OS, which refuses the install.
 marks=$(on_vm sudo cat /run/initramfs/cos-state/boot_assessment 2>&1) || fail "the boot assessment does not read: $marks"
@@ -378,10 +403,18 @@ if grep -q '^boot_assessment_tentative=yes' <<<"$marks"; then
 	fail "the boot is still on trial before the reboot: the next boot would fall back to $V1's OS"
 fi
 boot=$(boot_id)
-on_vm sudo systemctl reboot >/dev/null 2>&1 || true
+on_vm sudo systemctl poweroff >/dev/null 2>&1 || true
+deadline=$((SECONDS + 300))
+until [[ $(vm_state) == STOPPED ]]; do
+	((SECONDS < deadline)) || fail "the VM did not power off"
+	sleep 5
+done
+# The root's cores changed in place (truenas_vm's update), applied at the start its power button makes.
+vm_vars 5 4096 20
+vm_apply "the machine at 5 CPUs"
 deadline=$((SECONDS + 900))
 until [[ $(boot_id 2>/dev/null) != "$boot" ]] && [[ $(on_vm systemctl is-active atlas.service 2>/dev/null) == active ]]; do
-	((SECONDS < deadline)) || { on_vm sudo journalctl -b -u atlas.service --no-pager 2>&1 | tail -40; fail "the VM did not come back from its reboot"; }
+	((SECONDS < deadline)) || { on_vm sudo journalctl -b -u atlas.service --no-pager 2>&1 | tail -40; fail "the VM did not boot again at 5 CPUs"; }
 	sleep 10
 done
 on_vm sudo journalctl -b -u atlas-tables.service --no-pager >"$WORK/tables.log" 2>&1 || true
@@ -390,6 +423,8 @@ tables=$(on_vm systemctl show -p ExecMainExitTimestampMonotonic --value atlas-ta
 docker=$(on_vm systemctl show -p ExecMainStartTimestampMonotonic --value docker.service)
 ((tables > 0 && tables <= docker)) || fail "the tables loaded at $tables µs, after Docker started at $docker µs (since boot)"
 on_vm sudo nft list table inet vpn | drained -q 'tproxy to :17008' || fail "the vpn table is not loaded after the reboot"
+[[ $(on_vm nproc) == 5 ]] || fail "the VM booted with $(on_vm nproc) CPUs, not the 5 the root gives it"
+api_cores 2
 
 step "on the VM: what the project asks of its host (host): kernel modules, packages, kernel arguments, settings, power"
 on_vm test -d /sys/module/tcp_diag || fail "tcp_diag is not loaded at boot"

@@ -1804,7 +1804,7 @@ func TestAnUpgradeRefusesCoresTheHostLacks(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := testRelease(t, "2.0.0")
-		r.Spec.Services = map[string]spec.Service{"echo": {CPUs: cpus}}
+		r.Spec.Services = map[string]spec.Service{"echo": {CPUs: spec.Cores{Count: cpus}}}
 		d := &fakeDocker{}
 		dockerInfo(d, info)
 		in := &Installer{R: r, O: Options{Docker: d, Log: io.Discard}}
@@ -1824,6 +1824,14 @@ func TestAnUpgradeRefusesCoresTheHostLacks(t *testing.T) {
 	err := check(3, engine, true)
 	if err == nil || !strings.Contains(err.Error(), "2.0.0 cannot run here, and nothing was changed: services.*.cpus: echo ask 3 whole cores, and this host has 2 beside the one of CPU 0") {
 		t.Errorf("3 cores of 3: %v", err)
+	}
+	// A count lint refuses (a payload it did not judge): the release's spec to fix, not the host.
+	var refused Refused
+	if err := check(-1, engine, true); !errors.As(err, &refused) || !strings.Contains(err.Error(), "2.0.0 cannot run on any host, and nothing was changed: services.echo.cpus: -1: whole cores, 1 to 64") || refused.Fix != "a release whose spec lint accepts (services.<name>.cpus)" {
+		t.Errorf("a refused count: %v (%+v)", err, refused)
+	}
+	if err := check(3, engine, true); !errors.As(err, &refused) || refused.Fix != "give the host the cores the services ask (services.<name>.cpus)" {
+		t.Errorf("a host of too few cores: %+v", refused)
 	}
 	if err := check(3, engine, false); err != nil {
 		t.Errorf("no host to read: %v", err)
@@ -1847,7 +1855,7 @@ func TestAnUpgradeRefusesCoresTheHostLacks(t *testing.T) {
 		return nil, false, nil
 	}}
 	r := testRelease(t, "2.0.0")
-	r.Spec.Services = map[string]spec.Service{"echo": {CPUs: 64}}
+	r.Spec.Services = map[string]spec.Service{"echo": {CPUs: spec.Cores{Count: 64}}}
 	if err := (&Installer{R: r, O: Options{Docker: d, Log: io.Discard, Tune: fakeTune(root, 0)}}).coresUpgrade(context.Background()); err != nil {
 		t.Errorf("Docker Desktop stopped: %v", err)
 	}

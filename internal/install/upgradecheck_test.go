@@ -759,7 +759,7 @@ func TestACrossingFromACrossedInstallHintsUnorderedUnderACommandScheme(t *testin
 func TestUpgradeRefusesCoresTheVMLacksBeforeWritingTheOS(t *testing.T) {
 	t.Parallel()
 	p := vmPublished(t, spec.Provider{Name: "none"}, nil)
-	p.releaseOf("2.0.0", func(s *spec.Spec) { s.Services = map[string]spec.Service{"api": {CPUs: 2}} })
+	p.releaseOf("2.0.0", func(s *spec.Spec) { s.Services = map[string]spec.Service{"api": {CPUs: spec.Cores{Count: 2}}} })
 	root := tuneRoot(t)
 	if err := os.MkdirAll(filepath.Join(root, "sys/devices/system/cpu"), 0o755); err != nil {
 		t.Fatal(err)

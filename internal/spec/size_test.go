@@ -140,3 +140,106 @@ func TestVMSizeDecodes(t *testing.T) {
 		t.Errorf("1 CPU: %v", err)
 	}
 }
+
+// A service's cores read as a count or as a share of the host's; a share's keys are checked as the
+// memory share's, and a stated key of none (0, empty) is refused rather than read as none.
+func TestCoresForms(t *testing.T) {
+	t.Parallel()
+	s, err := Parse([]byte(base + "services:\n  db: { cpus: 2 }\n  api: { cpus: { percent: 50, min: 1, max: 8 } }\n  web: { cpus: { percent: 25 } }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if db, api, web := s.Services["db"].CPUs, s.Services["api"].CPUs, s.Services["web"].CPUs; db != (Cores{Count: 2}) || api != (Cores{Percent: 50, Min: 1, Max: 8}) || web != (Cores{Percent: 25}) || db.Share() || !api.Share() {
+		t.Errorf("cores: %+v %+v %+v", db, api, web)
+	}
+	if got := s.Services["api"].CPUs.String(); got != "{ percent: 50, min: 1, max: 8 }" {
+		t.Errorf("as written: %s", got)
+	}
+	for in, want := range map[string]string{
+		"{ percent: 50, maximum: 8 }": "field maximum not found in a share of the host's cores",
+		"{ min: 2 }":                  "a share of the host's cores states its percent",
+		"{ percent: 0 }":              "percent: 0: a whole percent of the host's cores beside the one of CPU 0, 1 to 100",
+		"{ percent: }":                "percent: empty: a whole percent",
+		"{ percent: 50, min: 0 }":     "min: 0: at least 1 whole core; leave min out for none",
+		"{ percent: 50, max: }":       "max: empty: at least 1 whole core; leave max out for none",
+		"[2]":                         "a number of whole cores, or a share of the host's",
+		"two":                         "cannot unmarshal",
+	} {
+		if _, err := Parse([]byte(base + "services:\n  db: { cpus: " + in + " }\n")); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", in, err, want)
+		}
+	}
+}
+
+// The payload's spec is JSON: a count stays its number (a release's digest unchanged by the share's
+// form), a share writes the keys it states, both read back, and an unknown field is refused.
+func TestCoresJSON(t *testing.T) {
+	t.Parallel()
+	in := map[string]Cores{"api": {Percent: 50, Min: 1, Max: 8}, "db": {Count: 2}, "web": {Percent: 25}}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"api":{"Percent":50,"Min":1,"Max":8},"db":2,"web":{"Percent":25}}`; string(raw) != want {
+		t.Errorf("%s, want %s", raw, want)
+	}
+	var back map[string]Cores
+	if err := json.Unmarshal(raw, &back); err != nil || back["api"] != in["api"] || back["db"] != in["db"] || back["web"] != in["web"] {
+		t.Errorf("%+v, %v", back, err)
+	}
+	if err := json.Unmarshal([]byte(`{"db":{"Percent":25,"Maximum":1}}`), &back); err == nil || !strings.Contains(err.Error(), "Maximum") {
+		t.Errorf("an unknown field: %v", err)
+	}
+}
+
+// Resolve on each side of its bounds: the percent rounded down, the max a cap, the min (1 unset) a
+// floor that wins over the max, a count whatever the host.
+func TestCoresResolve(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		c          Cores
+		free, want int
+	}{
+		{Cores{Count: 3}, 1, 3},
+		{Cores{Count: 3}, 63, 3},
+		{Cores{Percent: 50}, 3, 1},
+		{Cores{Percent: 50}, 4, 2},
+		{Cores{Percent: 50}, 1, 1},
+		{Cores{Percent: 50}, 0, 1},
+		{Cores{Percent: 100, Max: 2}, 2, 2},
+		{Cores{Percent: 100, Max: 2}, 3, 2},
+		{Cores{Percent: 50, Min: 2}, 3, 2},
+		{Cores{Percent: 50, Min: 2}, 6, 3},
+		{Cores{Percent: 50, Min: 4, Max: 4}, 2, 4},
+		{Cores{Percent: 50, Min: 1, Max: 8}, 63, 8},
+		{Cores{Percent: 100}, 127, 127},
+	} {
+		if got := c.c.Resolve(c.free); got != c.want {
+			t.Errorf("%+v on %d: %d, want %d", c.c, c.free, got, c.want)
+		}
+	}
+}
+
+// The shares' sum rules on each side: over 100 refused, 100 alone fits; one share alone at 100 with
+// no max beside a count fits no host (refused), but capped, or split among shares that round down,
+// it may (not refused).
+func TestSharesProblem(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		cores map[string]Cores
+		want  string
+	}{
+		{map[string]Cores{"a": {Percent: 50}, "b": {Percent: 51}}, "the shares of the host's cores (a 50 %, b 51 %) total 101 %, over 100: lower them"},
+		{map[string]Cores{"a": {Percent: 50}, "b": {Percent: 50}}, ""},
+		{map[string]Cores{"a": {Percent: 100}, "e": {Count: 1}}, "the shares of the host's cores (a 100 %) total 100 %, which leaves none for the cores e ask (cpus: N): lower them"},
+		{map[string]Cores{"a": {Percent: 100, Max: 2}, "e": {Count: 1}}, ""},
+		{map[string]Cores{"a": {Percent: 50}, "b": {Percent: 50}, "e": {Count: 1}}, ""},
+		{map[string]Cores{"a": {Percent: 99}, "e": {Count: 1}}, ""},
+		{map[string]Cores{"a": {Percent: 100}}, ""},
+		{map[string]Cores{"a": {Percent: 150}, "e": {Count: 1}}, ""},
+	} {
+		if got := SharesProblem(c.cores); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.cores, got, c.want)
+		}
+	}
+}

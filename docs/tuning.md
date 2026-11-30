@@ -136,7 +136,11 @@ with `tune` and neither a `docker` nor a `kairos` shape.
   install's record does not read (…): the NICs it names are not known (run as root)`), never
   advice for no NIC named. And under `services.<name>.cpus` (`irq: off`), on any profile, the NICs'
   interrupts (and, with the network profile, RPS) steer off those cores (an interrupt that reaches one is `differs`), and a
-  running `irqbalance` is `advice` (`IRQBALANCE_BANNED_CPULIST=…`).
+  running `irqbalance` is `advice` (`IRQBALANCE_BANNED_CPULIST=…`). Each such service's cores are
+  reported as a start gives them on this host (`ok  cpu service <name> cores  CPUs <set> → N whole
+  cores …, given by each start`, a share computed here), and services asking more cores than the
+  host has beside CPU 0's as `advice` (`cpu services' cores`: the start refuses this host, and no
+  apply gives it cores).
   And on a Docker host each service's nftables table is `advice` (`nftables table inet <name>`),
   which `--print` prints after the files (`not written: load it with nft -f <file>, the host's
   firewall is its operator's`; once consented, `loaded by each start: tune --apply consented`) (consented and applied by a start as root,

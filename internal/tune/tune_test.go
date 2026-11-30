@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/norvexlabs/stowage/internal/spec"
 )
 
 func host(memMiB uint64, cpus int) Host {
@@ -1520,7 +1522,7 @@ func TestTheNICsInterruptsLeaveTheServicesCores(t *testing.T) {
 		write(t, s.Root, "sys/devices/system/cpu/cpu"+strconv.Itoa(cpu)+"/topology/core_id", strconv.Itoa(cpu)+"\n")
 		write(t, s.Root, "sys/devices/system/cpu/cpu"+strconv.Itoa(cpu)+"/topology/physical_package_id", "0\n")
 	}
-	s.ServiceCores = []CoreRequest{{Service: "proxy", Cores: 2}}
+	s.ServiceCores = []CoreRequest{{Service: "proxy", Cores: spec.Cores{Count: 2}}}
 	for irq, eff := range map[string]string{"24": "2", "25": "3"} {
 		write(t, s.Root, "sys/class/net/eth0/device/msi_irqs/"+irq, "msix\n")
 		write(t, s.Root, "proc/irq/"+irq+"/smp_affinity_list", "0-3\n")
@@ -1657,7 +1659,7 @@ func TestAnInterruptQuietSinceItsMoveIsJudgedByTheCPUAsked(t *testing.T) {
 		write(t, s.Root, "sys/devices/system/cpu/cpu"+strconv.Itoa(cpu)+"/topology/core_id", strconv.Itoa(cpu)+"\n")
 		write(t, s.Root, "sys/devices/system/cpu/cpu"+strconv.Itoa(cpu)+"/topology/physical_package_id", "0\n")
 	}
-	s.ServiceCores = []CoreRequest{{Service: "proxy", Cores: 2}}
+	s.ServiceCores = []CoreRequest{{Service: "proxy", Cores: spec.Cores{Count: 2}}}
 	for irq, eff := range map[string]string{"24": "2", "25": "3"} {
 		write(t, s.Root, "sys/class/net/eth0/device/msi_irqs/"+irq, "msix\n")
 		write(t, s.Root, "proc/irq/"+irq+"/smp_affinity_list", "0-3\n")
@@ -1699,7 +1701,7 @@ func TestTheCountsAreReadAfterTheAffinityIsWritten(t *testing.T) {
 		write(t, s.Root, "sys/devices/system/cpu/cpu"+strconv.Itoa(cpu)+"/topology/core_id", strconv.Itoa(cpu)+"\n")
 		write(t, s.Root, "sys/devices/system/cpu/cpu"+strconv.Itoa(cpu)+"/topology/physical_package_id", "0\n")
 	}
-	s.ServiceCores = []CoreRequest{{Service: "proxy", Cores: 2}}
+	s.ServiceCores = []CoreRequest{{Service: "proxy", Cores: spec.Cores{Count: 2}}}
 	write(t, s.Root, "sys/class/net/eth0/device/msi_irqs/24", "msix\n")
 	write(t, s.Root, "proc/irq/24/effective_affinity_list", "2\n")
 	write(t, s.Root, "sys/kernel/irq/24/per_cpu_count", "before\n")
@@ -1875,21 +1877,67 @@ func TestASharedRecordIsTheDefault(t *testing.T) {
 func TestAllocateGivesWholeCoresFromTheTop(t *testing.T) {
 	t.Parallel()
 	cores := [][]int{{0, 4}, {1, 5}, {2, 6}, {3, 7}}
-	got, err := Allocate([]CoreRequest{{Service: "proxy", Cores: 2}, {Service: "dns", Cores: 1, IRQ: true}}, cores)
+	got, err := Allocate([]CoreRequest{{Service: "proxy", Cores: spec.Cores{Count: 2}}, {Service: "dns", Cores: spec.Cores{Count: 1}, IRQ: true}}, cores)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(got["dns"], []int{3, 7}) || !slices.Equal(got["proxy"], []int{1, 2, 5, 6}) {
 		t.Errorf("sets %v", got)
 	}
-	if _, err := Allocate([]CoreRequest{{Service: "proxy", Cores: 3}}, cores); err != nil {
+	if _, err := Allocate([]CoreRequest{{Service: "proxy", Cores: spec.Cores{Count: 3}}}, cores); err != nil {
 		t.Errorf("three cores of four, CPU 0's aside: %v", err)
 	}
-	if _, err := Allocate([]CoreRequest{{Service: "proxy", Cores: 3}, {Service: "dns", Cores: 1}}, cores); err == nil || !strings.Contains(err.Error(), "dns, proxy ask 4 whole cores, and this host has 3 beside the one of CPU 0") {
+	if _, err := Allocate([]CoreRequest{{Service: "proxy", Cores: spec.Cores{Count: 3}}, {Service: "dns", Cores: spec.Cores{Count: 1}}}, cores); err == nil || !strings.Contains(err.Error(), "dns, proxy ask 4 whole cores, and this host has 3 beside the one of CPU 0") {
 		t.Errorf("four of four: %v", err)
 	}
 	if got, err := Allocate(nil, cores); got != nil || err != nil {
 		t.Errorf("none: %v %v", got, err)
+	}
+}
+
+// A share of the host's cores resolves on the cores beside CPU 0's at each allocation: a host given
+// more cores gives its service more, beside a fixed count; a share's floor that does not fit fails,
+// the message saying what the share resolved to.
+func TestAllocateResolvesAShareOnTheHost(t *testing.T) {
+	t.Parallel()
+	share := CoreRequest{Service: "api", Cores: spec.Cores{Percent: 50, Min: 1, Max: 8}}
+	fixed := CoreRequest{Service: "echo", Cores: spec.Cores{Count: 1}}
+	host := func(n int) [][]int {
+		var out [][]int
+		for i := range n {
+			out = append(out, []int{i})
+		}
+		return out
+	}
+	for _, c := range []struct {
+		cpus      int
+		api, echo []int
+	}{
+		{3, []int{2}, []int{1}},
+		{5, []int{3, 4}, []int{2}},
+		{40, []int{32, 33, 34, 35, 36, 37, 38, 39}, []int{31}},
+	} {
+		got, err := Allocate([]CoreRequest{share, fixed}, host(c.cpus))
+		if err != nil || !slices.Equal(got["api"], c.api) || !slices.Equal(got["echo"], c.echo) {
+			t.Errorf("%d CPUs: %v %v", c.cpus, got, err)
+		}
+	}
+	// A count under 1 (a payload lint did not judge) is refused, never sliced.
+	if _, err := Allocate([]CoreRequest{{Service: "echo", Cores: spec.Cores{Count: -1}}}, host(4)); err == nil || !strings.Contains(err.Error(), "services.echo.cpus: -1: whole cores, 1 to 64") {
+		t.Errorf("a negative count: %v", err)
+	}
+	if _, err := Allocate([]CoreRequest{{Service: "echo", Cores: spec.Cores{Count: 65}}}, host(80)); !errors.Is(err, ErrCoresSpec) || !strings.Contains(err.Error(), "services.echo.cpus: 65: whole cores, 1 to 64") {
+		t.Errorf("a count over 64: %v", err)
+	}
+	if _, err := Allocate([]CoreRequest{{Service: "echo", Cores: spec.Cores{Count: 64}}}, host(80)); err != nil {
+		t.Errorf("64 cores: %v", err)
+	}
+	// A share has no cap but its max: 100 % of the 79 beside CPU 0's.
+	if got, err := Allocate([]CoreRequest{{Service: "api", Cores: spec.Cores{Percent: 100}}}, host(80)); err != nil || len(got["api"]) != 79 {
+		t.Errorf("an uncapped share: %d cores, %v", len(got["api"]), err)
+	}
+	if _, err := Allocate([]CoreRequest{share, fixed}, host(2)); err == nil || !strings.Contains(err.Error(), "api (1 of cpus: { percent: 50, min: 1, max: 8 }), echo ask 2 whole cores, and this host has 1 beside the one of CPU 0") {
+		t.Errorf("two CPUs: %v", err)
 	}
 }
 
@@ -1906,12 +1954,12 @@ func TestCoresAndTheSteeringOffTheServicesCores(t *testing.T) {
 	if got := s.Cores(h); len(got) != 3 || !slices.Equal(got[0], []int{0, 2}) || !slices.Equal(got[1], []int{1, 3}) || !slices.Equal(got[2], []int{4}) {
 		t.Errorf("cores %v", got)
 	}
-	s.ServiceCores = []CoreRequest{{Service: "proxy", Cores: 1}}
+	s.ServiceCores = []CoreRequest{{Service: "proxy", Cores: spec.Cores{Count: 1}}}
 	h.Isolated = s.isolated(h)
 	if !slices.Equal(h.Isolated, []int{4}) || h.RPSMask() != "0000000f" || !slices.Equal(h.steerCPUs(), []int{0, 1, 2, 3}) {
 		t.Errorf("isolated %v, mask %s", h.Isolated, h.RPSMask())
 	}
-	s.ServiceCores = []CoreRequest{{Service: "proxy", Cores: 1, IRQ: true}}
+	s.ServiceCores = []CoreRequest{{Service: "proxy", Cores: spec.Cores{Count: 1}, IRQ: true}}
 	if got := s.isolated(h); len(got) != 0 {
 		t.Errorf("irq on: isolated %v", got)
 	}
@@ -1920,6 +1968,41 @@ func TestCoresAndTheSteeringOffTheServicesCores(t *testing.T) {
 	}
 	if got := cpuRanges([]int{0, 1, 2, 5, 7, 8}); got != "0-2,5,7-8" {
 		t.Errorf("ranges %s", got)
+	}
+	// The report gives each service's set as a start gives it, a share resolved on the 2 cores
+	// beside CPU 0's; services asking more than this host has, the start's refusal as advice; a
+	// spec lint refuses, the release's to fix, as n/a.
+	s.ServiceCores = []CoreRequest{{Service: "proxy", Cores: spec.Cores{Count: 1}}, {Service: "api", Cores: spec.Cores{Percent: 50}}}
+	items := s.inspectCores(h)
+	if it := find(items, "cpu", "service api cores"); it == nil || it.State != OK || it.Have != "CPUs 4" || it.Want != "1 whole core of the 2 beside CPU 0's (cpus: { percent: 50 }), given by each start" {
+		t.Errorf("api: %+v", it)
+	}
+	if it := find(items, "cpu", "service proxy cores"); it == nil || it.Have != "CPUs 1,3" || it.Want != "1 whole core (cpus: 1), given by each start" {
+		t.Errorf("proxy: %+v", it)
+	}
+	// A count lint refuses (a payload it did not judge) is the release's to fix: n/a, never advice.
+	s.ServiceCores = []CoreRequest{{Service: "proxy", Cores: spec.Cores{Count: -1}}}
+	if it := find(s.inspectCores(h), "cpu", "services' cores"); it == nil || it.State != NA || !strings.Contains(it.Want, "a release whose spec lint accepts") {
+		t.Errorf("a refused count: %+v", it)
+	}
+	// So are shares lint refuses together: at 100 % uncapped beside a count, and over 100 %.
+	for _, api := range []spec.Cores{{Percent: 100}, {Percent: 60}} {
+		s.ServiceCores = []CoreRequest{{Service: "proxy", Cores: spec.Cores{Count: 1}}, {Service: "api", Cores: api}}
+		if api.Percent == 60 {
+			s.ServiceCores[0].Cores = spec.Cores{Percent: 41}
+		}
+		if it := find(s.inspectCores(h), "cpu", "services' cores"); it == nil || it.State != NA {
+			t.Errorf("refused shares %+v: %+v", api, it)
+		}
+	}
+	// A share's percent over 100, a payload's: refused, never multiplied.
+	if _, err := Allocate([]CoreRequest{{Service: "api", Cores: spec.Cores{Percent: 1 << 62}}}, [][]int{{0}, {1}}); !errors.Is(err, ErrCoresSpec) || !strings.Contains(err.Error(), "services.api.cpus.percent: ") {
+		t.Errorf("a huge percent: %v", err)
+	}
+	s.ServiceCores = []CoreRequest{{Service: "proxy", Cores: spec.Cores{Count: 1}}, {Service: "api", Cores: spec.Cores{Percent: 100, Max: 2}}}
+	// Advice, never drift: no apply gives the host cores.
+	if it := find(s.inspectCores(h), "cpu", "services' cores"); it == nil || it.State != Advice || !strings.Contains(it.Have, "api (2 of cpus: { percent: 100, max: 2 }), proxy ask 3 whole cores, and this host has 2") || Drift([]Item{*it}) != 0 {
+		t.Errorf("over: %+v", it)
 	}
 }
 

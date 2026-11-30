@@ -70,7 +70,11 @@ func (in *Installer) K8sTune() error {
 		if r.IRQ {
 			irq = "the NICs' interrupts on them too"
 		}
-		fmt.Fprintf(w, "  service %s: %d whole cores of its own, %s: the chart's pod in the Guaranteed class (CPU requests equal to its limits, whole), on a kubelet of the static CPU manager policy (cpuManagerPolicy: static)\n", r.Service, r.Cores, irq)
+		cores := tune.WholeCores(r.Cores.Count) + " of its own"
+		if r.Cores.Share() {
+			cores = fmt.Sprintf("whole cores of its own as a share of the host's (cpus: %s), which Stowage does not compute for a node: set the chart's CPU requests and limits by hand to its percent of the node's cores beside CPU 0's, rounded down, within its min (1 unset) and max", r.Cores)
+		}
+		fmt.Fprintf(w, "  service %s: %s, %s: the chart's pod in the Guaranteed class (CPU requests equal to its limits, whole), on a kubelet of the static CPU manager policy (cpuManagerPolicy: static)\n", r.Service, cores, irq)
 	}
 	for _, i := range sys.Interfaces {
 		what := "a NIC playing it"

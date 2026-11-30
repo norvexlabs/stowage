@@ -19,6 +19,7 @@ import (
 	"github.com/norvexlabs/stowage/internal/providers"
 	"github.com/norvexlabs/stowage/internal/release"
 	"github.com/norvexlabs/stowage/internal/spec"
+	"github.com/norvexlabs/stowage/internal/tune"
 	"github.com/norvexlabs/stowage/internal/version"
 )
 
@@ -501,7 +502,9 @@ func (in *Installer) coresUpgrade(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reading this host's cores for the services' cpus: %w", err)
 	}
-	if _, err := hostCPUSets(in.R.Spec, sys, h); err != nil {
+	if _, err := hostCPUSets(in.R.Spec, sys, h); errors.Is(err, tune.ErrCoresSpec) {
+		return refuse("a release whose spec lint accepts (services.<name>.cpus)", "%s %s cannot run on any host, and nothing was changed: %w", in.R.Spec.Name, in.R.Manifest.ProjectVersion, err)
+	} else if err != nil {
 		return refuse("give the host the cores the services ask (services.<name>.cpus)", "%s %s cannot run here, and nothing was changed: %w", in.R.Spec.Name, in.R.Manifest.ProjectVersion, err)
 	}
 	return nil

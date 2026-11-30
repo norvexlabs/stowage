@@ -69,8 +69,11 @@ the current directory. A release with no chart (published without the shape) is 
   gives it: each module (`module <name>: loaded at boot` or `blocked`, its options, its reason) and
   each package (`package <name> (Debian's name)`, its reason), each firmware file (`firmware
   /lib/firmware/<path> (or compressed)`, its reason), each service's whole cores (`service <name>:
-  N whole cores of its own`: a pod of the Guaranteed class on a kubelet of the static CPU manager
-  policy), each interface (`interface <role>: a NIC playing it` or `a tun device its service opens`,
+  N whole cores of its own`, or for a share `whole cores of its own as a share of the host's (cpus:
+  { percent: … }), which Stowage does not compute for a node: set the chart's CPU requests and limits
+  by hand to …`, its percent of the node's cores beside CPU 0's, rounded down, within its min and
+  max: a pod of the Guaranteed class
+  on a kubelet of the static CPU manager policy), each interface (`interface <role>: a NIC playing it` or `a tun device its service opens`,
   with networkd's settings, and under it the node's firewall rules its `forward` and a service's
   `transparent` need: `iptables -I FORWARD …` and `ip6tables -I FORWARD …` for the role's traffic
   out and its replies, nft's `socket transparent 1` accept), each kernel argument (`kernel

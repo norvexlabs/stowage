@@ -1,10 +1,13 @@
 package tune
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/norvexlabs/stowage/internal/spec"
 )
 
 // Cores are host h's online CPUs by physical core, a core's SMT threads together, ordered by
@@ -37,48 +40,75 @@ func (s System) Cores(h Host) [][]int {
 	return out
 }
 
+// ErrCoresSpec marks a count of cores lint refuses, in a release whose spec it did not judge: no
+// host fits it, the release's spec is to fix.
+var ErrCoresSpec = errors.New("the release's spec states it, which lint refuses")
+
 // CoreRequest is a service's whole cores (services.<name>.cpus): their count, and whether the
 // NICs' interrupts and receive steering may go on them (IRQ: on).
 type CoreRequest struct {
 	Service string
-	Cores   int
+	Cores   spec.Cores
 	IRQ     bool
 }
 
-// Allocate gives each request its cores of cores (Cores'), a core's threads together: from the
-// last core down, the requests in their services' order, never the core of CPU 0 (the host's:
+// Allocate gives each request its cores of cores (Cores'), a share resolved on the cores beside
+// CPU 0's (spec.Cores.Resolve), a core's threads together: from the last core down, the requests in their services' order, never the core of CPU 0 (the host's:
 // its timers, the interrupts by default, the stack's other services). The same host gives the
 // same sets at every start and every boot. Fewer cores than asked, beside CPU 0's, is an error.
 func Allocate(reqs []CoreRequest, cores [][]int) (map[string][]int, error) {
 	reqs = slices.Clone(reqs)
 	slices.SortFunc(reqs, func(a, b CoreRequest) int { return strings.Compare(a.Service, b.Service) })
-	asked := 0
+	free := freeCores(cores)
+	// What lint refuses (a payload it did not judge) is refused here, before any is resolved: no
+	// host fits it.
+	stated := map[string]spec.Cores{}
 	for _, r := range reqs {
-		asked += r.Cores
+		if k, msg := r.Cores.Problem(); msg != "" {
+			return nil, fmt.Errorf("services.%s.cpus%s: %s: %w", r.Service, k, msg, ErrCoresSpec)
+		}
+		stated[r.Service] = r.Cores
+	}
+	if msg := spec.SharesProblem(stated); msg != "" {
+		return nil, fmt.Errorf("services: %s: %w", msg, ErrCoresSpec)
+	}
+	counts := make([]int, len(reqs))
+	asked := 0
+	for i, r := range reqs {
+		counts[i] = r.Cores.Resolve(len(free))
+		asked += counts[i]
 	}
 	if asked == 0 {
 		return nil, nil
 	}
-	free := slices.DeleteFunc(slices.Clone(cores), func(c []int) bool { return slices.Contains(c, 0) })
 	if asked > len(free) {
 		var names []string
-		for _, r := range reqs {
-			names = append(names, r.Service)
+		for i, r := range reqs {
+			name := r.Service
+			if r.Cores.Share() {
+				name += fmt.Sprintf(" (%d of cpus: %s)", counts[i], r.Cores)
+			}
+			names = append(names, name)
 		}
 		return nil, fmt.Errorf("services.*.cpus: %s ask %d whole cores, and this host has %d beside the one of CPU 0, which stays the host's", strings.Join(names, ", "), asked, len(free))
 	}
 	out := map[string][]int{}
 	next := len(free)
-	for _, r := range reqs {
+	for i, r := range reqs {
 		var ids []int
-		for _, c := range free[next-r.Cores : next] {
+		for _, c := range free[next-counts[i] : next] {
 			ids = append(ids, c...)
 		}
-		next -= r.Cores
+		next -= counts[i]
 		slices.Sort(ids)
 		out[r.Service] = ids
 	}
 	return out, nil
+}
+
+// freeCores are the cores the services' cores are taken from: every core but CPU 0's, the host's.
+func freeCores(cores [][]int) [][]int {
+	return slices.DeleteFunc(slices.Clone(cores), func(c []int) bool { return slices.Contains(c, 0) })
 }
 
 // isolated are the CPUs the NICs' interrupts and receive steering stay off: the cores the
@@ -97,4 +127,40 @@ func (s System) isolated(h Host) []int {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// inspectCores reports each service's whole cores on this host as a start gives them: its set, a
+// share resolved on the cores beside CPU 0's; or the start's refusal when they do not fit.
+func (s System) inspectCores(h Host) []Item {
+	if len(s.ServiceCores) == 0 {
+		return nil
+	}
+	cores := s.Cores(h)
+	sets, err := Allocate(s.ServiceCores, cores)
+	if errors.Is(err, ErrCoresSpec) {
+		return []Item{{NA, "cpu", "services' cores", err.Error() + ":", "a release whose spec lint accepts: no host fits this one"}}
+	}
+	if err != nil {
+		// Advice, never drift: no apply gives a host cores.
+		return []Item{{Advice, "cpu", "services' cores", err.Error() + ":", "the start refuses this host: a host of more cores, or fewer asked"}}
+	}
+	free := len(freeCores(cores))
+	var items []Item
+	for _, r := range s.ServiceCores {
+		n := r.Cores.Resolve(free)
+		what := fmt.Sprintf("%s (cpus: %s)", WholeCores(n), r.Cores)
+		if r.Cores.Share() {
+			what = fmt.Sprintf("%s of the %d beside CPU 0's (cpus: %s)", WholeCores(n), free, r.Cores)
+		}
+		items = append(items, Item{OK, "cpu", "service " + r.Service + " cores", "CPUs " + cpuRanges(sets[r.Service]), what + ", given by each start"})
+	}
+	return items
+}
+
+// WholeCores is n whole cores, in words: 1 whole core, 2 whole cores.
+func WholeCores(n int) string {
+	if n == 1 {
+		return "1 whole core"
+	}
+	return fmt.Sprintf("%d whole cores", n)
 }

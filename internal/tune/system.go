@@ -566,6 +566,7 @@ func (s System) Inspect(ctx context.Context, h Host) []Item {
 		}
 	}
 	items = append(items, s.inspectPower()...)
+	items = append(items, s.inspectCores(h)...)
 	items = append(items, s.inspectKernelArgs(h)...)
 	for _, n := range all {
 		if !n.tun || !h.network() {

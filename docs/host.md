@@ -69,14 +69,25 @@ that gives it recreates each service once.
 
 **Whole cores** (`services.<name>.cpus`). At each start (Docker and the VM, not Docker Desktop) a
 service given `cpus: N` runs on N whole cores of its own: its `cpuset` in `stowage-content.yaml`,
-the count of its CPUs (the cores' SMT threads) in `STOWAGE_CPUS`. The cores are read from sysfs
+the count of its CPUs (the cores' SMT threads) in `STOWAGE_CPUS`. A share of the host's cores
+(`cpus: { percent: 50, min: 1, max: 8 }`) is computed at each start on this host's cores beside
+CPU 0's: its percent of them, rounded down, capped at its `max` (none when left out), never
+under its `min` (1 when left out). A host given more cores (a VM resized, a larger server) gives the service more at its next
+start, `STOWAGE_CPUS` with them, so a service sizing its threads from it follows; `tune` reports
+each service's set (`cpu service <name> cores  CPUs <set> → N whole cores of the M beside CPU 0's
+(cpus: …), given by each start`). The cores are read from sysfs
 (`core_id` within `physical_package_id`; a CPU whose topology does not read is a core of its own)
 and given from the last core down, the services in their names' order, never the core of CPU 0,
 which stays the host's: the same host gives the same sets at every start and every boot. A host
 with fewer cores beside CPU 0's than the services ask fails the start (`services.*.cpus: <services>
-ask N whole cores, and this host has M beside the one of CPU 0, which stays the host's`), and an
+ask N whole cores, and this host has M beside the one of CPU 0, which stays the host's`, a share
+named with what it comes to here: `api (2 of cpus: { percent: 50 })`; `tune` reports it as
+advice under `cpu services' cores`: no apply gives a host cores), and an
 upgrade to a release asking that many is refused before it changes anything, reading this host's
-cores as the start does (`<name> <version> cannot run here, and nothing was changed: …`; Docker
+cores as the start does (`<name> <version> cannot run here, and nothing was changed: …`; a
+release whose `cpus` lint refuses, a payload lint did not judge, `… cannot run on any host, and
+nothing was changed: …`, the start, `tune` (`n/a`) and the upgrade refusing it whatever the host's cores, where they
+read them; Docker
 Desktop, running or stopped, has none to check; an engine that does not answer, or a host whose
 cores do not read, refuses it, nothing changed, until the upgrade is tried again: `reading this
 host's cores for the services' cpus: …`); on the
