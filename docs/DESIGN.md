@@ -1027,6 +1027,13 @@ Stowage calls a project's programs: the two never share a reader.
   program's create tells "nothing here" from "something else here". The VM always answers its
   status (`installed` null before the first install), with the first install's `registry`,
   `short_name`, `address` and `registry_ca` as Docker's.
+- **A secrets file's `export: true`** — the one input of a run a program reads as part of this
+  interface: whether `--secrets` makes the install made again (Docker, the VM) is decided by that
+  key alone, so a plan, which runs before any machine exists to ask (a VM's create, a restore's
+  settings that must not point a plain install at the old destination), reads it in the file
+  instead of a dry run's answer: a dry run could not answer a machine not made yet, and on Docker
+  would fetch and run an installer at every plan to decode one boolean. Its meaning moves only as
+  a breaking change.
 - **`--json` on the verbs that change an install** (install and re-run, `upgrade`, `rollback`,
   `uninstall`, on every shape) — one object at the end: `{format, result: "done" | "nothing",
   release, refused: {reason, fix, absent}}` (`absent` as `status --json`'s, left out when false;

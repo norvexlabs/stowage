@@ -16,6 +16,7 @@ share; each shape's own fields and verbs are on its page:
 | `updates --json` on Docker and Kubernetes (the VM's object, `follows` theirs alone) | [below](#updates---json) |
 | `kit create --json` on every shape: a kit issued as one JSON object, no file | [kits.md](kits.md) |
 | A backup streamed out (`backup run --output`, `backup export`) and given back (`restore --input`) | [below](#a-backup-streamed-out) |
+| A secrets file's `export: true`: whether `--secrets` makes the install made again, read before it runs | [below](#a-secrets-files-export-mark) |
 | Exit status: `0` done, `1` failed, `2` unknown (`kit check`), `3` refused | [below](#exit-status) |
 | `k8s status --json` and the `k8s` verbs' `--json` | [kubernetes.md](kubernetes.md) |
 | `vm seed --json`, `vm host-key --json`, `<short>-stow host-key --json` | [vm-create.md](vm-create.md) |
@@ -327,6 +328,20 @@ backup's manifest) last. Under `--json`, standard error ends with one JSON line 
 from, which `restore --input` requires the install to run. A run that exits `0` wrote the archive
 whole; one cut short exits `1`. `restore --input FILE|- --identity FILE` takes it back, refused
 (`3`) unless it is exactly one whole backup of the release the install runs.
+
+## A secrets file's export mark
+
+A decrypted secrets file (its format: `--secrets` in [installer.md](installer.md)) says by itself
+what `--secrets` makes of it: a file whose top-level mapping holds `export: true` — which `secrets
+export` writes from Stowage 0.49.0 — is an export; any other file is a new install's secrets. On
+Docker and the VM (`install --secrets`, `vm create --secrets`, a seed's `--await-secrets`) an
+export makes the install made again (`status --json`'s `made_again`, and `restore_awaited` while
+it awaits its data), and a new install's file makes a plain install; on Kubernetes (`k8s install
+--secrets`, [kubernetes.md](kubernetes.md)) only an export may give provision values. A program
+that must know it before the install runs (a plan, with nothing installed yet to ask) reads that
+one key of the file, as YAML, and leaves the rest to the installer, which refuses a file it cannot
+take. The mark is part of this interface: changing what it means, or what tells an export from a
+new install's file, is a breaking change.
 
 ## Following a VM's boot
 
