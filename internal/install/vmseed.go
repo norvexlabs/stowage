@@ -41,7 +41,7 @@ type VMSeed struct {
 	// Disk is, per platform the registry holds a disk for, the disk image that platform boots.
 	Disk map[string]SeedDisk `json:"disk"`
 	// AppGiB is the app's space on the VM's disk the release recommends (else 20 GiB, at least its
-	// minimum): each disk's disk_gib is it plus what Kairos takes of that disk.
+	// minimum): each disk's disk_gib is it plus what Kairos takes of that disk, never under image_gib.
 	AppGiB int `json:"app_gib"`
 	// DiskFile is --platform's disk written as a file (--disk-dir); nil without --disk-dir.
 	DiskFile *SeedDiskFile `json:"disk_file,omitempty"`
@@ -111,7 +111,8 @@ type SeedInterface struct {
 }
 
 // SeedDisk is a disk image: its format, its reference by digest, what Kairos takes of a VM's disk
-// of it (os_gib), the VM's disk size with the app's space (disk_gib), and on a cloud the name of
+// of it (os_gib), the least disk a VM of it is made with (image_gib: an OVA's own size), the
+// VM's disk size with the app's space (disk_gib), and on a cloud the name of
 // the image `ship --disks` registers from it there (cloud_image; left out on another platform, a
 // cloud the release does not publish to, or another release's disks, whose ship's cloud_publish
 // this release does not tell).
@@ -119,17 +120,20 @@ type SeedDisk struct {
 	Format     string `json:"format"`
 	Image      string `json:"image"`
 	OSGiB      int    `json:"os_gib"`
+	ImageGiB   int    `json:"image_gib"`
 	DiskGiB    int    `json:"disk_gib"`
 	CloudImage string `json:"cloud_image,omitempty"`
 }
 
 // SeedDiskFile is a disk written as a file: its path, format, the SHA-256 (hex) of its bytes
-// (decompressed: what a hypervisor imports), and the VM's disk size.
+// (decompressed: what a hypervisor imports), the least disk a VM of it is made with and the VM's
+// disk size.
 type SeedDiskFile struct {
-	Path    string `json:"path"`
-	Format  string `json:"format"`
-	SHA256  string `json:"sha256"`
-	DiskGiB int    `json:"disk_gib"`
+	Path     string `json:"path"`
+	Format   string `json:"format"`
+	SHA256   string `json:"sha256"`
+	ImageGiB int    `json:"image_gib"`
+	DiskGiB  int    `json:"disk_gib"`
 }
 
 // SeedOptions are vm seed's own: the channel the VM follows (empty: the release's), whether its
@@ -285,7 +289,7 @@ func (in *Installer) SeedVM(ctx context.Context, c *VMCreate, so SeedOptions) (*
 		if pl.Key == p.Key {
 			platformRef = ref
 		}
-		d := SeedDisk{Format: format, Image: ref.String(), OSGiB: in.boot.osGiB(format), DiskGiB: in.boot.diskGiB(format, app)}
+		d := SeedDisk{Format: format, Image: ref.String(), OSGiB: in.boot.osGiB(format), ImageGiB: in.boot.imageGiB(format), DiskGiB: in.boot.diskGiB(format, app)}
 		// The release's own disks alone: another release's (the channel's set) were published, and
 		// perhaps registered, by its ship, whose cloud_publish this spec does not tell.
 		if in.boot.release == in.R.Manifest.Tag && slices.Contains(in.R.Spec.Shapes.Kairos.CloudPublish, pl.Key) {
@@ -301,7 +305,7 @@ func (in *Installer) SeedVM(ctx context.Context, c *VMCreate, so SeedOptions) (*
 		if err != nil {
 			return nil, err
 		}
-		s.DiskFile = &SeedDiskFile{Path: file, Format: d.Format, SHA256: h.Hex, DiskGiB: d.DiskGiB}
+		s.DiskFile = &SeedDiskFile{Path: file, Format: d.Format, SHA256: h.Hex, ImageGiB: d.ImageGiB, DiskGiB: d.DiskGiB}
 	}
 	return s, nil
 }

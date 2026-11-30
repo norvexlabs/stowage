@@ -21,7 +21,8 @@ type vmCount struct{ cpus, mib, gib int }
 // create's steps state it: the least (the floor, raised by shapes.kairos.size.min), the default
 // (size.recommended, else 2 CPUs, 4 GiB and 20 GiB of the app's, raised to the least), and the
 // size's min and rec as stated.
-// A disk's size is the app's space: Kairos's is added to it (bootDisk.diskGiB).
+// A disk's size is the app's space: Kairos's is added to it, never under the image's own size
+// (bootDisk.diskGiB).
 type vmSizes struct{ least, def, min, rec vmCount }
 
 func (in *Installer) vmSize() vmSizes {

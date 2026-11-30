@@ -241,6 +241,10 @@ func TestDiskGiB(t *testing.T) {
 	if got := big.diskGiB("ova", 4); got != (60000+8192+1023)/1024 {
 		t.Errorf("ova, a large bundle: %d", got)
 	}
+	// The image's own size: an OVA's declared capacity, Kairos's share for a format grown.
+	if q, o, l := b.imageGiB("qcow2"), b.imageGiB("ova"), big.imageGiB("ova"); q != b.osGiB("qcow2") || q != 23 || o != 64 || l != (60000+8192+1023)/1024 {
+		t.Errorf("image: qcow2 %d, ova %d, large ova %d", q, o, l)
+	}
 }
 
 // The trust of an audit: an install whose record does not read is refused (its keys unknown),

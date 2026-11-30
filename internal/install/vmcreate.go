@@ -575,14 +575,20 @@ func osMiBOf(s string) (int64, bool) {
 	return n, err == nil && n > 0 && n <= maxOSMiB
 }
 
-// diskGiB is the disk a VM of format is made with: the app's space and what Kairos takes; an
-// OVA's never under the capacity it declares (kairos.OVACapacityMiB), which no platform shrinks.
+// diskGiB is the disk a VM of format is made with: the app's space and what Kairos takes, never
+// under the image's own size (imageGiB).
 func (b bootDisk) diskGiB(format string, app int) int {
-	n := app + b.osGiB(format)
+	return max(app+b.osGiB(format), b.imageGiB(format))
+}
+
+// imageGiB is the least disk a VM of format is made with: an OVA's declared capacity
+// (kairos.OVACapacityMiB), the image's own size, which no platform shrinks; osGiB for every other
+// format (the ISO's: the drive it installs on), whose image a platform grows to it.
+func (b bootDisk) imageGiB(format string) int {
 	if format == "ova" {
-		n = max(n, int((kairos.OVACapacityMiB(b.osMiB[format])+1023)/1024))
+		return int((kairos.OVACapacityMiB(b.osMiB[format]) + 1023) / 1024)
 	}
-	return n
+	return b.osGiB(format)
 }
 
 // switchingStowage is the first stowage whose OS's first boot takes another release's OS bundle

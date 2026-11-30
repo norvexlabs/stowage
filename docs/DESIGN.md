@@ -1097,8 +1097,8 @@ Stowage calls a project's programs: the two never share a reader.
   hold). A verb run before the first install is fixed by `sudo <short>-stow install`.
 - **`vm seed --json`** — a VM's first-boot material without creating the VM, for a tool that
   creates it with its own means: `{format, platform, user_data, meta_data, known_hosts_line,
-  fingerprint, host_key_private, disk: {<platform>: {format, image, os_gib, disk_gib,
-  cloud_image}}, app_gib, disk_file, await_secrets, await_tls, await_given: [<key>], waiting: [<key>], registry_login,
+  fingerprint, host_key_private, disk: {<platform>: {format, image, os_gib, image_gib,
+  disk_gib, cloud_image}}, app_gib, disk_file, await_secrets, await_tls, await_given: [<key>], waiting: [<key>], registry_login,
   interfaces: [{role, mac, attach, primary}]}` — everything a
   consumer would otherwise read from the registry or rebuild (the NoCloud meta-data, the sizes a
   disk's annotation records, the disk unpacked from its zstd artifact with `--disk-dir`, the name

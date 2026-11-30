@@ -89,11 +89,12 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
     "host_key_private": "-----BEGIN OPENSSH PRIVATE KEY-----\n…",
     "meta_data": "instance-id: notes-1\nlocal-hostname: notes-1\n",
     "disk": {
-      "truenas": { "format": "qcow2", "image": "<prefix>/<name>-disk@sha256:…", "os_gib": 23, "disk_gib": 43 },
-      "aws": { "format": "raw", "image": "…", "os_gib": 23, "disk_gib": 43, "cloud_image": "<name>-0123456789ab" }
+      "truenas": { "format": "qcow2", "image": "<prefix>/<name>-disk@sha256:…", "os_gib": 23, "image_gib": 23, "disk_gib": 43 },
+      "vmware": { "format": "ova", "image": "…", "os_gib": 23, "image_gib": 64, "disk_gib": 64 },
+      "aws": { "format": "raw", "image": "…", "os_gib": 23, "image_gib": 23, "disk_gib": 43, "cloud_image": "<name>-0123456789ab" }
     },
     "app_gib": 20,
-    "disk_file": { "path": "/abs/DIR/<the disk's file name>.qcow2", "format": "qcow2", "sha256": "…", "disk_gib": 43 },
+    "disk_file": { "path": "/abs/DIR/<the disk's file name>.qcow2", "format": "qcow2", "sha256": "…", "image_gib": 23, "disk_gib": 43 },
     "await_secrets": true,
     "waiting": ["API_KEY"],
     "interfaces": [
@@ -155,9 +156,13 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   ISO beside `user_data` (`instance-id` and `local-hostname`, the host name, as the seed ISO's).
   `disk` names, for each platform the registry holds a disk for, the disk that platform boots: its
   format, as the table below, its image by digest (in the mirror with `--registry`), `os_gib`
-  what Kairos takes of a VM's disk of it, and `disk_gib` the VM's disk size to create, `os_gib`
-  plus `app_gib`, the app's space the release recommends (else 20, at least its minimum and 4),
-  as `vm create` sizes it; on a cloud the release publishes to (`cloud_publish`) in that cloud's
+  what Kairos takes of a VM's disk of it, `image_gib` the least disk a VM of it is made with — an
+  OVA's declared capacity (64 GiB, or Kairos's partitions and 8 GiB beyond them), the image's own
+  size, which the platform refuses to go under; `os_gib` for every other format, whose image a
+  platform grows to the disk given (the ISO's: the drive it installs on) —, and `disk_gib` the VM's disk size to create, `os_gib` plus `app_gib`, the
+  app's space the release recommends (else 20, at least its minimum and 4), never under
+  `image_gib`, as `vm create` sizes it. A program creating the VM refuses a disk under `os_gib`
+  plus `size.app_gib.min` or under `image_gib`; on a cloud the release publishes to (`cloud_publish`) in that cloud's
   format, `cloud_image` is the name `ship --disks` registers that disk's image under there,
   `<name>-` and the first 12 hex digits of the disk's digest, which that cloud's own provider
   looks the image up by: the ship that published the disk registered it only when it had that
@@ -165,7 +170,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   release's disks (the channel's set), whose ship's `cloud_publish` this release does not tell. `disk_file`,
   with `--disk-dir`, is `--platform`'s disk as a file — named as `ship` named the disk (its
   artifact's title, the name `vm create` writes it under) —: its absolute path, format, the SHA-256 of its
-  bytes (decompressed: what a hypervisor imports) and `disk_gib`; left out otherwise.
+  bytes (decompressed: what a hypervisor imports), `image_gib` and `disk_gib`; left out otherwise.
   `await_secrets` (`--await-secrets`) and `await_tls` (`--tls byo`) say what the first install
   waits for over SSH, left out when false; `await_given` names, sorted, the secret inputs the
   `--answers` file holds (never a value; left out when none), which it waits for too, given over
@@ -181,7 +186,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   "refused": {"reason": "…", "fix": "…"}}`), and exits 3; a failure prints none.
   `size` is the VM's size the release takes (`shapes.kairos.size`): for its CPUs, its memory in
   MiB and the app's space on its disk in GiB (to which each disk's `disk_gib` adds Kairos's
-  share), `min` is the least — the floor every VM needs (1 CPU, 1024 MiB, 4 GiB) raised by
+  share, never under `image_gib`), `min` is the least — the floor every VM needs (1 CPU, 1024 MiB, 4 GiB) raised by
   `size.min` — and `recommended` the default — `size.recommended`, else 2 CPUs, 4096 MiB and
   20 GiB, raised to that least (`app_gib.recommended` is the top-level `app_gib`). A program
   creating the VM refuses a size under `min` and warns under `recommended`, as the provider's

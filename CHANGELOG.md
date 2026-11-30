@@ -3,6 +3,15 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.52.0]
+
+### Added
+
+- `vm seed --json` gives each disk's `image_gib` (in `disk` and `disk_file`): the least disk a VM
+  of it is made with — an OVA's declared capacity (64 GiB, or Kairos's partitions and 8 GiB beyond
+  them), which the platform refuses to go under; `os_gib` for a format the platform grows. A program creating the VM can refuse at plan a disk the platform would
+  refuse mid-apply.
+
 ## [0.51.1] - 2026-11-30
 
 ### Fixed

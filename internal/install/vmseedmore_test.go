@@ -24,6 +24,12 @@ import (
 // seedOf is vm seed's run on v, as the CLI gives it, with mod and so.
 func seedOf(t *testing.T, v *vmCreate, mod func(*Options), so SeedOptions) (*VMSeed, error) {
 	t.Helper()
+	return seedOn(t, v, "truenas", mod, so)
+}
+
+// seedOn is seedOf on platform.
+func seedOn(t *testing.T, v *vmCreate, platform string, mod func(*Options), so SeedOptions) (*VMSeed, error) {
+	t.Helper()
 	in := v.installer(func(o *Options) {
 		o.PublicAddr = func(context.Context) (netip.Addr, error) { return netip.MustParseAddr("198.51.100.40"), nil }
 		o.TLS, o.Set = "internal", map[string]string{"ADMIN_EMAIL": "admin@example.org", "APP_DOMAIN": "app.example.org", "API_DOMAIN": "api.example.org"}
@@ -31,7 +37,7 @@ func seedOf(t *testing.T, v *vmCreate, mod func(*Options), so SeedOptions) (*VMS
 			mod(o)
 		}
 	})
-	return in.SeedVM(context.Background(), &VMCreate{Platform: "truenas", Hostname: "notes-1", User: "ops", SSHKey: v.key}, so)
+	return in.SeedVM(context.Background(), &VMCreate{Platform: platform, Hostname: "notes-1", User: "ops", SSHKey: v.key}, so)
 }
 
 // The seed carries the size a program creating the VM refuses under and makes by default, and
@@ -80,7 +86,7 @@ func TestVMSeedSizeAndFirewall(t *testing.T) {
 // a file.
 func TestVMSeedMachineMaterial(t *testing.T) {
 	t.Parallel()
-	v := newVMCreate(t, "qcow2", "raw")
+	v := newVMCreate(t, "qcow2", "raw", "ova")
 	v.r.Spec.Shapes.Kairos.CloudPublish = []string{"aws", "gcp"}
 	dir := t.TempDir()
 	s, err := seedOf(t, v, nil, SeedOptions{DiskDir: dir})
@@ -95,9 +101,17 @@ func TestVMSeedMachineMaterial(t *testing.T) {
 		t.Errorf("app_gib %d", s.AppGiB)
 	}
 	for p, d := range s.Disk {
-		if d.OSGiB != osGiB || d.DiskGiB != s.AppGiB+osGiB {
+		if d.Format == "ova" {
+			// The OVA declares 64 GiB, more than Kairos's share and the app's: its own size is the least.
+			if d.OSGiB != osGiB || d.ImageGiB != 64 || d.DiskGiB != 64 || s.AppGiB+osGiB >= 64 {
+				t.Errorf("%s: %+v", p, d)
+			}
+		} else if d.OSGiB != osGiB || d.ImageGiB != osGiB || d.DiskGiB != s.AppGiB+osGiB {
 			t.Errorf("%s: %+v", p, d)
 		}
+	}
+	if s.Disk["vmware"].Format != "ova" {
+		t.Errorf("vmware: %+v", s.Disk["vmware"])
 	}
 	// aws publishes raw, which the registry holds; gcp's gce disk it lacks; truenas is no cloud.
 	raw := v.r.Manifest.Artifacts.Disks["raw"]
@@ -108,13 +122,17 @@ func TestVMSeedMachineMaterial(t *testing.T) {
 		t.Errorf("only a published cloud names an image: %+v", s.Disk)
 	}
 	f := s.DiskFile
-	if f == nil || filepath.Dir(f.Path) != dir || !filepath.IsAbs(f.Path) || f.Format != "qcow2" || f.DiskGiB != s.Disk["truenas"].DiskGiB {
+	if f == nil || filepath.Dir(f.Path) != dir || !filepath.IsAbs(f.Path) || f.Format != "qcow2" || f.DiskGiB != s.Disk["truenas"].DiskGiB || f.ImageGiB != osGiB {
 		t.Fatalf("%+v", f)
 	}
 	data, err := os.ReadFile(f.Path)
 	sum := sha256.Sum256(data)
 	if err != nil || string(data) != "a qcow2 disk" || f.SHA256 != hex.EncodeToString(sum[:]) {
 		t.Errorf("%v %q %s", err, data, f.SHA256)
+	}
+	// An OVA's file: the least disk is its declared capacity, not Kairos's share.
+	if s, err := seedOn(t, v, "vmware", nil, SeedOptions{DiskDir: t.TempDir()}); err != nil || s.DiskFile == nil || s.DiskFile.Format != "ova" || s.DiskFile.ImageGiB != 64 || s.DiskFile.DiskGiB != 64 {
+		t.Errorf("vmware: %v %+v", err, s)
 	}
 	// Without --disk-dir no file; a --disk-dir that is no directory is refused before the registry.
 	if s, err := seedOf(t, v, nil, SeedOptions{}); err != nil || s.DiskFile != nil {
