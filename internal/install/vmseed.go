@@ -43,8 +43,11 @@ type VMSeed struct {
 	// AppGiB is the app's space on the VM's disk the release recommends (else 20 GiB, at least its
 	// minimum): each disk's disk_gib is it plus what Kairos takes of that disk, never under image_gib.
 	AppGiB int `json:"app_gib"`
-	// DiskFile is --platform's disk written as a file (--disk-dir); nil without --disk-dir.
+	// DiskFile is --platform's disk written as a file (--disk-dir); nil without --disk-dir, and
+	// for a netbooted machine, whose files Netboot names.
 	DiskFile *SeedDiskFile `json:"disk_file,omitempty"`
+	// Netboot is a netbooted machine's files (--platform metal-ipxe); nil for another platform.
+	Netboot *SeedNetboot `json:"netboot,omitempty"`
 	// AwaitSecrets: the first install waits for a decrypted secrets export, given over SSH once
 	// the VM answers (`install --secrets -`), as `vm create --secrets` makes it (--await-secrets).
 	// AwaitTLS: it waits for the certificate, its key and CA, and the secret inputs, given over
@@ -136,6 +139,26 @@ type SeedDiskFile struct {
 	DiskGiB  int    `json:"disk_gib"`
 }
 
+// SeedNetboot is what a netbooted machine reads at --base-url, each file by its name under it, as
+// `vm create --platform metal-ipxe` writes them: its boot script (BootScript, which its iPXE
+// chains), its cloud-config (user_data), the release's kernel, initrd and root filesystem (Files,
+// written by --disk-dir: their paths by name; from the netboot disk in Disk otherwise) and, with
+// --registry-ca, the CA the boot script gives the installer (CAPEM, the file's PEM).
+type SeedNetboot struct {
+	BaseURL    string `json:"base_url"`
+	ScriptName string `json:"script_name"`
+	BootScript string `json:"boot_script"`
+	// ConfigURL is the cloud-config's URL: BaseURL and UserDataName.
+	ConfigURL    string            `json:"config_url"`
+	UserDataName string            `json:"user_data_name"`
+	KernelName   string            `json:"kernel_name"`
+	InitrdName   string            `json:"initrd_name"`
+	RootfsName   string            `json:"rootfs_name"`
+	CAName       string            `json:"ca_name,omitempty"`
+	CAPEM        string            `json:"ca_pem,omitempty"`
+	Files        map[string]string `json:"files,omitempty"`
+}
+
 // SeedOptions are vm seed's own: the channel the VM follows (empty: the release's), whether its
 // first install waits for a secrets export, and the directory --platform's disk is written into
 // (empty: none).
@@ -193,6 +216,66 @@ func (in *Installer) checkInstallChannel(ctx context.Context, ch string) error {
 		return err
 	}
 	return in.checkChannel(ctx, cl, prefix, ch)
+}
+
+// seedDisks is, per platform the registry holds a disk for, the disk it boots, a VM of app GiB
+// for the app; ref is platform's.
+func (in *Installer) seedDisks(cl *registry.Client, prefix, platform string, app int) (disks map[string]SeedDisk, ref name.Digest, err error) {
+	disks = map[string]SeedDisk{}
+	for _, pl := range Platforms {
+		i := slices.IndexFunc(pl.Formats, func(f string) bool { _, ok := in.boot.osMiB[f]; return ok })
+		if i < 0 {
+			continue
+		}
+		format := pl.Formats[i]
+		r, err := in.seedDisk(cl, prefix, format)
+		if err != nil {
+			return nil, ref, err
+		}
+		if pl.Key == platform {
+			ref = r
+		}
+		d := SeedDisk{Format: format, Image: r.String(), OSGiB: in.boot.osGiB(format), ImageGiB: in.boot.imageGiB(format), DiskGiB: in.boot.diskGiB(format, app)}
+		// The release's own disks alone: another release's (the channel's set) were published, and
+		// perhaps registered, by its ship, whose cloud_publish this spec does not tell.
+		if in.boot.release == in.R.Manifest.Tag && slices.Contains(in.R.Spec.Shapes.Kairos.CloudPublish, pl.Key) {
+			d.CloudImage = release.CloudImageName(in.R.Spec.Name, r.DigestStr())
+		}
+		disks[pl.Key] = d
+	}
+	return disks, ref, nil
+}
+
+// VMDiskSet is `vm seed --json --disk-only`: the disk set a new VM of the release boots, without
+// the machine's settings: whether a VM of --platform can be made from the registry.
+type VMDiskSet struct {
+	Format   int                 `json:"format"` // MachineFormat
+	Platform string              `json:"platform"`
+	Disk     map[string]SeedDisk `json:"disk"`
+	AppGiB   int                 `json:"app_gib"`
+}
+
+// SeedDiskSet answers `vm seed --disk-only`: the registry (--registry) read and --platform's disk
+// looked up as SeedVM does, refused as it refuses them; no machine setting is read.
+func (in *Installer) SeedDiskSet(ctx context.Context, platform string) (*VMDiskSet, error) {
+	in.O.Prompt, in.seeding = nil, true
+	if err := in.seedable(); err != nil {
+		return nil, err
+	}
+	prefix, cl, err := in.seedRegistry(ctx, &platform)
+	if err != nil {
+		return nil, err
+	}
+	p, _, err := in.platform(ctx, platform)
+	if err != nil {
+		return nil, err
+	}
+	app := in.vmSize().def.gib
+	disks, _, err := in.seedDisks(cl, prefix, p.Key, app)
+	if err != nil {
+		return nil, err
+	}
+	return &VMDiskSet{Format: MachineFormat, Platform: p.Key, Disk: disks, AppGiB: app}, nil
 }
 
 // SeedVM is the first-boot material of a new VM of this release on c's platform, as so asks. It
@@ -276,36 +359,50 @@ func (in *Installer) SeedVM(ctx context.Context, c *VMCreate, so SeedOptions) (*
 		s.Interfaces = append(s.Interfaces, SeedInterface{Role: i.Role, MAC: i.MAC, Attach: i.Attach, Primary: i.Primary})
 	}
 	var platformRef name.Digest // --platform's disk, which --disk-dir writes
-	for _, pl := range Platforms {
-		i := slices.IndexFunc(pl.Formats, func(f string) bool { _, ok := in.boot.osMiB[f]; return ok })
-		if i < 0 {
-			continue
-		}
-		format := pl.Formats[i]
-		ref, err := in.seedDisk(cl, prefix, format)
+	if s.Disk, platformRef, err = in.seedDisks(cl, prefix, p.Key, app); err != nil {
+		return nil, err
+	}
+	var nb netbootNames
+	if p.Netboot {
+		token, err := netbootToken()
 		if err != nil {
 			return nil, err
 		}
-		if pl.Key == p.Key {
-			platformRef = ref
+		nb = netbootFiles(in.R.Spec.Name+"-"+in.boot.release, mach.Hostname, token)
+		s.Netboot = &SeedNetboot{BaseURL: c.BaseURL, ScriptName: nb.Script, BootScript: ipxeScript(in.R.Spec.Name, in.R.Ctl(), c.BaseURL, nb, mach, ca != nil),
+			ConfigURL: c.BaseURL + "/" + nb.Seed, UserDataName: nb.Seed, KernelName: nb.Kernel, InitrdName: nb.Initrd, RootfsName: nb.Rootfs}
+		if ca != nil {
+			s.Netboot.CAName, s.Netboot.CAPEM = nb.CA, string(ca)
 		}
-		d := SeedDisk{Format: format, Image: ref.String(), OSGiB: in.boot.osGiB(format), ImageGiB: in.boot.imageGiB(format), DiskGiB: in.boot.diskGiB(format, app)}
-		// The release's own disks alone: another release's (the channel's set) were published, and
-		// perhaps registered, by its ship, whose cloud_publish this spec does not tell.
-		if in.boot.release == in.R.Manifest.Tag && slices.Contains(in.R.Spec.Shapes.Kairos.CloudPublish, pl.Key) {
-			d.CloudImage = release.CloudImageName(in.R.Spec.Name, ref.DigestStr())
-		}
-		s.Disk[pl.Key] = d
 	}
 	if so.DiskDir != "" {
 		// --platform's disk is in s.Disk: platform refused one the registry holds no disk for.
 		d, ref := s.Disk[p.Key], platformRef
 		in.O.logf("fetching %s's %s disk (%s) into %s", in.R.Spec.Name, d.Format, registry.Short(ref.DigestStr()), so.DiskDir)
-		file, h, err := cl.Download(ctx, ref, release.DiskArtifactType, release.DiskMediaType(d.Format), so.DiskDir, fmt.Sprintf("%s-%s.%s", in.R.Spec.Name, in.boot.release, d.Format), nil)
+		// A netboot disk is downloaded into a directory of this run's, as vm create's: two runs
+		// writing the same release's files never share the tar they take them from.
+		into := so.DiskDir
+		if p.Netboot {
+			if into, err = os.MkdirTemp(so.DiskDir, ".netboot-"); err != nil {
+				return nil, err
+			}
+			defer func() { _ = os.RemoveAll(into) }()
+		}
+		file, h, err := cl.Download(ctx, ref, release.DiskArtifactType, release.DiskMediaType(d.Format), into, fmt.Sprintf("%s-%s.%s", in.R.Spec.Name, in.boot.release, d.Format), nil)
 		if err != nil {
 			return nil, err
 		}
-		s.DiskFile = &SeedDiskFile{Path: file, Format: d.Format, SHA256: h.Hex, ImageGiB: d.ImageGiB, DiskGiB: d.DiskGiB}
+		if !p.Netboot {
+			s.DiskFile = &SeedDiskFile{Path: file, Format: d.Format, SHA256: h.Hex, ImageGiB: d.ImageGiB, DiskGiB: d.DiskGiB}
+			return s, nil
+		}
+		if err := extractNetboot(file, so.DiskDir, nb); err != nil {
+			return nil, err
+		}
+		s.Netboot.Files = map[string]string{}
+		for _, n := range []string{nb.Kernel, nb.Initrd, nb.Rootfs} {
+			s.Netboot.Files[n] = filepath.Join(so.DiskDir, n)
+		}
 	}
 	return s, nil
 }

@@ -657,8 +657,10 @@ func TestVMSeedCommand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p, d := sub.Flags().Lookup("platform").Usage, sub.Flags().Lookup("device").Usage; !strings.HasSuffix(p, want) || !strings.HasSuffix(d, map[string]string{"seed": "; required with metal", "create": want}[verb]) {
-			t.Errorf("%s: %q, %q", verb, p, d)
+		p, d, b := sub.Flags().Lookup("platform").Usage, sub.Flags().Lookup("device").Usage, sub.Flags().Lookup("base-url").Usage
+		if !strings.HasSuffix(p, want) || !strings.HasSuffix(d, map[string]string{"seed": "; required with metal and metal-ipxe", "create": want}[verb]) ||
+			!strings.HasSuffix(b, map[string]string{"seed": "; required with metal-ipxe", "create": want}[verb]) {
+			t.Errorf("%s: %q, %q, %q", verb, p, d, b)
 		}
 	}
 	c.SetArgs([]string{"seed", "--platform", "truenas", "--ssh-key", v.key})

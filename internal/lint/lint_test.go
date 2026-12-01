@@ -2058,7 +2058,7 @@ func TestL4AllowlistToTheHostsNetworkWarnsOnDocker(t *testing.T) {
 func TestVMFirewallOnlyKeysWithoutKairosWarn(t *testing.T) {
 	t.Parallel()
 	root := testutil.CopyExample(t, "full")
-	testutil.Edit(t, root, specFile, "  kairos:\n    base: "+testutil.KairosPin(t, root, "base")+"\n    kairos_init: "+testutil.KairosPin(t, root, "kairos_init")+"\n    disk_formats: [raw, qcow2, ova, vhd, gce, iso]\n    cloud_publish: [aws, azure, gcp]\n    disks: opt-in   # always: every ship publishes the disks; opt-in (the default): a ship asked to (--disks)\n    health_gate: { deadline_s: 600, deadline_after_reset_s: 1800, poll_s: 30 }\n    host_api: [api]\n    "+vmSizeLine+"   # vm create's least and default size\n", "")
+	testutil.Edit(t, root, specFile, "  kairos:\n    base: "+testutil.KairosPin(t, root, "base")+"\n    kairos_init: "+testutil.KairosPin(t, root, "kairos_init")+"\n    disk_formats: [raw, qcow2, ova, vhd, gce, iso, netboot]\n    cloud_publish: [aws, azure, gcp]\n    disks: opt-in   # always: every ship publishes the disks; opt-in (the default): a ship asked to (--disks)\n    health_gate: { deadline_s: 600, deadline_after_reset_s: 1800, poll_s: 30 }\n    host_api: [api]\n    "+vmSizeLine+"   # vm create's least and default size\n", "")
 	testutil.Write(t, root, "audit-allow.yaml", "") // its entries are the OS bundle's, which the release no longer carries
 	res := run(t, root)
 	if errs := errorsOf(res); len(errs) > 0 {

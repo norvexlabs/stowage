@@ -817,7 +817,7 @@ type K8sSchema struct {
 }
 
 // DiskFormats are the kairos shape's disk image formats, in the order they are made.
-var DiskFormats = []string{"raw", "qcow2", "ova", "vhd", "gce", "iso"}
+var DiskFormats = []string{"raw", "qcow2", "ova", "vhd", "gce", "iso", "netboot"}
 
 // CloudFormat is the disk format each cloud of cloud_publish imports: AWS a raw disk, Azure a
 // fixed VHD, Google Cloud a disk.raw in a tar.gz, Scaleway a qcow2 (a Block Storage snapshot's

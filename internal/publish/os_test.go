@@ -314,7 +314,11 @@ func TestAFailedDiskMovesNoTag(t *testing.T) {
 	if _, err := e.ship("stable", 1); err == nil || !strings.Contains(err.Error(), "measured no size") {
 		t.Fatalf("no OS size: %v", err)
 	}
-	e.disks.noOS = false
+	e.disks.noOS, e.disks.noState = false, true
+	if _, err := e.ship("stable", 1); err == nil || !strings.Contains(err.Error(), "of its state partition (0 MiB)") {
+		t.Fatalf("no state size: %v", err)
+	}
+	e.disks.noState = false
 	r := e.mustShip("stable", 1)
 	eq(t, "disk", e.digest("notes-disk", "1.0.0-qcow2"), r.Manifest.Artifacts.Disks["qcow2"])
 }
@@ -664,8 +668,8 @@ func TestTheDisksAreSizedFromTheBundle(t *testing.T) {
 	}
 	for f, d := range rel.Manifest.Artifacts.Disks {
 		ann, _, _, err := e.reg.Annotations(context.Background(), mustDigest(t, e, "notes-disk", d))
-		if err != nil || ann[release.DiskOSAnnotation] != strconv.Itoa(fakeOSMiB) {
-			t.Errorf("disk %s: %q %v", f, ann[release.DiskOSAnnotation], err)
+		if err != nil || ann[release.DiskOSAnnotation] != strconv.Itoa(fakeOSMiB) || ann[release.DiskStateAnnotation] != strconv.Itoa(fakeStateMiB) {
+			t.Errorf("disk %s: %q %q %v", f, ann[release.DiskOSAnnotation], ann[release.DiskStateAnnotation], err)
 		}
 	}
 	p, _ := e.publisher()

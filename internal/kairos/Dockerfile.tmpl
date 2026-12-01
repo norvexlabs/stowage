@@ -288,12 +288,14 @@ RUN set -e; f=/system/oem/09_systemd_services.yaml; \
 
 # Kairos's datasource stage pulls a cloud's user data from the providers it lists, which leave out
 # Scaleway's metadata service (its datasource, yip's, reads the `cloud-init` user data): it is added
-# last, probed beside the other clouds'. The build fails when the list no longer reads as expected.
+# last, probed beside the other clouds'. Equinix Metal's (packet), a service shut down, goes. The
+# build fails when the list no longer reads as expected.
 RUN set -e; f=/system/oem/00_datasource.yaml; \
     [ "$(grep -cE '^ +providers: \[.*\]$' "$f")" = 1 ]; \
     if grep -q scaleway "$f"; then echo "shapes.kairos.kairos_init: its $f names scaleway already: use kairos-init v4.6.0" >&2; exit 1; fi; \
-    sed -i -E 's/^( +providers: \[.*)\]$/\1, "scaleway"]/' "$f"; \
-    grep -qE '^ +providers: \[.*"maas", "scaleway"\]$' "$f"
+    if ! grep -qF '"packet", ' "$f"; then echo "shapes.kairos.kairos_init: its $f names no packet provider: use kairos-init v4.6.0" >&2; exit 1; fi; \
+    sed -i -E 's/^( +providers: \[.*)\]$/\1, "scaleway"]/; s/"packet", //' "$f"; \
+    grep -qE '^ +providers: \[.*"maas", "scaleway"\]$' "$f"; ! grep -q packet "$f"
 
 # Kairos's sysext stage enables systemd-sysext and systemd-confext at every boot, which merge any
 # extension image found on the disk over /usr and /etc: a way to change the system outside the OS

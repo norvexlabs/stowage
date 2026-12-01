@@ -58,16 +58,18 @@ atlas_on() {
 step "start zot"
 start_zot
 
-step "project: examples/full with its kairos shape, its installer ISO alone, a short health gate"
+step "project: examples/full with its kairos shape, its installer ISO and netboot alone, a short health gate"
 KAIROS=1 new_full
 V1=$CALVER.1
-sed -i 's/^    disk_formats: \[raw, qcow2, ova, vhd, gce, iso\]$/    disk_formats: [iso]/; s/^    health_gate: { deadline_s: 600, /    health_gate: { deadline_s: 300, /' "$P/stowage.yaml"
-grep -qx '    disk_formats: \[iso\]' "$P/stowage.yaml" && grep -q '^    health_gate: { deadline_s: 300, ' "$P/stowage.yaml" || fail "the kairos shape was not edited"
+sed -i 's/^    disk_formats: \[raw, qcow2, ova, vhd, gce, iso, netboot\]$/    disk_formats: [iso, netboot]/; s/^    health_gate: { deadline_s: 600, /    health_gate: { deadline_s: 300, /' "$P/stowage.yaml"
+grep -qx '    disk_formats: \[iso, netboot\]' "$P/stowage.yaml" && grep -q '^    health_gate: { deadline_s: 300, ' "$P/stowage.yaml" || fail "the kairos shape was not edited"
 "${S[@]}" lint
 
-step "ship $V1 with its disk (--disks): images, the OS bundle, its installer ISO"
+step "ship $V1 with its disks (--disks): images, the OS bundle, its installer ISO and netboot"
 "${S[@]}" ship --channel stable --disks 2>"$WORK/ship-$V1.log" || { tail -50 "$WORK/ship-$V1.log"; fail "ship $V1"; }
-grep -q "disk iso: tag .* → v$V1-iso" "$WORK/ship-$V1.log" || { grep -i disk "$WORK/ship-$V1.log"; fail "the installer ISO was not tagged"; }
+for f in iso netboot; do
+	grep -q "disk $f: tag .* → v$V1-$f" "$WORK/ship-$V1.log" || { grep -i disk "$WORK/ship-$V1.log"; fail "the $f disk was not tagged"; }
+done
 
 V2=$CALVER.2
 step "ship $V2 (a migration) without disks: it records $V1's as the disk its VMs boot"
@@ -81,6 +83,96 @@ vm_ctl "v$V2"
 vm_mirror
 mirror "$WORK/r1.oci.tar"
 grep -q "^Exported atlas $V2" "$WORK/r1.oci.tar.txt" || { cat "$WORK/r1.oci.tar.txt"; fail "export of $V2"; }
+
+# netboot_serve <dir>: dir served over https on this host's address toward TrueNAS with the
+# mirror's certificate, as a site serves a netboot's files: NB_URL its URL, NB_LOG each request's
+# client address and path.
+netboot_serve() {
+	local port
+	port=$(free_port)
+	NB_URL=https://$MIRROR_IP:$port NB_LOG=$WORK/netboot-access.log
+	python3 -I - "$1" "$MIRROR_IP" "$port" "$WORK/mirror/tls.crt" "$WORK/mirror/tls.key" "$NB_LOG" <<'PY' &
+import functools, http.server, ssl, sys
+d, ip, port, crt, key, log = sys.argv[1:]
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        with open(log, "a") as f:
+            f.write("%s %s\n" % (self.client_address[0], self.path))
+srv = http.server.ThreadingHTTPServer((ip, int(port)), functools.partial(Handler, directory=d))
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(crt, key)
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+srv.serve_forever()
+PY
+	CLEANUP+=("kill $! 2>/dev/null")
+	for _ in $(seq 1 50); do
+		! curl -sf --cacert "$MIRROR_CA" -o /dev/null "$NB_URL/" || return 0
+		sleep 0.2
+	done
+	fail "the netboot's file server did not come up"
+}
+
+step "a machine of $V2 on metal booted from the network (iPXE), from the suite's root and vm seed --json against the mirror, --network boot: its files served over https with the mirror's CA, which its iPXE trusts and its boot script gives the installer; $V1's installer installs on its disk and reboots into it, it takes $V2's OS on the address its boot was given, static"
+vm_names
+vm_host "stowage-e2e-$RUN-nb"
+vm_root metal-truenas
+NB_UPLINK=02:5e:${RUN:1:2}:${RUN:3:2}:00:03
+NB_EDGE=02:5e:${RUN:1:2}:${RUN:3:2}:00:04
+mkdir -p "$WORK/netboot" "$WORK/ipxe"
+netboot_serve "$WORK/netboot"
+vm_seed --platform metal-ipxe --network boot --base-url "$NB_URL/" --device /dev/vda --interface uplink=mac="$NB_UPLINK" --interface edge=dhcp,mac="$NB_EDGE" \
+	--tls internal --domains console=console.atlas.test,api=api.atlas.test,ingest=ingest.atlas.test,ops=ops.atlas.test,echo-tls=echo.atlas.test \
+	--set ADMIN_EMAIL=admin@atlas.test --set ORG_NAME=Atlas --set SUPPORT_EMAIL=support@atlas.test --set SEARCH_URL=http://api:9090 \
+	--registry "$SITE" --registry-ca "$MIRROR_CA"
+jq -e --arg u "$NB_URL" '.platform == "metal-ipxe" and .netboot.base_url == $u and (.netboot.files | length) == 3 and .netboot.ca_pem != "" and (has("disk_file") | not)' "$STATE/seed.json" >/dev/null ||
+	{ jq 'del(.host_key_private, .user_data)' "$STATE/seed.json"; fail "vm seed --json of metal-ipxe gives no netboot files"; }
+# The files the site serves: the release's three, the machine's boot script, cloud-config and CA.
+jq -r '.netboot.files[]' "$STATE/seed.json" | while read -r f; do mv "$f" "$WORK/netboot/"; done
+jq -j .netboot.boot_script "$STATE/seed.json" >"$WORK/netboot/$(jq -r .netboot.script_name "$STATE/seed.json")"
+jq -j .user_data "$STATE/seed.json" >"$WORK/netboot/$(jq -r .netboot.user_data_name "$STATE/seed.json")"
+jq -j .netboot.ca_pem "$STATE/seed.json" >"$WORK/netboot/$(jq -r .netboot.ca_name "$STATE/seed.json")"
+case $(jq -r .netboot.kernel_name "$STATE/seed.json") in
+"atlas-v$V1-kernel" | "atlas-$V1-kernel") ;;
+*) jq .netboot "$STATE/seed.json"; fail "vm seed did not take $V1's netboot" ;;
+esac
+# The machine's firmware: iPXE trusting the mirror's CA alone, chaining the boot script over its
+# first NIC; its DHCP asked again until it answers, as a new port of TrueNAS's bridge forwards only
+# after its STP delay, which iPXE's DHCP gives up before.
+IPXE_IMAGE=stowage-e2e-ipxe:$(sha256sum "$(dirname "$0")/metal-truenas/ipxe/Dockerfile" | cut -c1-16)
+docker buildx build --load --tag "$IPXE_IMAGE" "$(dirname "$0")/metal-truenas/ipxe" >"$WORK/ipxe/build.log" 2>&1 || { tail -30 "$WORK/ipxe/build.log"; fail "the iPXE image"; }
+printf '#!ipxe\n:dhcp\ndhcp net0 || goto dhcp\nchain %s/%s\n' "$NB_URL" "$(jq -r .netboot.script_name "$STATE/seed.json")" >"$WORK/ipxe/chain.ipxe"
+cp "$MIRROR_CA" "$WORK/ipxe/ca.pem"
+docker run --rm --user "$(id -u):$(id -g)" -v "$WORK/ipxe:/out" "$IPXE_IMAGE" >"$WORK/ipxe/link.log" 2>&1 || { tail -30 "$WORK/ipxe/link.log"; fail "the iPXE ISO"; }
+jq -n --slurpfile s "$STATE/seed.json" --arg name "$VMNAME" --arg pool "$POOL" --arg dataset "$DATASET" --arg bridge "$BRIDGE" --arg ctl "$STATE/ctl" --argjson insecure "$TN_INSECURE" \
+	--arg image "$WORK/ipxe/ipxe.iso" --arg sha "$(sha256sum "$WORK/ipxe/ipxe.iso" | cut -d' ' -f1)" \
+	'$s[0] as $s | {insecure: $insecure, name: $name, pool: $pool, parent_dataset: $dataset, nic_attach: $bridge, cpus: 3, memory_mib: 4096,
+	disk_gib: ($s.disk["metal-ipxe"].os_gib + 20), image: $image, image_sha256: $sha, nics: ($s.interfaces | sort_by(.primary != true) | map({role, mac, attach: (.attach // "")})), ctl: $ctl}' \
+	>"$STATE/terraform.tfvars.json" || fail "the root's variables of $H"
+vm_apply "the netbooted machine"
+# Its address: the client that read its cloud-config (none registers its name: no DHCP after the boot).
+deadline=$((SECONDS + 1200))
+NB_SEED=/$(jq -r .netboot.user_data_name "$STATE/seed.json")
+[[ $NB_SEED =~ ^/$H-[0-9a-f]{16}-user-data\.yaml$ ]] || fail "the cloud-config's name $NB_SEED carries no token: its URL could be guessed"
+until VM_IP=$(awk -v p="$NB_SEED" '$2 == p {print $1; exit}' "$NB_LOG" 2>/dev/null) && [[ -n $VM_IP ]]; do
+	((SECONDS < deadline)) || { cat "$NB_LOG" 2>/dev/null; fail "the netbooted machine read no cloud-config within 20 min"; }
+	sleep 10
+done
+grep -q "^$VM_IP /atlas-.*\.squashfs$" "$NB_LOG" || { cat "$NB_LOG"; fail "the installer's root filesystem was not read from the site"; }
+# What the machine read from the site tells how far a boot that never answers went.
+(vm_await "${E2E_VM_WAIT:-60m}" 0 "$V2") || { echo "the site's requests:"; cat "$NB_LOG"; fail "the netbooted machine did not come up"; }
+on_vm sudo cat "/etc/systemd/network/05-atlas-static.network" >"$WORK/nb-network.txt" || fail "the netbooted machine's network file"
+grep -q "^Address=$VM_IP/" "$WORK/nb-network.txt" && grep -qx 'Name=uplink' "$WORK/nb-network.txt" || { cat "$WORK/nb-network.txt"; fail "the netbooted machine's network is not the address its boot was given, static, on uplink"; }
+# ssh joins its words for the VM's shell, which splits them again: a pattern of spaces goes quoted once more.
+on_vm sudo grep -qx "'mode: static'" /etc/atlas/install-network.yaml || fail "the install's network is not static"
+on_vm sudo test -e /oem/94_atlas-boot-network.yaml -a -e /oem/95_userdata/userdata.yaml || { on_vm sudo ls -la /oem; fail "the installer did not keep the boot's network and the cloud-config"; }
+cmdline=$(on_vm cat /proc/cmdline) || fail "the netbooted machine's command line over SSH"
+[[ $(tr ' ' '\n' <<<"$cmdline" | grep '^console=' | tail -n1) == console=tty1 ]] || fail "console=tty1 is not the netbooted machine's last console: $cmdline"
+! grep -q 'netboot\|install-mode' <<<"$cmdline" || fail "the netbooted machine boots the installer again: $cmdline"
+state=$(on_vm lsblk -bno SIZE,LABEL | awk '$2 == "COS_STATE" {print int($1 / 1048576)}')
+want=$(jq -r .user_data "$STATE/seed.json" | awk '/state:/ {s = 1} s && !w && /size:/ {print $2; w = 1}')
+[[ -n $want && $state -ge $want ]] || fail "the netbooted machine's state partition is ${state:-?} MiB, its seed asked $want"
+vm_destroy
+unset VM_IP
 
 step "the machine of $V2 on metal (a TrueNAS VM), from the suite's root and vm seed --json against the mirror, search set: $V1's installer installs, the power button starts the machine again, it takes $V2's OS, waits for the search key over the pinned SSH, and installs $V2"
 vm_names

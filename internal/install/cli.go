@@ -1311,12 +1311,26 @@ func vmCreateCommand(in *Installer, o *Options, prepare func() error, terminal f
 	var so SeedOptions
 	var seedLogin string
 	stdout := o.Out // the command's standard output, which the seed alone goes to
+	var diskOnly bool
 	seed := &cobra.Command{
 		Use:   "seed",
 		Short: fmt.Sprintf("Print a new VM's first-boot material for %s %s as JSON, without creating the VM: its cloud-config, a one-time SSH host key and its disk image per platform by digest; never asks", name, m.ProjectVersion),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			*takesTLS = true
+			if diskOnly {
+				d, err := func() (*VMDiskSet, error) {
+					if err := prepare(); err != nil {
+						return nil, err
+					}
+					in.O.Out = in.O.Log
+					return in.SeedDiskSet(cmd.Context(), sc.Platform)
+				}()
+				if err != nil {
+					return printStatusRefused(stdout, err)
+				}
+				return printJSON(stdout, d)
+			}
 			s, err := func() (*VMSeed, error) {
 				if err := prepare(); err != nil {
 					return nil, err
@@ -1341,7 +1355,7 @@ func vmCreateCommand(in *Installer, o *Options, prepare func() error, terminal f
 	sf.StringVar(&so.Channel, "channel", "", "the channel the VM's updates and upgrades follow (default: the release's, "+m.Channel+")")
 	sf.StringVar(&o.TLS, "tls", "", "how the VM's front serves: a mode the release offers a VM; byo makes the first install wait for the certificate, given over SSH (`install --given -`)")
 	sf.BoolVar(&so.AwaitSecrets, "await-secrets", false, "the first install waits for a decrypted secrets export, given over SSH once the VM answers (`install --secrets -`)")
-	sf.StringVar(&so.DiskDir, "disk-dir", "", "write --platform's disk into this directory, decompressed, and name it in the seed (disk_file)")
+	sf.StringVar(&so.DiskDir, "disk-dir", "", "write --platform's disk into this directory, decompressed, and name it in the seed (disk_file); on metal-ipxe, the release's kernel, initrd and root filesystem out of it, named in netboot.files (the disk not kept)")
 	sf.StringSliceVar(domains, "domains", nil, "a route's domain, route=host: HTTPS")
 	sf.IntVar(&o.HTTPPort, "http-port", 0, "the VM's port a TLS front serves HTTP on (default the project's front.http_port, else 80)")
 	sf.IntVar(&o.HTTPSPort, "https-port", 0, "the VM's port a TLS front serves HTTPS on (default the project's front.https_port, else 443)")
@@ -1352,6 +1366,7 @@ func vmCreateCommand(in *Installer, o *Options, prepare func() error, terminal f
 	sf.StringVar(&o.Registry, "registry", "", "a registry prefix to read the disk and the VM's updates from, a mirror")
 	sf.StringVar(&o.RegistryCA, "registry-ca", "", "a PEM file of the CA the registry's certificate chains to, a mirror's own: trusted here and, through the cloud-config, by the VM")
 	sf.Var(pathFlag{&seedLogin}, "registry-login-file", "a Docker config holding one auths entry, the VM's own login for the host of the release's registry or of the mirror: checked, and named in the seed (registry_login) by its host alone; the program gives it over SSH once the VM answers (`registry-login -`)")
+	sf.BoolVar(&diskOnly, "disk-only", false, "print the disk set a VM of --platform boots alone (format, platform, disk, app_gib), reading no machine setting: whether one can be made from the registry")
 	var seedJSON bool
 	sf.BoolVar(&seedJSON, "json", false, "print the seed as one JSON object (required: the seed is for a program)")
 	_ = seed.MarkFlagRequired("json")
@@ -1391,15 +1406,15 @@ func machineFlags(f *pflag.FlagSet, c *VMCreate, s *spec.Spec, seed bool) {
 	for _, p := range Platforms {
 		keys = append(keys, p.Key)
 	}
-	asked, device := "; asked on a terminal", "; asked on a terminal"
+	asked, device, baseURL := "; asked on a terminal", "; asked on a terminal", "; asked on a terminal"
 	if seed {
-		asked, device = "; required", "; required with metal"
+		asked, device, baseURL = "; required", "; required with metal and metal-ipxe", "; required with metal-ipxe"
 	}
 	f.StringVar(&c.Platform, "platform", "", "where the VM runs: "+strings.Join(keys, ", ")+" (it decides the disk format and how the cloud-config reaches the VM)"+asked)
 	f.StringVar(&c.Hostname, "hostname", "", "the VM's host name (default: "+s.Name+")")
 	f.StringVar(&c.User, "user", "", "its administrator, in the admin group, who logs in over SSH (default: your user name, else sysadmin)")
 	f.StringVar(&c.SSHKey, "ssh-key", "", "the administrator's SSH public key file (default: ~/.ssh/id_ed25519.pub, id_ecdsa.pub or id_rsa.pub)")
-	f.StringVar(&c.Network, "network", "", "dhcp (default) or static")
+	f.StringVar(&c.Network, "network", "", "dhcp (default), static, or boot (metal-ipxe: the IPv4 address the network boot was given, static from then on)")
 	f.StringVar(&c.Address, "address", "", "--network static: the address with its prefix, e.g. 192.0.2.10/24")
 	f.StringVar(&c.Gateway, "gateway", "", "--network static: the gateway")
 	f.BoolVar(&c.IPv6, "ipv6", false, "turn IPv6 on: the VM takes router advertisements (and DHCPv6 with dhcp), and its front IPv6 clients (default: no IPv6)")
@@ -1411,7 +1426,8 @@ func machineFlags(f *pflag.FlagSet, c *VMCreate, s *spec.Spec, seed bool) {
 	f.StringSliceVar(&c.SSHAllow, "ssh-allow", nil, "the sources SSH accepts, CIDR (repeatable, or comma-separated; default: every source)")
 	f.StringVar(&c.Timezone, "timezone", "", "the VM's time zone, an IANA name such as Europe/Paris (default UTC)")
 	f.StringArrayVar(&c.Interfaces, "interface", nil, "a NIC the release names (host.interfaces), ROLE=SPEC (repeatable): a secondary's dhcp, static,address=A/P or none (the default), then mac= (default: generated on a hypervisor; a server's own on metal) and attach= (the hypervisor's network or bridge; default the primary's)")
-	f.StringVar(&c.Device, "device", "", "metal: the disk the OS installs on, wiped — a path under /dev/ (a /dev/disk/by-id/ one names it whatever the boot order), or auto (the largest disk)"+device)
+	f.StringVar(&c.Device, "device", "", "metal, metal-ipxe: the disk the OS installs on, wiped — a path under /dev/ (a /dev/disk/by-id/ one names it whatever the boot order), or auto (the largest disk)"+device)
+	f.StringVar(&c.BaseURL, "base-url", "", "metal-ipxe: the https URL the machine reads its boot script, the release's kernel, initrd and root filesystem and its cloud-config from"+baseURL)
 }
 
 // downloadProgress reports a download to w at every tenth of it.

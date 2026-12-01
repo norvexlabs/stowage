@@ -51,6 +51,14 @@ type Machine struct {
 	// Install is the disk the installer ISO installs the OS on (`vm create --platform metal`): a
 	// device path, or auto (Kairos's: the largest disk); empty for a disk image the machine boots.
 	Install string
+	// Netboot: the installer boots from the network (`--platform metal-ipxe`), with no ISO's own
+	// config: it reboots into the installed OS rather than powering off, and the seed sizes its
+	// state partition (StateMiB, as the disk set's build did) and puts its console on the screen.
+	Netboot  bool
+	StateMiB int64
+	// BootNet: the network is the one the netboot was given (`--network boot`): the installer
+	// writes it as the installed system's (BootNetworkOEM), and Net holds none.
+	BootNet bool
 }
 
 // MachineInterface is one of the release's host.interfaces NICs on a machine: the MAC its role is
@@ -668,16 +676,33 @@ type cloudConfig struct {
 type cloudInstall struct {
 	Auto     bool   `yaml:"auto"`
 	Device   string `yaml:"device"`
-	Poweroff bool   `yaml:"poweroff"`
+	Poweroff bool   `yaml:"poweroff,omitempty"`
+	// Reboot: a netboot's install reboots into the installed OS (no medium to take out).
+	Reboot bool `yaml:"reboot,omitempty"`
+	// Partitions and GrubOptions are what the installer ISO's own config gives (kairos isoConfig),
+	// for a netboot, which has none.
+	Partitions  *installPartitions `yaml:"partitions,omitempty"`
+	GrubOptions *grubOptions       `yaml:"grub_options,omitempty"`
+}
+
+type grubOptions struct {
+	ExtraCmdline string `yaml:"extra_cmdline"`
+}
+
+type installPartitions struct {
+	State struct {
+		Size int64 `yaml:"size"`
+	} `yaml:"state"`
 }
 
 // afterInstallMove moves the cloud-configs the installer kept into 95_userdata, the first as its
-// userdata.yaml; the stage fails without one. The installer (kairos-agent's CopyCloudConfig) names
+// userdata.yaml; the stage fails without one, unless a run before moved them (a netboot's install
+// runs its after-install-chroot stage twice). The installer (kairos-agent's CopyCloudConfig) names
 // them 9<index>_custom.yaml in the order it read their sources, the index zero-padded to the
 // widest (90 to 99 up to ten, 900 on from eleven), so they sort in that order.
 const afterInstallMove = `set -e; n=0; for f in /oem/9*_custom.yaml; do i=${f#/oem/9}; i=${i%_custom.yaml}; ` +
 	`case "$i" in ''|*[!0-9]*) continue;; esac; t=${f##*/}; [ "$n" -gt 0 ] || { t=userdata.yaml; mkdir -p /oem/95_userdata; }; ` +
-	`mv -f "$f" "/oem/95_userdata/$t"; n=$((n+1)); done; [ "$n" -gt 0 ]`
+	`mv -f "$f" "/oem/95_userdata/$t"; n=$((n+1)); done; [ "$n" -gt 0 ] || [ -f /oem/95_userdata/userdata.yaml ]`
 
 // notLive is the test of a stage that runs on the installed system only: the installer ISO boots
 // the OS live, with the seed, to install it.
@@ -846,15 +871,19 @@ func UserData(name, ctl string, m Machine, st Settings, ca []byte) ([]byte, erro
 	if primary != "" {
 		boot = append(boot, unnamedStages(name, ctl, primary)...)
 	}
+	primaryFiles := []cloudFile{
+		// 05- sorts before Kairos's 20-dhcp.network, and after the override `network set`
+		// makes: networkd takes the first file that matches.
+		{Path: "/etc/systemd/network/" + staticUnit(name), Permissions: 0o644, Content: "[Match]\n" + match + "\n\n" + networkSections(m.Net)},
+		// The same network as data, for the host daemon to answer what the install set.
+		{Path: InstallNetworkFile(name), Permissions: 0o644, Content: string(netYAML)},
+	}
+	if m.BootNet {
+		primaryFiles = nil // BootNetworkOEM's, before this one
+	}
 	boot = append(boot, stage{
-		Name: name + ": the network",
-		Files: append([]cloudFile{
-			// 05- sorts before Kairos's 20-dhcp.network, and after the override `network set`
-			// makes: networkd takes the first file that matches.
-			{Path: "/etc/systemd/network/" + staticUnit(name), Permissions: 0o644, Content: "[Match]\n" + match + "\n\n" + networkSections(m.Net)},
-			// The same network as data, for the host daemon to answer what the install set.
-			{Path: InstallNetworkFile(name), Permissions: 0o644, Content: string(netYAML)},
-		}, secondaries...),
+		Name:     name + ": the network",
+		Files:    append(primaryFiles, secondaries...),
 		Commands: []string{"networkctl reload"},
 	})
 	if st.AwaitGiven != "" {
@@ -916,8 +945,20 @@ func UserData(name, ctl string, m Machine, st Settings, ca []byte) ([]byte, erro
 			ss[i].If = strings.TrimSuffix(notLive+" && "+ss[i].If, " && ")
 		}
 	}
+	if m.Netboot && ca != nil {
+		cc.Stages["rootfs"] = netbootCAStage(name, ca)
+	}
 	if m.Install != "" {
-		cc.Install = &cloudInstall{Auto: true, Device: m.Install, Poweroff: true}
+		cc.Install = &cloudInstall{Auto: true, Device: m.Install, Poweroff: !m.Netboot, Reboot: m.Netboot}
+		if m.Netboot {
+			cc.Install.Partitions = &installPartitions{}
+			cc.Install.Partitions.State.Size = m.StateMiB
+			cc.Install.GrubOptions = &grubOptions{ExtraCmdline: "console=tty1"}
+		}
+		after := []string{afterInstallMove}
+		if m.BootNet {
+			after = append(after, bootNetworkStep(name, ctl, match))
+		}
 		// The installer keeps the cloud-config it ran with as the installed system's 90_custom.yaml;
 		// as 95_userdata (the directory a datasource fills, its userdata.yaml) it is the first
 		// boot's cloud-config kept, as on a VM: no boot pulls the seed again, its medium left in or
@@ -925,7 +966,7 @@ func UserData(name, ctl string, m Machine, st Settings, ca []byte) ([]byte, erro
 		// partition as /oem (the installer's own mounts it under /run/cos/oem).
 		cc.Stages["after-install-chroot"] = []stage{{
 			Name:     name + ": the cloud-config kept as the user-data the first boot pulled",
-			Commands: []string{afterInstallMove},
+			Commands: after,
 		}}
 	}
 	out, err := yaml.Marshal(cc)

@@ -40,14 +40,22 @@ type Platform struct {
 	// Install: the disk is the installer ISO, which installs the OS on the machine's own disk
 	// (--device), the seed's install block saying which.
 	Install bool
+	// Netboot: the disk is the installer's files, which the machine boots from the network with a
+	// boot script (iPXE) reading them and the cloud-config at --base-url.
+	Netboot bool
 	// Steps are what the operator does with the files, in order; %[1]s is the disk file, %[2]s the
-	// seed (the ISO or the user-data file), %[3]d the disk's size in GiB (the OS's and the app's).
+	// seed (the ISO or the user-data file), %[3]d the disk's size in GiB (the OS's and the app's);
+	// for a netboot, %[4]s is the boot script's URL, %[5]s the files to serve and %[6]s the seed's URL.
 	Steps []string
 	// UserDataMax is the most user data the cloud takes, in bytes (0: as much as a file input holds).
 	UserDataMax int
 	// Console is where the operator watches the VM's boot, as a deadline's message names it.
 	Console string
 }
+
+// cloud reports whether p is a cloud: its VM's cloud-config is the launch's user data (no seed ISO,
+// no netboot), it names the VM's NICs itself and the VM has a public address.
+func (p Platform) cloud() bool { return !p.ISO && !p.Netboot }
 
 // Platforms are the platforms `vm create` knows, in the order it offers them.
 var Platforms = []Platform{
@@ -77,6 +85,11 @@ var Platforms = []Platform{
 		"Write %[1]s to a USB stick, and %[2]s to another: dd if=<file> of=/dev/<stick> bs=4M conv=fsync (or any image writer).",
 		"Plug both into the server and boot it from the first, in UEFI mode with Secure Boot off: the installer wipes the --device disk (at least %[3]d GiB), installs the OS on it and powers the server off.",
 		"Take both sticks out, then power the server on: its first boot installs the release.",
+	}},
+	{Key: "metal-ipxe", Console: "the machine's own screen", Label: "Bare metal, booted from the network (iPXE, amd64)", Formats: []string{"netboot"}, Install: true, Netboot: true, Steps: []string{
+		"Serve these files alone at --base-url, over https, never the directory (a .given file beside them holds secrets): %[5]s. The seed is written 0600, as it may hold the one-time host key: make it readable by the server's user alone. The certificate is a public CA's, or with --registry-ca that CA's, which the installer's initrd then trusts alone, and the server's iPXE must trust it too (built with it: TRUST= and CERT=, or the server's chain carrying it).",
+		"Boot the server from the network in UEFI mode with Secure Boot off, its iPXE chaining %[4]s (the provider's iPXE script URL, or a DHCP server's boot file name): the installer wipes the --device disk (at least %[3]d GiB), installs the OS on it and reboots into it; its first boot installs the release.",
+		"Turn the server's persistent network boot off if the provider keeps one (each netboot installs again), and remove the seed (%[6]s) from the site once the first boot is done.",
 	}},
 	{Key: "azure", Console: "its serial console in the Azure portal", Label: "Microsoft Azure", Formats: []string{"vhd"}, UserDataMax: 64 << 10, Steps: []string{
 		"Upload %[1]s as a page blob, and create a managed image from it (az image create --source <blob URL> --os-type Linux --hyper-v-generation V2).",
@@ -120,6 +133,8 @@ type VMCreate struct {
 	// Device is the disk the installer ISO installs the OS on, wiped (metal): a path under /dev/,
 	// or auto (Kairos's choice: the largest disk).
 	Device string
+	// BaseURL is where a netbooted machine reads its files (metal-ipxe): https.
+	BaseURL string
 	// TuneProfile is the operator's tuning profile, which the VM's boots apply and its first
 	// install records; empty is the release's.
 	TuneProfile string
@@ -176,8 +191,29 @@ func (in *Installer) CreateVM(ctx context.Context, c *VMCreate) error {
 	if p.ISO {
 		seed = filepath.Join(out, mach.Hostname+"-seed.iso")
 	}
-	if _, err := os.Lstat(seed); err == nil { // a seed may already be attached to a VM: never replaced
-		return fmt.Errorf("%s exists: move it away, or give the VM another --hostname or --out", seed)
+	var nb netbootNames
+	own := []string{seed} // a seed may already be attached to a VM: never replaced
+	if p.Netboot {
+		token, err := netbootToken()
+		if err != nil {
+			return err
+		}
+		nb = netbootFiles(name+"-"+boot.release, mach.Hostname, token)
+		seed = filepath.Join(out, nb.Seed)
+		// The boot script and the CA are the machine's, as its seed (an earlier run's script, of
+		// another token, too); the kernel, initrd and root filesystem the release's, replaced
+		// whole by the same files.
+		own = []string{filepath.Join(out, nb.CA)}
+		earlier, err := netbootScripts(out, mach.Hostname, os.ReadDir)
+		if err != nil {
+			return err
+		}
+		own = append(own, earlier...)
+	}
+	for _, f := range own {
+		if _, err := os.Lstat(f); err == nil {
+			return fmt.Errorf("%s exists: move it away, or give the VM another --hostname or --out", f)
+		}
 	}
 	// The given material waits in a file of the operator's, beside the seed, and ssh reads its
 	// pin's path. Absolute: the step is run later, from anywhere.
@@ -230,13 +266,29 @@ func (in *Installer) CreateVM(ctx context.Context, c *VMCreate) error {
 		o.logf("fetching %s's %s disk (%s)", name, format, registry.Short(ref.DigestStr()))
 	}
 	fallback := fmt.Sprintf("%s-%s.%s", name, boot.release, format)
-	disk, _, err := cl.Download(ctx, ref, release.DiskArtifactType, release.DiskMediaType(format), out, fallback, c.Progress)
+	// A netboot disk is downloaded into a directory of this run's: two runs writing the same
+	// release's files never share the tar they take them from.
+	into := out
+	if p.Netboot {
+		if into, err = os.MkdirTemp(out, ".netboot-"); err != nil {
+			return err
+		}
+		defer func() { _ = os.RemoveAll(into) }()
+	}
+	disk, _, err := cl.Download(ctx, ref, release.DiskArtifactType, release.DiskMediaType(format), into, fallback, c.Progress)
 	if err != nil {
 		return err
 	}
 	mode := os.FileMode(0o644)
-	if hostKey != nil {
-		mode = 0o600 // it holds the host key
+	if hostKey != nil || p.Netboot {
+		mode = 0o600 // it holds the host key; a netboot's is served to the machine, whatever it holds
+	}
+	// A netboot's files before the seed: one that fails leaves no file of the machine's that a
+	// re-run would refuse.
+	if p.Netboot {
+		if disk, err = in.writeNetboot(disk, out, c.BaseURL, nb, mach, ca); err != nil {
+			return err
+		}
 	}
 	if p.ISO {
 		err = WriteSeedISO(seed, userData, MetaData(mach), mode)
@@ -247,14 +299,26 @@ func (in *Installer) CreateVM(ctx context.Context, c *VMCreate) error {
 		return err
 	}
 	ctl := in.R.Ctl()
-	fmt.Fprintf(o.Out, "Wrote %s and %s.\n\nOn %s:\n", disk, seed, p.Label)
+	var served []string // a netboot's files to serve
+	if p.Netboot {
+		served = []string{disk, seed}
+		if ca != nil {
+			served = append(served, filepath.Join(out, nb.CA))
+		}
+		for _, f := range []string{nb.Kernel, nb.Initrd, nb.Rootfs} {
+			served = append(served, filepath.Join(out, f))
+		}
+		fmt.Fprintf(o.Out, "Wrote %s.\n\nOn %s:\n", strings.Join(served, ", "), p.Label)
+	} else {
+		fmt.Fprintf(o.Out, "Wrote %s and %s.\n\nOn %s:\n", disk, seed, p.Label)
+	}
 	if n := in.vmSize().note(name); n != "" {
 		fmt.Fprintf(o.Out, "  Size the VM: %s.\n", n)
 	}
 	app := in.vmSize().def.gib
 	fmt.Fprintf(o.Out, "  The disk: %s.\n", in.diskSplit(format, app))
 	for n, s := range p.Steps {
-		fmt.Fprintf(o.Out, "  %d. %s\n", n+1, fmt.Sprintf(s, disk, seed, in.boot.diskGiB(format, app)))
+		fmt.Fprintf(o.Out, "  %d. %s\n", n+1, stepText(s, disk, seed, in.boot.diskGiB(format, app), c.BaseURL+"/"+nb.Script, strings.Join(served, ", "), c.BaseURL+"/"+nb.Seed))
 	}
 	if len(mach.Interfaces) > 1 {
 		fmt.Fprintf(o.Out, "  Its NICs, each with its MAC (the cloud-config names each by it):\n")
@@ -555,6 +619,9 @@ type bootDisk struct {
 	osMiB map[string]int64
 	// missing is why each other format of the set boots nothing from this registry.
 	missing map[string]error
+	// stateMiB is the netboot disk's state partition (release.DiskStateAnnotation), which the
+	// seed of a netbooted machine sizes; 0 without one.
+	stateMiB int64
 }
 
 // osGiB is what Kairos takes of a VM's disk of format, with room for the partition tables and
@@ -662,6 +729,7 @@ func (in *Installer) walkDisks(ctx context.Context, cl *registry.Client, prefix 
 	// present is the size Kairos takes of each disk of the set the registry holds, by format, and
 	// why each other format is not there (a mirror exported with --disks carries some formats
 	// alone) or records no size (published by an earlier Stowage).
+	var state int64 // the netboot disk's state partition, which present reads
 	present := func(disks map[string]string) (map[string]int64, map[string]error, error) {
 		sizes, missing := map[string]int64{}, map[string]error{}
 		for _, f := range slices.Sorted(maps.Keys(disks)) {
@@ -687,6 +755,15 @@ func (in *Installer) walkDisks(ctx context.Context, cl *registry.Client, prefix 
 				cannot = cmp.Or(cannot, missing[f])
 				continue
 			}
+			if f == "netboot" {
+				st, valid := osMiBOf(ann[release.DiskStateAnnotation])
+				if !valid {
+					missing[f] = fmt.Errorf("the netboot disk %s records no state partition's size in MiB (%s %q): not as Stowage publishes it", registry.Short(ref.DigestStr()), release.DiskStateAnnotation, ann[release.DiskStateAnnotation])
+					cannot = cmp.Or(cannot, missing[f])
+					continue
+				}
+				state = st
+			}
 			sizes[f] = n
 		}
 		return sizes, missing, nil
@@ -698,6 +775,7 @@ func (in *Installer) walkDisks(ctx context.Context, cl *registry.Client, prefix 
 		if len(disks) == 0 {
 			return false, nil
 		}
+		state = 0
 		sizes, missing, err := present(disks)
 		if err != nil || len(sizes) == 0 {
 			return false, err
@@ -710,7 +788,7 @@ func (in *Installer) walkDisks(ctx context.Context, cl *registry.Client, prefix 
 				return false, nil
 			}
 		}
-		w.sets = append(w.sets, bootDisk{tag, disks, sizes, missing})
+		w.sets = append(w.sets, bootDisk{tag, disks, sizes, missing, state})
 		return enough(w), nil
 	}
 	// The release's own set, the registry holding some of it: it is the one this release boots,
@@ -1007,7 +1085,7 @@ func machineInterfaces(s *spec.Spec, given []string, p Platform) ([]MachineInter
 		}
 		return nil, nil
 	}
-	cloud := !p.ISO
+	cloud := p.cloud()
 	required := slices.DeleteFunc(slices.Clone(roles), func(r string) bool { return s.Host.Interfaces[r].Optional })
 	if cloud && len(required) > 1 {
 		return nil, fmt.Errorf("%s names its VMs' NICs itself, one here: %s requires %d (host.interfaces: %s): a hypervisor's or a server's VM takes it", p.Label, s.Name, len(required), strings.Join(required, ", "))
@@ -1162,20 +1240,27 @@ func defaultUser(getenv func(string) string) string {
 // machine asks what the flags did not give of the VM's own settings, and checks them.
 func (in *Installer) machine(ctx context.Context, c *VMCreate, p Platform) (Machine, error) {
 	o := &in.O
-	given := map[string]string{"--hostname": c.Hostname, "--user": c.User, "--ssh-key": c.SSHKey, "--network": c.Network, "--device": c.Device}
+	given := map[string]string{"--hostname": c.Hostname, "--user": c.User, "--ssh-key": c.SSHKey, "--network": c.Network, "--device": c.Device, "--base-url": c.BaseURL}
 	defaults := map[string]string{"--hostname": in.R.Spec.Name, "--user": defaultUser(o.getenv), "--ssh-key": defaultKey(o.getenv("HOME")), "--network": "dhcp"}
 	checkKey := func(v string) error { _, err := authorizedKey(v); return err }
 	checkNet := func(v string) error {
-		if v != "dhcp" && v != "static" {
-			return fmt.Errorf("--network %s: dhcp or static", v)
+		switch {
+		case v == "boot" && !p.Netboot:
+			return fmt.Errorf("--network boot: the address a network boot was given, for --platform %s alone", netbootPlatforms())
+		case v != "dhcp" && v != "static" && v != "boot":
+			return fmt.Errorf("--network %s: dhcp, static or boot", v)
 		}
 		return nil
+	}
+	nets := []Choice{{"dhcp", "DHCP"}, {"static", "A static address"}}
+	if p.Netboot {
+		nets = append(nets, Choice{"boot", "The address the network boot was given (iPXE's), static from then on"})
 	}
 	qs := []Question{
 		{Title: "The VM's host name", Key: "--hostname", Check: checkHostname},
 		{Title: "Its administrator, who logs in over SSH", Key: "--user", Check: checkUser},
 		{Title: "The administrator's SSH public key file", Key: "--ssh-key", Required: defaults["--ssh-key"] == "", Check: checkKey},
-		{Title: "Its network", Key: "--network", Choices: []Choice{{"dhcp", "DHCP"}, {"static", "A static address"}}},
+		{Title: "Its network", Key: "--network", Choices: nets, Check: checkNet},
 	}
 	switch {
 	case p.Install:
@@ -1183,11 +1268,28 @@ func (in *Installer) machine(ctx context.Context, c *VMCreate, p Platform) (Mach
 	case c.Device != "":
 		return Machine{}, fmt.Errorf("--device is for a platform whose installer installs the OS on a disk (metal), not %s: its disk image boots", p.Key)
 	}
+	switch {
+	case p.Netboot:
+		qs = append(qs, Question{Title: "The https URL the machine reads its files from (the directory they are served from)", Key: "--base-url", Required: true, Check: func(v string) error { _, err := checkBaseURL(v); return err }})
+	case c.BaseURL != "":
+		return Machine{}, fmt.Errorf("--base-url is for a platform booted from the network (%s), not %s", netbootPlatforms(), p.Key)
+	}
 	a, err := in.askGiven(ctx, qs, given, defaults)
 	if err != nil {
 		return Machine{}, err
 	}
-	m := Machine{Hostname: a["--hostname"], User: a["--user"], Install: a["--device"]}
+	m := Machine{Hostname: a["--hostname"], User: a["--user"], Install: a["--device"], Netboot: p.Netboot, StateMiB: in.boot.stateMiB}
+	if p.Netboot {
+		if a["--base-url"] == "" {
+			return Machine{}, errors.New("--base-url is required: the https URL the machine reads its files from")
+		}
+		if c.BaseURL, err = checkBaseURL(a["--base-url"]); err != nil {
+			return Machine{}, err
+		}
+		if m.StateMiB <= 0 {
+			return Machine{}, errors.New("the netboot disk records no state partition's size")
+		}
+	}
 	if m.Interfaces, err = machineInterfaces(in.R.Spec, c.Interfaces, p); err != nil {
 		return Machine{}, err
 	}
@@ -1205,7 +1307,7 @@ func (in *Installer) machine(ctx context.Context, c *VMCreate, p Platform) (Mach
 		return Machine{}, err
 	}
 	switch {
-	case len(m.SSHAllow) == 0 && !p.ISO:
+	case len(m.SSHAllow) == 0 && p.cloud():
 		// A cloud's VM has a public address: SSH from this machine's alone, unless told.
 		a, err := o.publicAddr(ctx)
 		if err != nil {
@@ -1243,6 +1345,16 @@ func (in *Installer) machine(ctx context.Context, c *VMCreate, p Platform) (Mach
 		if m.Net, err = validNet(n); err != nil {
 			return Machine{}, fmt.Errorf("the VM's network: %w", err)
 		}
+		return m, nil
+	}
+	if a["--network"] == "boot" {
+		switch {
+		case c.Address != "" || c.Gateway != "" || len(c.DNS) > 0:
+			return Machine{}, errors.New("--address, --gateway and --dns are for --network static: with --network boot, the network boot gives them")
+		case c.IPv6:
+			return Machine{}, errors.New("--ipv6 with --network boot: the network boot gives the machine its IPv4 address alone; use --network static or dhcp with --ipv6")
+		}
+		m.BootNet = true
 		return m, nil
 	}
 	if a["--network"] == "dhcp" {
@@ -1520,8 +1632,15 @@ func (in *Installer) confirmVM(ctx context.Context, p Platform, format string, m
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "%s %s (revision %d) on %s: its %s disk, and %s\n", in.R.Spec.Name, in.R.Manifest.ProjectVersion, in.R.Manifest.Revision, p.Label, format, seed)
 	fmt.Fprintf(&b, "  host %s, administrator %s (%s key)\n", m.Hostname, m.User, strings.Fields(m.SSHKey)[0])
-	fmt.Fprintf(&b, "  network: %s\n", describeNet(&m.Net))
-	if m.Install != "" {
+	if m.BootNet {
+		fmt.Fprintf(&b, "  network: the address the network boot was given, static from then on\n")
+	} else {
+		fmt.Fprintf(&b, "  network: %s\n", describeNet(&m.Net))
+	}
+	switch {
+	case m.Install != "" && m.Netboot:
+		fmt.Fprintf(&b, "  the installer wipes %s, installs the OS on it and reboots into it\n", m.Install)
+	case m.Install != "":
 		fmt.Fprintf(&b, "  the installer wipes %s, installs the OS on it and powers the machine off\n", m.Install)
 	}
 	for _, i := range m.Interfaces {
@@ -1595,4 +1714,24 @@ func (in *Installer) confirmVM(ctx context.Context, p Platform, format string, m
 		return ErrAborted
 	}
 	return nil
+}
+
+// stepText is a platform's step s with its operands (Platform.Steps): a step naming none is
+// printed as written, as fmt reports operands no verb takes (its indexed verbs take any of them).
+func stepText(s string, a ...any) string {
+	if !strings.Contains(s, "%[") {
+		return s
+	}
+	return fmt.Sprintf(s, a...)
+}
+
+// netbootPlatforms names the platforms booted from the network, comma-separated.
+func netbootPlatforms() string {
+	var keys []string
+	for _, p := range Platforms {
+		if p.Netboot {
+			keys = append(keys, p.Key)
+		}
+	}
+	return strings.Join(keys, ", ")
 }

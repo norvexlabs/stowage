@@ -50,7 +50,7 @@ func TestDockerfileRendersTheParams(t *testing.T) {
 		"mv /etc/ssh/sshd_config.d/05-kairos-hardening.conf /usr/lib/notes/sshd_config.d/",
 		"printf 'Include /usr/lib/notes/sshd_config.d/*.conf\\n' > /etc/ssh/sshd_config.d/00-notes-hardening.conf",
 		"! test -e /etc/modprobe.d/cis-blocklist.conf", "umask[[:space:]]+0*27([^0-7]|$)' /etc/profile /etc/profile.d", "UMASK[[:space:]]+0*27", "sed -i '/^        net\\.core\\.rmem_max: 7500000$/d'",
-		`sed -i -E 's/^( +providers: \[.*)\]$/\1, "scaleway"]/' "$f"`, `|| fail "sshd's effective setting is`, "command -v grub2-editenv >/dev/null ||"} {
+		`|| fail "sshd's effective setting is`, "command -v grub2-editenv >/dev/null ||"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("Dockerfile lacks %q", want)
 		}
@@ -504,6 +504,10 @@ case "$*" in
 	state=$(vol "$*" state)
 	name=$(echo "$*" | sed -n 's/.*--override-name \([^ ]*\) .*/\1/p')
 	cp "$(vol "$*" iso-config.yaml)" "$state/$name.iso" ;;
+*auroraboot*" netboot /in.iso /state kairos")
+	state=$(vol "$*" state)
+	grep -q . "$(vol "$*" in.iso)" || exit 1
+	for f in kairos-kernel kairos-initrd kairos.squashfs; do [ "$f" = "$NO_NETBOOT" ] || echo "$f of $(head -c 40 "$(vol "$*" in.iso)")" > "$state/$f"; done ;;
 *auroraboot*)
 	state=$(vol "$*" state)
 	for a; do last=$a; done
@@ -611,6 +615,60 @@ func TestDiskBuilderRefusesAMissingISO(t *testing.T) {
 	_, cleanup, err := b.Build(context.Background(), DiskRequest{Source: "r/notes-os@sha256:" + strings.Repeat("c", 64), Registry: "r", RootfsMiB: 3500,
 		Formats: []string{"iso"}, Base: "notes-1.0.0"})
 	if err == nil || !strings.Contains(err.Error(), "auroraboot build-iso:") {
+		t.Fatalf("Build = %v", err)
+	}
+	cleanup()
+	if left, _ := os.ReadDir(b.WorkDir); len(left) != 0 {
+		t.Errorf("left %v", left)
+	}
+}
+
+// The netboot disk is a tar of the installer's kernel, initrd and root filesystem, taken out of its
+// ISO in that order; the ISO is kept only when asked for. A file auroraboot does not write fails
+// the build, and nothing is left behind.
+func TestNetbootIsTheInstallersFiles(t *testing.T) {
+	b, log := fakeBuilder(t)
+	req := DiskRequest{Source: "r/notes-os@sha256:" + strings.Repeat("c", 64), Registry: "r", RootfsMiB: 3500, Base: "notes-1.0.0"}
+	for _, formats := range [][]string{{"netboot"}, {"iso", "netboot"}} {
+		req.Formats = formats
+		made, cleanup, err := b.Build(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, iso := made.Files["iso"]; iso != slices.Contains(formats, "iso") || len(made.Files) != len(formats) || made.StateMiB != StateMiB(3500) {
+			t.Errorf("%v: %v state %d", formats, made.Files, made.StateMiB)
+		}
+		f, err := os.Open(made.Files["netboot"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := tar.NewReader(f)
+		var names []string
+		for {
+			h, err := tr.Next()
+			if err != nil {
+				break
+			}
+			c, _ := io.ReadAll(tr)
+			names = append(names, h.Name)
+			if !strings.Contains(string(c), "of #cloud-config") || h.Mode != 0o644 || !h.ModTime.IsZero() && h.ModTime.Unix() != 0 {
+				t.Errorf("%s: %q %o %v", h.Name, c, h.Mode, h.ModTime)
+			}
+		}
+		_ = f.Close()
+		if !slices.Equal(names, NetbootFiles) {
+			t.Errorf("tar %v", names)
+		}
+		// auroraboot alone makes them: no qemu-img image is built.
+		if calls, _ := os.ReadFile(log); strings.Contains(string(calls), "buildx") {
+			t.Errorf("%v: the disk tools were built:\n%s", formats, calls)
+		}
+		cleanup()
+	}
+	t.Setenv("NO_NETBOOT", "kairos-initrd")
+	req.Formats = []string{"netboot"}
+	_, cleanup, err := b.Build(context.Background(), req)
+	if err == nil || !strings.Contains(err.Error(), "auroraboot netboot: kairos-initrd:") {
 		t.Fatalf("Build = %v", err)
 	}
 	cleanup()
@@ -2067,5 +2125,54 @@ func TestTheBundleMatchesItsReleasesContracts(t *testing.T) {
 	}
 	if imageExtraMiB != 200 || recoveryExtraMiB != 150 {
 		t.Errorf("disks.go sizes the recovery partition otherwise than auroraboot %s", tag)
+	}
+}
+
+// The datasource edit, run on kairos-init's own list: Scaleway's provider added last, Equinix
+// Metal's gone; a list it does not read as expected fails the build.
+func TestTheDatasourceEditOnKairosInitsList(t *testing.T) {
+	t.Parallel()
+	raw, err := Dockerfile(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	df := string(raw)
+	const head = "RUN set -e; f=/system/oem/00_datasource.yaml; \\\n"
+	i := strings.Index(df, head)
+	if i < 0 {
+		t.Fatal("no datasource edit")
+	}
+	run := df[i+len("RUN "):]
+	run = run[:strings.Index(run, "\n\n")]
+	orig, err := os.ReadFile("testdata/kairos-init-" + KairosInitRelease + "/00_datasource.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, from, to string
+		fails          bool
+	}{
+		{name: "kairos-init's"},
+		{name: "scaleway there", from: `"maas"]`, to: `"maas", "scaleway"]`, fails: true},
+		{name: "no packet", from: `"packet", `, to: "", fails: true},
+		{name: "two lists", from: "providers:", to: "providers: []\n        providers:", fails: true},
+	} {
+		f := filepath.Join(t.TempDir(), "00_datasource.yaml")
+		data := strings.Replace(string(orig), c.from, c.to, 1)
+		if c.from != "" && data == string(orig) {
+			t.Fatalf("%s: %q not in the list", c.name, c.from)
+		}
+		if err := os.WriteFile(f, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command("sh", "-c", strings.Replace(run, "f=/system/oem/00_datasource.yaml", "f="+f, 1)).CombinedOutput()
+		if (err != nil) != c.fails {
+			t.Errorf("%s: %v %s", c.name, err, out)
+			continue
+		}
+		got, _ := os.ReadFile(f)
+		if !c.fails && (!strings.Contains(string(got), `"config-drive", "maas", "scaleway"]`) || strings.Contains(string(got), "packet") || !strings.Contains(string(got), `"hetzner", "vultr"`)) {
+			t.Errorf("the list after the edit:\n%s", got)
+		}
 	}
 }

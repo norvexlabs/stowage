@@ -12,16 +12,16 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
 
 ```bash
 <short>-stow vm create [--platform P] [--out DIR] [--hostname H] [--user U] [--ssh-key FILE]
-          [--network dhcp|static] [--address A/P] [--gateway G] [--dns D,…]
+          [--network dhcp|static|boot] [--address A/P] [--gateway G] [--dns D,…]
           [--ipv6 [--address6 A/P] [--gateway6 G]] [--tune-profile default|network]
-          [--ssh-allow CIDR,…] [--timezone ZONE] [--device DISK] [--interface ROLE=SPEC]…
+          [--ssh-allow CIDR,…] [--timezone ZONE] [--device DISK] [--base-url URL] [--interface ROLE=SPEC]…
           [--add-host NAME=IP]… [--secrets FILE|-]
           [--tls MODE] [--cert FILE --key FILE] [--ca FILE] [--client-ca FILE]
           [--domains route=host,…] [--http-port N] [--https-port N]
           [--set KEY=VALUE]… [--set-file KEY=PATH]… [--answers FILE] [--no-input] [--accessible]
           [--registry PREFIX] [--registry-ca FILE] [--registry-login-file FILE]
-<short>-stow vm seed --json [--platform P] [--hostname H] [--user U] [--ssh-key FILE] [--channel C] [--await-secrets] [--disk-dir DIR]
-          [the machine's flags, as vm create's: --network … --device DISK, --interface ROLE=SPEC…, --add-host NAME=IP…]
+<short>-stow vm seed --json [--platform P] [--hostname H] [--user U] [--ssh-key FILE] [--channel C] [--await-secrets] [--disk-dir DIR] [--disk-only]
+          [the machine's flags, as vm create's: --network … --device DISK, --base-url URL, --interface ROLE=SPEC…, --add-host NAME=IP…]
           [--tls MODE] [--domains route=host,…] [--http-port N] [--https-port N]
           [--set KEY=VALUE]… [--set-file KEY=PATH]… [--answers FILE] [--registry PREFIX] [--registry-ca FILE] [--registry-login-file FILE]
                                                    # a VM's first-boot material as JSON, the VM made by your own means
@@ -36,9 +36,10 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
 - A project whose front offers no mode a VM can take (only `none`, or `byo` and no certificate given) is refused first, saying to give `--cert` and `--key` when it offers `byo`.
 - **`vm seed --json`** prints, as one JSON object, what a new VM needs at its first boot, for a
   tool that creates the VM with its own means (a hypervisor's or a cloud's own provider): it
-  creates nothing, never asks, and writes no file but the disk `--disk-dir` asks for. It takes `vm create`'s machine flags
+  creates nothing, never asks, and writes no file but the disk `--disk-dir` asks for (on
+  `metal-ipxe`, the release's kernel, initrd and root filesystem out of it). It takes `vm create`'s machine flags
   (`--platform`, required, `--hostname`, `--user`, `--ssh-key`, `--network` and its addressing,
-  `--ipv6`, `--tune-profile`, `--ssh-allow`, `--timezone`, `--device`, `--interface`,
+  `--ipv6`, `--tune-profile`, `--ssh-allow`, `--timezone`, `--device`, `--base-url`, `--interface`,
   `--add-host`), the front's (`--tls`, `--domains`, `--http-port`, `--https-port`), `--set`,
   `--set-file` and `--answers` (inputs that are not secret, an answers file's `tls` section, and
   the secret inputs it holds, which the first install waits for over SSH, as `vm create`'s does),
@@ -54,7 +55,14 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   for the certificate, its key and CA, and the secret inputs, given over SSH, `sudo <short>-stow
   install --given - --no-input`, its front serving that certificate; the release must offer
   `byo`), and `--disk-dir DIR` (an existing directory `--platform`'s disk is written into,
-  decompressed, as `vm create` fetches it; a file of that name already holding it is kept).
+  decompressed, as `vm create` fetches it; a file of that name already holding it is kept — on
+  `metal-ipxe`, each run downloads the `netboot` disk again into a directory of its own, removed
+  after, and replaces the release's kernel, initrd and root filesystem whole).
+  `--disk-only` prints the disk set a VM of `--platform` boots alone, `{format, platform, disk,
+  app_gib}` as above, reading no machine flag (`--device`, `--base-url`, the addressing, the
+  inputs): whether a VM of that platform can be made from the registry (`--registry`), refused
+  (exit 3) as `vm seed` refuses a platform the registry holds no disk for — a program's check
+  before it destroys a VM it may need to make again.
   `--await-secrets` with `--tls byo` or with a secret input the answers file holds is refused by
   `vm create`'s one rule (`--await-secrets and <names>: the first install waits for one of them
   over SSH, a secrets export (install --secrets -) or what install --given - gives`, `<names>` the
@@ -170,7 +178,24 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   release's disks (the channel's set), whose ship's `cloud_publish` this release does not tell. `disk_file`,
   with `--disk-dir`, is `--platform`'s disk as a file — named as `ship` named the disk (its
   artifact's title, the name `vm create` writes it under) —: its absolute path, format, the SHA-256 of its
-  bytes (decompressed: what a hypervisor imports), `image_gib` and `disk_gib`; left out otherwise.
+  bytes (decompressed: what a hypervisor imports), `image_gib` and `disk_gib`; left out otherwise,
+  and on `metal-ipxe`, whose files `netboot` names. `netboot` (`--platform metal-ipxe` alone, left
+  out otherwise) is what the machine reads at `--base-url`, as `vm create` writes it, the token
+  drawn at each run: `base_url` (without its trailing `/`), `script_name` and `boot_script` (the
+  boot script, `<hostname>-<token>.ipxe`, which its iPXE chains), `config_url` and
+  `user_data_name` (the cloud-config, `user_data`, served as `<hostname>-<token>-user-data.yaml`), `kernel_name`, `initrd_name` and `rootfs_name` (the release's
+  files), with `--registry-ca` `ca_name` and `ca_pem` (the CA the boot script gives the installer,
+  served as `<hostname>-ca.pem`), and with `--disk-dir` `files`, each of the release's three files'
+  absolute path by its name (unpacked from the `netboot` disk, which is not kept):
+  ```json
+  "netboot": {
+    "base_url": "https://boot.example.org/notes", "script_name": "notes-1-5f0c2a9e71b4d836.ipxe", "boot_script": "#!ipxe\n…",
+    "config_url": "https://boot.example.org/notes/notes-1-5f0c2a9e71b4d836-user-data.yaml", "user_data_name": "notes-1-5f0c2a9e71b4d836-user-data.yaml",
+    "kernel_name": "notes-1.0.0-1-kernel", "initrd_name": "notes-1.0.0-1-initrd", "rootfs_name": "notes-1.0.0-1.squashfs",
+    "ca_name": "notes-1-ca.pem", "ca_pem": "-----BEGIN CERTIFICATE-----\n…",
+    "files": { "notes-1.0.0-1-kernel": "/abs/DIR/notes-1.0.0-1-kernel", "…": "…" }
+  }
+  ```
   `await_secrets` (`--await-secrets`) and `await_tls` (`--tls byo`) say what the first install
   waits for over SSH, left out when false; `await_given` names, sorted, the secret inputs the
   `--answers` file holds (never a value; left out when none), which it waits for too, given over
@@ -273,6 +298,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   | `aws` | `raw` | `<hostname>-user-data.yaml` (user data) |
   | `scaleway` | `qcow2` | `<hostname>-user-data.yaml` (`cloud-init` user data, which the OS bundle's datasource reads from Scaleway's metadata service; it writes the project's SSH keys there for root too, whose login sshd refuses: the OS bundle's build fails when sshd would take it) |
   | `metal` | `iso` (the installer) | `<hostname>-seed.iso`, on a second USB stick |
+  | `metal-ipxe` | `netboot` (the installer's kernel, initrd and root filesystem) | `<hostname>-<token>-user-data.yaml`, read at `--base-url` with `<hostname>-<token>.ipxe`, the boot script |
 
   The seed ISO is a NoCloud seed (ISO 9660 with Rock Ridge and Joliet names, labelled `cidata`,
   holding `user-data` and `meta-data` — `instance-id` and `local-hostname`, the host name; the
@@ -303,9 +329,60 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   which an `after-install-chroot` stage moves to `/oem/95_userdata/userdata.yaml` (the
   installer names its sources' copies `9<index>_custom.yaml`, zero-padded to the widest index:
   the first becomes `userdata.yaml`, the others keep their names beside it; the stage fails
-  without one), as a VM's first boot keeps it: no
+  without one, unless an earlier run of it moved them), as a VM's first boot keeps it: no
   boot pulls the seed again, its stick left in or not, nor runs its stages twice. The machine's
   network is the seed's (its NICs as below).
+- **Bare metal booted from the network** (`--platform metal-ipxe`, amd64): the machine boots the
+  release's installer from the network with iPXE (a provider's iPXE script URL, a DHCP server's boot
+  file, a firmware's own), in UEFI mode, Secure Boot off, and installs the OS on `--device` (as on
+  `metal`, required, asked on a terminal); nothing is written to a stick. `--base-url URL`
+  (required, asked on a terminal; refused on another platform: `--base-url is for a platform booted
+  from the network (metal-ipxe), not <platform>`) is where the machine reads its files: `https`
+  alone (`http` is refused, `--base-url http://…: https, not http: …`, as the installer's root
+  filesystem and the cloud-config come from it), a host, no user, query or fragment, no space,
+  quote, `$`, `;` or backslash (it is written into the boot script and the kernel's command line),
+  its trailing `/` dropped. `vm create` writes into `--out`: the release's `<name>-<release>-kernel`,
+  `<name>-<release>-initrd` and `<name>-<release>.squashfs` (out of its `netboot` disk, which is
+  not kept; shared by every machine of the release, replaced whole), and the machine's
+  `<hostname>-<token>.ipxe`, `<hostname>-<token>-user-data.yaml` and, with `--registry-ca`,
+  `<hostname>-ca.pem`, `<token>` 16 random hex digits drawn at each run: the cloud-config holds
+  the machine's settings and, when its first install waits for material over SSH, the one-time SSH
+  host key, so its URL is not one anyone can guess (a boot script of the host name, whatever its
+  token, or its CA there already: refused, as a seed is). You serve those files alone at
+  `--base-url`, over https — never the directory: `<hostname>.given` beside them (`--answers`'
+  secret inputs, `--tls byo`'s material) holds secrets. The seed is written 0600 whatever it holds
+  (it is served to the machine): make it readable by the server's user alone. Each run downloads the `netboot` disk again (into a directory of its own,
+  removed after), as another run may be writing the same release's files. The boot script loads the kernel and the initrd from `--base-url` with
+  `rd.live.overlay.overlayfs rd.neednet=1 <network> rd.cos.disable root=live:<base>/<name>-<release>.squashfs
+  netboot install-mode kairos.config_url=<base>/<hostname>-<token>-user-data.yaml console=tty1`. Its
+  certificate is a public CA's, or with `--registry-ca` that CA's (the installer's initrd then
+  trusts that CA alone, so a public CA's certificate fails there): the machine's iPXE must trust it (an
+  iPXE built with it, `TRUST=` and `CERT=`: TRUST= alone trusts its fingerprint, and a server
+  sending its own certificate alone gives iPXE no certificate of the CA to match it with — or the
+  server's chain carrying the CA), and the boot script gives it to the installer's initrd as its trust
+  store (`initrd <base>/<hostname>-ca.pem /etc/ssl/certs/ca-certificates.crt mode=644`: iPXE places
+  it at that path; the initrd reads `--base-url`'s files alone), and the seed's `rootfs` stage adds
+  it to the installer's root's (live boot alone), which reads the cloud-config again to install. The
+  seed's install block is `install: {auto: true, device: <DISK>, reboot: true, partitions: {state:
+  {size: <MiB>}}, grub_options: {extra_cmdline: console=tty1}}`: the installer wipes the disk,
+  installs the OS on it with the state partition the release's disk set was built with and the
+  screen as the last console, and reboots into it, whose first boot installs the release, as a
+  VM's; the cloud-config kept as `/oem/95_userdata/userdata.yaml` as on `metal` (the
+  `after-install-chroot` stage also passes when an earlier run of it moved them: a netboot's install
+  runs it twice). `--network` is `dhcp` (`ip=dhcp` on the kernel's command line), `static` (the
+  address given, `ip=<address>::<gateway>:<netmask>:<hostname>:boot:none ifname=boot:${netX/mac}`
+  and a `nameserver=` per `--dns`) or **`boot`** (metal-ipxe alone: refused elsewhere, `--network
+  boot: the address a network boot was given, for --platform metal-ipxe alone`): the address iPXE
+  configured the NIC it boots from with — a provider's static settings, a DHCP lease — passed on as
+  `ip=${netX/ip}::${netX/gateway}:${netX/netmask}:${hostname}:boot:none ifname=boot:${netX/mac}
+  nameserver=${dns}`, which the installer writes, after the install, as the installed system's static
+  network (`/oem/94_<name>-boot-network.yaml`: the primary's `05-<name>-static.network` and the
+  install's network as `--network static` writes them): the machine needs no address given, for a
+  provider that gives it in iPXE alone — still one seed per machine, which carries its host name and
+  its one-time SSH host key; IPv4 alone (`--ipv6` with it is refused), and `--address`, `--gateway` and `--dns` are
+  refused with it (`… with --network boot, the network boot gives them`). Turn the provider's
+  persistent network boot off (each netboot installs again), and remove the seed from the site
+  once the first boot is done (step 3 names its URL).
 - **The NICs** (`host.interfaces`): a release that names none has one NIC, whatever its name
   (`en*`, `eth*`), addressed by the machine's network. A release that names NICs has one each,
   named by its role: the seed's `initramfs` stage writes `/etc/systemd/network/10-<name>-<role>.link`

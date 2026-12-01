@@ -455,7 +455,7 @@ func BundleRecipe() string {
 // qemu-img image's recipe and the OVA descriptor.
 func DiskRecipe() string {
 	return sum("auroraboot", Auroraboot, "flags", strings.Join(auroraFlags, " "), "sizing", sizing, "disktools", disktools, "ovf", ovf,
-		"qcow2", qcow2Cmd, "ova", ovaScript, "vhd", vhdScript, "gce", gceScript, "iso", isoConfig, "ustar", fmt.Sprint(ustarLimit))
+		"qcow2", qcow2Cmd, "ova", ovaScript, "vhd", vhdScript, "gce", gceScript, "iso", isoConfig, "netboot", strings.Join(netbootArgs, " "), "netboot-files", fmt.Sprint(NetbootFiles, netbootFrom), "ustar", fmt.Sprint(ustarLimit))
 }
 
 func sum(kv ...string) string {

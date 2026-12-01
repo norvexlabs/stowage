@@ -89,6 +89,9 @@ func (f *fakeBuilder) names() []string {
 // fakeOSMiB is what the fake disks say Kairos takes of a disk.
 const fakeOSMiB = 23000
 
+// fakeStateMiB is the state partition the fake builder sizes.
+const fakeStateMiB = 10500
+
 // fakeDisks writes a small file per format, different for each bundle, and records what it made.
 type fakeDisks struct {
 	dir      string // a test's temporary directory
@@ -97,6 +100,7 @@ type fakeDisks struct {
 	left     []string // the files other than the compressed ones at cleanup
 	fail     bool
 	noOS     bool // the builder measures nothing of what Kairos takes
+	noState  bool // the builder measures no state partition
 }
 
 func (f *fakeDisks) Build(_ context.Context, r kairos.DiskRequest) (kairos.Disks, func(), error) {
@@ -123,11 +127,14 @@ func (f *fakeDisks) Build(_ context.Context, r kairos.DiskRequest) (kairos.Disks
 			return kairos.Disks{}, nil, err
 		}
 	}
-	osMiB := int64(fakeOSMiB)
+	osMiB, stateMiB := int64(fakeOSMiB), int64(fakeStateMiB)
 	if f.noOS {
 		osMiB = 0
 	}
-	return kairos.Disks{Files: out, OSMiB: osMiB}, func() {
+	if f.noState {
+		stateMiB = 0
+	}
+	return kairos.Disks{Files: out, OSMiB: osMiB, StateMiB: stateMiB}, func() {
 		// What ship left of the disks it made, when it is done with them.
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {

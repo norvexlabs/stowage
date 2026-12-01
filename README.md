@@ -161,7 +161,8 @@ install`, with the operator's `helm` (≥ 3.14) and `kubectl` on the current con
 **Create a VM** (a project with the `kairos` shape): `sh notes.sh vm seed --json --platform truenas
 …` gives an OpenTofu root (copied from the `norvexlabs/stowage` provider's examples) the release's
 disk, the seed of its first boot, its NICs, size and firewall; `vm create` writes the disk and seed
-as files and prints the steps by hand. On the VM (as root or the `admin` group), `notes-stow
+as files and prints the steps by hand; bare metal boots the installer from a stick (`--platform
+metal`) or from the network with iPXE (`--platform metal-ipxe --base-url https://…`). On the VM (as root or the `admin` group), `notes-stow
 status`, `updates`, `upgrade`.
 
 ## Packed with Stowage
@@ -289,7 +290,7 @@ internal/cloud/       the cloud images' registration: each cloud's settings and 
 internal/truenas/     TrueNAS's API: the disk image into a zvol, the seed upload, a VM's stop (vm truenas)
 internal/testutil/    test helpers
 examples/             minimal (the phase-1 smoke target), full (every spec key), stateless (no database, nothing built, no front)
-test/                 end-to-end scripts (make e2e, make e2e-docker, make e2e-full, make e2e-stateless, make e2e-k8s, make e2e-full-k8s, make e2e-kairos, make e2e-vm, make e2e-full-vm), the commit gate's suite selection (gate.sh), the git hooks' test (hooks.sh), the release workflow's reading of CHANGELOG.md and its test (release-notes.sh, release.sh), their shared helpers (lib.sh), the VM helpers (vm.sh), the bare-metal machine a TrueNAS VM plays for e2e-full-vm (metal-truenas, an OpenTofu module), Stowage's own release gate (selfaudit, with audit-allow.yaml at the root), their pinned images (pins.sh) and the sweep of earlier runs (sweep.sh)
+test/                 end-to-end scripts (make e2e, make e2e-docker, make e2e-full, make e2e-stateless, make e2e-k8s, make e2e-full-k8s, make e2e-kairos, make e2e-vm, make e2e-full-vm), the commit gate's suite selection (gate.sh), the git hooks' test (hooks.sh), the release workflow's reading of CHANGELOG.md and its test (release-notes.sh, release.sh), their shared helpers (lib.sh), the VM helpers (vm.sh), the bare-metal machine a TrueNAS VM plays for e2e-full-vm (metal-truenas, an OpenTofu module, and the iPXE its netbooted machine boots, metal-truenas/ipxe), Stowage's own release gate (selfaudit, with audit-allow.yaml at the root), their pinned images (pins.sh) and the sweep of earlier runs (sweep.sh)
 docs/*.md             the reference pages, listed under Documentation above
 docs/                 DESIGN.md; img/ (the logo, icon, social preview, badge, diagram, installer recording); demo/ (how that recording is made)
 ```

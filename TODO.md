@@ -101,6 +101,14 @@ Cloud alone proven.
 
 ## Should
 
+- **Infrastructure metrics** (Docker, VM; a deploying project's request, beyond parity: the
+  reference deployment exposes none): opt-in `front.metrics: { port, allow }` serves Prometheus
+  metrics on a port of the front's own, behind the source allowlist a named CIDR-list input holds
+  (empty refuses everyone): the front's request metrics per host, a not-after gauge per front
+  hostname's certificate, and, with `host.metrics: true` on the VM shape, the host's (node_exporter
+  in the OS bundle, on localhost, proxied by the front). Kubernetes: none (the cluster's own
+  monitoring). Open: what emits the certificate gauge on both shapes (the front's image, or the
+  VM's host daemon, which would not cover Docker).
 - **Removing backups kept on the host**: once `backup config` moves from `keep_local` to a
   destination, the backups already kept stay in the install's directory, listed as `local`,
   never pruned and with no verb to remove them, so they hold the data partition (and drive its

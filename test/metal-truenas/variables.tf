@@ -42,7 +42,7 @@ variable "disk_gib" {
 }
 
 variable "image" {
-  description = "The release's installer ISO on this machine (vm seed --disk-dir: disk_file.path): the first USB stick."
+  description = "The release's installer ISO on this machine (vm seed --disk-dir: disk_file.path), the first USB stick; or the iPXE ISO a netbooted machine boots."
   type        = string
 }
 
@@ -51,12 +51,14 @@ variable "image_sha256" {
 }
 
 variable "seed" {
-  description = "The NoCloud seed ISO: the second USB stick."
+  description = "The NoCloud seed ISO, the second USB stick; empty for a netbooted machine, which reads its seed from the network."
   type        = string
+  default     = ""
 }
 
 variable "seed_sha256" {
-  type = string
+  type    = string
+  default = ""
 }
 
 variable "nics" {

@@ -30,6 +30,7 @@ import (
 	"github.com/diskfs/go-diskfs/filesystem/iso9660"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/norvexlabs/stowage/internal/kairos"
 	"github.com/norvexlabs/stowage/internal/registry"
 	"github.com/norvexlabs/stowage/internal/release"
 	"github.com/norvexlabs/stowage/internal/spec"
@@ -79,10 +80,14 @@ func newVMCreatePulling(t *testing.T, pull spec.Provider, formats ...string) *vm
 	disks := map[string]string{}
 	for _, f := range formats {
 		data := []byte("a " + f + " disk")
+		ann := map[string]string{release.DiskOSAnnotation: "23000"}
+		if f == "netboot" {
+			data, ann[release.DiskStateAnnotation] = netbootTar(t, kairos.NetbootFiles...), "10500"
+		}
 		b := registry.Blob{MediaType: release.DiskMediaType(f), Data: data, Annotations: map[string]string{registry.TitleAnnotation: "notes-1.0.0." + f}}
 		h, err := c.PutManifest(context.Background(), repo, registry.Manifest{ArtifactType: release.DiskArtifactType,
 			Config: registry.Blob{MediaType: registry.EmptyMediaType, Data: []byte("{}")}, Layers: []registry.Blob{b},
-			Annotations: map[string]string{release.DiskOSAnnotation: "23000"}}, nil)
+			Annotations: ann}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -705,7 +710,7 @@ func TestVMCreateRefusals(t *testing.T) {
 		{"IPv6 gateway outside", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", IPv6: true, Address6: "2001:db8::10/64", Gateway6: "2001:db9::1"}, nil, "gateway6 2001:db9::1 is outside 2001:db8::/64"},
 		{"IPv6 address without --ipv6", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", Network: "static", Address: "192.0.2.10/24", Address6: "2001:db8::10/64"}, nil, "--address6 and --gateway6 are for --ipv6"},
 		{"IPv6 DNS without --ipv6", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", Network: "static", Address: "192.0.2.10/24", DNS: []string{"2001:db8::53"}}, nil, "DNS server 2001:db8::53 is IPv6, which is off"},
-		{"bad network", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", Network: "bridge"}, nil, "dhcp or static"},
+		{"bad network", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", Network: "bridge"}, nil, "--network bridge: dhcp, static or boot"},
 		{"unknown tune profile", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", TuneProfile: "shared"}, nil, `--tune-profile: profile "shared": default or network`},
 		{"ssh source without prefix", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", SSHAllow: []string{"192.0.2.0/24", "192.0.2.7"}}, nil, `--ssh-allow: "192.0.2.7" is not a source with its prefix`},
 		{"time zone not a name", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", Timezone: "../../etc/passwd"}, nil, "--timezone: \"../../etc/passwd\" is not a time zone name"},
@@ -1656,10 +1661,11 @@ func TestTheUnnamedNICsFileThatDoesNotMoveIsSaid(t *testing.T) {
 }
 
 // The installer's cloud-configs (9<index>_custom.yaml, zero-padded to the widest index) move into
-// 95_userdata in their order, the first as userdata.yaml; none fails the stage.
+// 95_userdata in their order, the first as userdata.yaml; none fails the stage, unless a run
+// before moved them (a second run, as a netboot's install makes, finds them in place).
 func TestAfterInstallMoveTakesTheInstallersCloudConfigs(t *testing.T) {
 	t.Parallel()
-	if strings.Count(afterInstallMove, "/oem/") != 4 {
+	if strings.Count(afterInstallMove, "/oem/") != 5 {
 		t.Fatalf("afterInstallMove names /oem/ otherwise than this test replaces: %s", afterInstallMove)
 	}
 	for _, c := range []struct {
@@ -1673,9 +1679,13 @@ func TestAfterInstallMoveTakesTheInstallersCloudConfigs(t *testing.T) {
 		{have: []string{"9x_custom.yaml", "90_custom.yaml"}, want: []string{"userdata.yaml"}, first: "90_custom.yaml"},
 		{have: []string{"9x_custom.yaml"}, fails: true},
 		{fails: true},
+		{have: []string{"95_userdata/userdata.yaml"}, want: []string{"userdata.yaml"}, first: "95_userdata/userdata.yaml"},
 	} {
 		oem := t.TempDir()
 		for _, f := range c.have {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(oem, f)), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(filepath.Join(oem, f), []byte(f), 0o600); err != nil {
 				t.Fatal(err)
 			}

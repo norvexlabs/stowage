@@ -543,8 +543,8 @@ func (p *Publisher) buildDisks(ctx context.Context, o ShipOptions, osRef name.Di
 	if err != nil {
 		return fmt.Errorf("disks: %w", err)
 	}
-	if made.OSMiB <= 0 {
-		return fmt.Errorf("disks: the builder measured no size of what Kairos takes of a disk (%d MiB)", made.OSMiB)
+	if made.OSMiB <= 0 || made.StateMiB <= 0 {
+		return fmt.Errorf("disks: the builder measured no size of what Kairos takes of a disk (%d MiB) or of its state partition (%d MiB)", made.OSMiB, made.StateMiB)
 	}
 	repo, err := p.Registry.Repo(p.diskRepo())
 	if err != nil {
@@ -574,9 +574,10 @@ func (p *Publisher) buildDisks(ctx context.Context, o ShipOptions, osRef name.Di
 			Config:       registry.Blob{MediaType: registry.EmptyMediaType, Data: []byte("{}")},
 			Layers:       []registry.Blob{b},
 			Annotations: map[string]string{
-				registry.InputsAnnotation: a.key,
-				FormatAnnotation:          f,
-				release.DiskOSAnnotation:  strconv.FormatInt(made.OSMiB, 10),
+				registry.InputsAnnotation:   a.key,
+				FormatAnnotation:            f,
+				release.DiskOSAnnotation:    strconv.FormatInt(made.OSMiB, 10),
+				release.DiskStateAnnotation: strconv.FormatInt(made.StateMiB, 10),
 			},
 		}
 		p.logf("disk %s: push %s", f, b.Annotations[registry.TitleAnnotation])

@@ -1098,7 +1098,8 @@ Stowage calls a project's programs: the two never share a reader.
 - **`vm seed --json`** — a VM's first-boot material without creating the VM, for a tool that
   creates it with its own means: `{format, platform, user_data, meta_data, known_hosts_line,
   fingerprint, host_key_private, disk: {<platform>: {format, image, os_gib, image_gib,
-  disk_gib, cloud_image}}, app_gib, disk_file, await_secrets, await_tls, await_given: [<key>], waiting: [<key>], registry_login,
+  disk_gib, cloud_image}}, app_gib, disk_file, netboot: {base_url, script_name, boot_script, config_url, user_data_name, kernel_name,
+  initrd_name, rootfs_name, ca_name, ca_pem, files}, await_secrets, await_tls, await_given: [<key>], waiting: [<key>], registry_login,
   interfaces: [{role, mac, attach, primary}]}` — everything a
   consumer would otherwise read from the registry or rebuild (the NoCloud meta-data, the sizes a
   disk's annotation records, the disk unpacked from its zstd artifact with `--disk-dir`, the name
@@ -2270,9 +2271,35 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   run once a boot and no boot pulls the seed again, as on a VM. The live system boots the
   bundle: its units, its SSH and the seed's stages skip live mode (`/run/cos/live_mode`, the
   guard Kairos's own stages use), so the installer is no host of the stack and its host key is
-  never the one `vm create` learns. Left out: netboot and Redfish (AuroraBoot has them, a server
-  room's tooling decides), `config_url=` on the command line, Trusted Boot (UKI, a boot chain of
-  its own), and TPM-sealed encryption (TODO).
+  never the one `vm create` learns. Left out: Redfish (AuroraBoot has it, a server room's tooling
+  decides), Trusted Boot (UKI, a boot chain of its own), and TPM-sealed encryption (TODO).
+- **One platform per delivery, a netboot among them** (`netboot`, `vm create --platform
+  metal-ipxe`): how the seed reaches a server decides the files, so each delivery is a platform
+  (its formats and steps), never a second flag. A netboot is iPXE, which nearly every bare-metal
+  provider and server room runs, so no provider is integrated: Stowage writes files, an OpenTofu
+  root of the operator's (the provider's own resource) boots the server. The `netboot` disk is
+  the installer ISO's kernel, initrd and root filesystem (AuroraBoot's `netboot`), one tar as one
+  layer, so the registry, the mirror and the signatures treat it as any disk. The boot script is
+  Stowage's, not AuroraBoot's (`install-mode-interactive`, `ip=dhcp`): `install-mode` and the seed
+  as `kairos.config_url`, whose install block gives what the ISO's embedded config gives (the
+  state partition, recorded on every disk as `dev.stowage.disk.state-mib`, and the screen's console)
+  and reboots rather than powers off (no medium to take out; the provider's persistent netboot is
+  the operator's to turn off). Its files come over https alone: the installer's root and the seed
+  would otherwise be anyone's on the path; the seed's URL carries a random token, as it may hold
+  the one-time host key until the operator removes it. `vm seed --disk-only` is the disk set alone,
+  for a program checking a VM can be made again: a seed needs the machine (metal's `--device`),
+  that question does not. A private CA (a site's mirror) reaches the installer as
+  iPXE places a named initrd at its path (the initrd's trust store, which reads `--base-url`
+  alone), then through the seed's `rootfs` stage, which immucore runs in the initrd before the
+  chrooted `initramfs` stage and the agent's install read the seed again in the installer's root.
+  `--network boot` is for providers that give the address in iPXE alone (no DHCP): iPXE's settings
+  of the booting NIC become dracut's `ip=`, and the installer renders them after the install, with
+  the release's own `<short>-stow` (the live root is the bundle), as the static network `--network
+  static` writes, into an `/oem` cloud-config, rendered by the code that renders every other
+  network. A seed stays one machine's (its host name, its one-time host key, which the first
+  install's SSH is pinned to). A private CA replaces the initrd's trust store rather than adding
+  to it (iPXE places a file, it merges none), so with `--registry-ca` the site serves the files
+  with a certificate of that CA.
 - **A stack between networks names its interfaces by role** (`host.interfaces`), in the
   platform's own terms — networkd's `[RoutingPolicyRule]` and `[Route]` settings, ethtool's —
   rather than a model of Stowage's: an appliance's routing (a TPROXY's mark to a local table)

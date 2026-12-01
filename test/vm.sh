@@ -135,16 +135,16 @@ vm_root() {
 	vm_tofu init -input=false -lockfile=readonly -no-color >"$STATE/init.log" 2>&1 || { cat "$STATE/init.log"; fail "tofu init of $1"; }
 }
 
-# vm_seed <vm seed flags…>: `vm seed --json` of H for this VM, the disk fetched into the run's
-# disk directory, into STATE/seed.json (0600: it holds the one-time host key's private key); its
+# vm_seed <vm seed flags…>: `vm seed --json` of H for this VM, the disk (a netboot's files) fetched
+# into the run's disk directory, into STATE/seed.json (0600: it holds the one-time host key's private key); its
 # NoCloud seed ISO, STATE/seed.iso; STATE/known_hosts the one-time key under ADDR, which on_vm and
 # every VM verb (--known-hosts-line: VMLINE) check the VM by until vm_retire.
 vm_seed() {
 	mkdir -p "$WORK/disks" "$STATE/seed"
 	(umask 077 && "$CTL" vm seed --json --hostname "$H" --user ops --ssh-key "$KEY.pub" --disk-dir "$WORK/disks" "$@" >"$STATE/seed.json" 2>"$STATE/seed.log") ||
 		{ cat "$STATE/seed.log" "$STATE/seed.json"; fail "vm seed --json of $H"; }
-	jq -e '.format == 1 and (.disk_file.path | startswith("/")) and (.disk_file.sha256 | test("^[0-9a-f]{64}$")) and (.known_hosts_line | startswith("vm-seed-host-key ssh-ed25519 "))' "$STATE/seed.json" >/dev/null ||
-		{ jq 'del(.host_key_private, .user_data)' "$STATE/seed.json"; fail "vm seed --json of $H: no disk file or one-time key"; }
+	jq -e '.format == 1 and ((.disk_file.path // "" | startswith("/")) and (.disk_file.sha256 // "" | test("^[0-9a-f]{64}$")) or (.netboot.files // {} | length) == 3) and (.known_hosts_line | startswith("vm-seed-host-key ssh-ed25519 "))' "$STATE/seed.json" >/dev/null ||
+		{ jq 'del(.host_key_private, .user_data)' "$STATE/seed.json"; fail "vm seed --json of $H: no disk file (a netboot's files) or one-time key"; }
 	jq -j .user_data "$STATE/seed.json" >"$STATE/seed/user-data"
 	jq -j .meta_data "$STATE/seed.json" >"$STATE/seed/meta-data"
 	genisoimage -quiet -output "$STATE/seed.iso" -volid cidata -joliet -rock "$STATE/seed/user-data" "$STATE/seed/meta-data" || fail "the seed ISO of $H"

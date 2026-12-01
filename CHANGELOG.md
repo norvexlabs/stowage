@@ -16,12 +16,31 @@ follow [SemVer](https://semver.org/).
   100 %, uncapped, beside a fixed count); `tune` reports each service's cores as a start gives them, and
   `k8s tune` prints a share for the chart's CPU requests. A release whose `cpus` lint refuses (one published without its lint) is refused by the
   start and by an upgrade, whatever the host, and `tune` reports it `n/a`.
+- Bare metal booted from the network: `disk_formats: [netboot]` publishes the installer's kernel,
+  initrd and root filesystem, and `vm create --platform metal-ipxe --base-url https://…` writes
+  them with the machine's iPXE boot script and cloud-config, to serve over https: the machine boots
+  the installer with iPXE, installs the OS on `--device` and reboots into it. With `--registry-ca`
+  the files are served with a certificate of that private CA, which the installer is given (the
+  iPXE must trust it too). `--network boot` keeps the address iPXE booted with as the machine's
+  static one, for a provider that gives addresses in iPXE alone. `vm seed --json` gives the same as `netboot` (the boot script, the files'
+  names, the CA, and with `--disk-dir` the three files). An `http` base URL is refused; the boot
+  script's and the cloud-config's names carry a random token, as the cloud-config may hold the
+  one-time SSH host key (it is written 0600).
+- `vm seed --json --disk-only` answers whether a VM of `--platform` can be made from the registry,
+  reading no machine setting: on `metal` it no longer needs `--device` to answer it.
+- Every disk records its state partition's size (`dev.stowage.disk.state-mib`).
 
 ### Changed
 
 - `examples/full`'s api takes half the host's cores as a share; its least VM is 3 CPUs.
 - The bare-metal docs say a server's OS mirror is its disk controller's RAID volume, given as
   `--device`: Kairos installs on one disk, never a software mirror.
+- `examples/full` publishes the `netboot` disk too.
+- The OS bundle no longer probes Equinix Metal's metadata service (`packet`), a service shut down.
+
+### Fixed
+
+- `vm create --platform metal`'s last step no longer ends in `%!(EXTRA …)`.
 
 ## [0.52.0] - 2026-11-30
 

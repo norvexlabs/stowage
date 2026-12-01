@@ -156,6 +156,10 @@ const DiskArtifactType = "application/vnd.stowage.disk.v1"
 // app's space.
 const DiskOSAnnotation = "dev.stowage.disk.os-mib"
 
+// DiskStateAnnotation is, on a disk, the MiB of the state partition its build sized: what an
+// install that no ISO's own config sizes (a netboot's, `vm create --platform metal-ipxe`) is given.
+const DiskStateAnnotation = "dev.stowage.disk.state-mib"
+
 // DiskMediaType is the media type of a disk file of format.
 func DiskMediaType(format string) types.MediaType {
 	return types.MediaType("application/vnd.stowage.disk." + format)

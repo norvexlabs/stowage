@@ -278,7 +278,7 @@ func vmCommand(r *Release, self string, stdout, stderr io.Writer, terminal func(
 	dirFlag(netBoot)
 	tablesBoot := tablesBootCommand(func(*cobra.Command) (*Installer, error) { return in, prepare() })
 	dirFlag(tablesBoot)
-	root.AddCommand(install, boot, back, hostd, gate, netBoot, tuneBootCommand(r, stderr), route6BootCommand(r, stderr), sshBootCommand(r, stderr), tablesBoot, tuneCommand(in, prepare, terminal, true))
+	root.AddCommand(install, boot, back, hostd, gate, netBoot, tuneBootCommand(r, stderr), route6BootCommand(r, stderr), sshBootCommand(r, stderr), bootNetworkCommand(r), tablesBoot, tuneCommand(in, prepare, terminal, true))
 
 	var values bool
 	jsonFlag := func(cmd *cobra.Command) {

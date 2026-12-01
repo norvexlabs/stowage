@@ -41,7 +41,7 @@ var ovf string
 var safeBase = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 
 // Ext is each format's file extension.
-var Ext = map[string]string{"raw": "raw", "qcow2": "qcow2", "ova": "ova", "vhd": "vhd", "gce": "gce.tar.gz", "iso": "iso"}
+var Ext = map[string]string{"raw": "raw", "qcow2": "qcow2", "ova": "ova", "vhd": "vhd", "gce": "gce.tar.gz", "iso": "iso", "netboot": "netboot.tar"}
 
 // The commands that make the disks. They are part of DiskRecipe: a change to one changes the
 // disks it makes.
@@ -152,6 +152,9 @@ type DiskRequest struct {
 type Disks struct {
 	Files map[string]string
 	OSMiB int64
+	// StateMiB is the state partition's size: what an install that no ISO's config sizes (the
+	// netboot's) is given.
+	StateMiB int64
 }
 
 // recoveryName is the recovery partition's name in a Kairos disk's GPT.
@@ -485,76 +488,76 @@ func (b *DiskBuilder) Build(ctx context.Context, r DiskRequest) (Disks, func(), 
 			_ = os.RemoveAll(dir)
 		}
 	}
-	files, osMiB, err := b.build(ctx, dir, r)
+	files, osMiB, stateMiB, err := b.build(ctx, dir, r)
 	if err != nil {
 		cleanup()
 		return Disks{}, func() {}, err
 	}
-	return Disks{Files: files, OSMiB: osMiB}, cleanup, nil
+	return Disks{Files: files, OSMiB: osMiB, StateMiB: stateMiB}, cleanup, nil
 }
 
-func (b *DiskBuilder) build(ctx context.Context, dir string, r DiskRequest) (map[string]string, int64, error) {
+func (b *DiskBuilder) build(ctx context.Context, dir string, r DiskRequest) (map[string]string, int64, int64, error) {
 	// Base lands in qemu-img's shell command line.
 	if !safeBase.MatchString(r.Base) {
-		return nil, 0, fmt.Errorf("disk name %q: only letters, digits, '.', '_' and '-'", r.Base)
+		return nil, 0, 0, fmt.Errorf("disk name %q: only letters, digits, '.', '_' and '-'", r.Base)
 	}
 	for _, f := range r.Formats {
 		if !slices.Contains(spec.DiskFormats, f) {
-			return nil, 0, fmt.Errorf("unknown disk format %q", f)
+			return nil, 0, 0, fmt.Errorf("unknown disk format %q", f)
 		}
 	}
 	if r.RootfsMiB <= 0 {
-		return nil, 0, errors.New("disks: the bundle's size is unknown")
+		return nil, 0, 0, errors.New("disks: the bundle's size is unknown")
 	}
 	want := func(f string) bool { return slices.Contains(r.Formats, f) }
 	config := filepath.Join(dir, "docker-config.json")
 	if err := writeDockerConfig(config, r.Registry, r.Auth); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	outDir := filepath.Join(dir, "out")
 	if err := os.Mkdir(outDir, 0o700); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	out := map[string]string{}
 	file := func(f string) string { return filepath.Join(outDir, r.Base+"."+Ext[f]) }
 	// Every format is made from the raw disk.
 	state := StateMiB(r.RootfsMiB)
 	if err := b.auroraboot(ctx, dir, config, r.Source, state, "disk.efi", ".raw", file("raw")); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	// The recovery partition auroraboot made says the size of a system image: a state partition
 	// under three of them, and their quarter, is made again once with that size.
 	recovery, rawMiB, err := rawLayout(file("raw"))
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	if need := stateFor(imageOf(recovery)); need > state {
 		fmt.Fprintf(cmp.Or[io.Writer](b.Stderr, io.Discard), "disks: the state partition of %d MiB holds no three system images of this bundle: made again with %d MiB\n", state, need)
 		state = need
 		if err := os.Remove(file("raw")); err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		if err := b.auroraboot(ctx, dir, config, r.Source, state, "disk.efi", ".raw", file("raw")); err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		// The second run's recovery partition, measured again, must hold to it: no third run.
 		if recovery, rawMiB, err = rawLayout(file("raw")); err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		if need := stateFor(imageOf(recovery)); need > state {
-			return nil, 0, fmt.Errorf("disks: auroraboot made the recovery partition larger again (%d MiB): the state partition of %d MiB holds no three system images of it", recovery, state)
+			return nil, 0, 0, fmt.Errorf("disks: auroraboot made the recovery partition larger again (%d MiB): the state partition of %d MiB holds no three system images of it", recovery, state)
 		}
 	}
 	osMiB := rawMiB + state
 	out["raw"] = file("raw")
-	if slices.ContainsFunc(r.Formats, func(f string) bool { return f != "raw" && f != "iso" }) {
+	if slices.ContainsFunc(r.Formats, func(f string) bool { return f != "raw" && f != "iso" && f != "netboot" }) {
 		if err := b.disktools(ctx, dir); err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 	}
 	if want("qcow2") {
 		if err := b.qemu(ctx, outDir, fmt.Sprintf(qcow2Cmd, r.Base)); err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		out["qcow2"] = file("qcow2")
 	}
@@ -565,48 +568,61 @@ func (b *DiskBuilder) build(ctx context.Context, dir string, r DiskRequest) (map
 		capacity := OVACapacityMiB(osMiB) << 20
 		script := fmt.Sprintf(ovaScript, r.Base, capacity, vmdk)
 		if err := b.qemu(ctx, outDir, script); err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		if err := writeOVA(file("ova"), r.Base, filepath.Join(outDir, vmdk), capacity); err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		if err := os.Remove(filepath.Join(outDir, vmdk)); err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		out["ova"] = file("ova")
 	}
 	if want("vhd") {
 		if err := b.qemu(ctx, outDir, fmt.Sprintf(vhdScript, r.Base)); err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		if err := checkVHD(file("vhd")); err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		out["vhd"] = file("vhd")
 	}
 	if want("gce") {
 		if err := b.qemu(ctx, outDir, fmt.Sprintf(gceScript, r.Base)); err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		if err := checkGCE(file("gce")); err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		out["gce"] = file("gce")
 	}
-	// The installer lays out the raw disk's partitions on the machine it installs.
-	if want("iso") {
+	// The installer lays out the raw disk's partitions on the machine it installs. The netboot's
+	// files are the installer's, taken from its ISO.
+	if want("iso") || want("netboot") {
 		if err := b.iso(ctx, dir, config, r.Source, state, r.Base, file("iso")); err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		out["iso"] = file("iso")
 	}
+	if want("netboot") {
+		if err := b.netboot(ctx, dir, file("iso"), file("netboot")); err != nil {
+			return nil, 0, 0, err
+		}
+		out["netboot"] = file("netboot")
+		if !want("iso") {
+			if err := os.Remove(out["iso"]); err != nil {
+				return nil, 0, 0, err
+			}
+			delete(out, "iso")
+		}
+	}
 	if !want("raw") {
 		if err := os.Remove(out["raw"]); err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		delete(out, "raw")
 	}
-	return out, osMiB, nil
+	return out, osMiB, state, nil
 }
 
 // loop runs auroraboot (args), one run on the host at a time (loopName): while another build's
@@ -723,6 +739,81 @@ func (b *DiskBuilder) iso(ctx context.Context, dir, config, source string, state
 		return err
 	}
 	return os.RemoveAll(state)
+}
+
+// NetbootFiles are the files of a netboot disk, in its tar in this order: the installer's kernel,
+// its initrd and its root filesystem, which a machine boots from the network (iPXE) to install.
+var NetbootFiles = []string{"kernel", "initrd", "rootfs.squashfs"}
+
+// netbootArgs are auroraboot's arguments taking the netboot files out of the ISO at /in.iso into
+// /state: <prefix>-kernel, <prefix>-initrd and <prefix>.squashfs.
+var netbootArgs = []string{"netboot", "/in.iso", "/state", "kairos"}
+
+// netbootFrom names each of NetbootFiles as auroraboot writes it (netbootArgs' prefix).
+var netbootFrom = map[string]string{"kernel": "kairos-kernel", "initrd": "kairos-initrd", "rootfs.squashfs": "kairos.squashfs"}
+
+// netboot makes the netboot disk of the installer ISO iso as dst: a tar of NetbootFiles, which
+// auroraboot takes out of the ISO (the files its live boot starts from).
+func (b *DiskBuilder) netboot(ctx context.Context, dir, iso, dst string) error {
+	state, err := os.MkdirTemp(dir, "netboot-")
+	if err != nil {
+		return err
+	}
+	args := append([]string{"run", "--rm", "--volume", iso + ":/in.iso:ro", "--volume", state + ":/state", Auroraboot}, netbootArgs...)
+	if err := b.docker(ctx, args...); err != nil {
+		return fmt.Errorf("auroraboot netboot: %w", err)
+	}
+	if err := b.chown(ctx, state); err != nil {
+		return err
+	}
+	if err := writeTar(dst, state, NetbootFiles, netbootFrom); err != nil {
+		return fmt.Errorf("auroraboot netboot: %w", err)
+	}
+	return os.RemoveAll(state)
+}
+
+// writeTar writes the tar dst of names, each the file from[name] of dir, with no time nor owner.
+func writeTar(dst, dir string, names []string, from map[string]string) (err error) {
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			_ = os.Remove(dst)
+		}
+	}()
+	tw := tar.NewWriter(f)
+	for _, n := range names {
+		if err := addTar(tw, n, filepath.Join(dir, from[n])); err != nil {
+			return fmt.Errorf("%s: %w", from[n], err)
+		}
+	}
+	return tw.Close()
+}
+
+// addTar writes the regular file path into tw as name.
+func addTar(tw *tar.Writer, name, path string) error {
+	src, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+	st, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return errors.New("not a regular file")
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: st.Size(), Typeflag: tar.TypeReg, Format: tar.FormatPAX}); err != nil {
+		return err
+	}
+	_, err = io.Copy(tw, src)
+	return err
 }
 
 // chown gives dir back to the user running stowage, through a container: what auroraboot wrote

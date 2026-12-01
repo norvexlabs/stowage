@@ -3,7 +3,9 @@
 # the firmware goes on to the installer, which installs the OS on it and powers the machine off;
 # truenas_vm_power reads the machine stopped, so the next apply — the suite's power button —
 # starts it again, and its disk then boots the installed system. Both media stay in, as an
-# operator may leave them: the installed system pulls no seed. Test machinery only.
+# operator may leave them: the installed system pulls no seed. A netbooted machine has one
+# CD-ROM, its iPXE (no seed): the installer it boots from the network reboots into the installed
+# system, which its disk boots from then on. Test machinery only.
 #
 # What truenas/truenas cannot declare — the files on the host, the machine stopped before its
 # devices are deleted — goes through Stowage's stopgap steps, `<short>-stow vm truenas seed|stop`,
@@ -56,6 +58,7 @@ resource "terraform_data" "installer" {
 }
 
 resource "terraform_data" "seed" {
+  count            = var.seed != "" ? 1 : 0
   triggers_replace = [truenas_dataset.staging.id, var.seed_sha256]
   input            = "${truenas_dataset.staging.mountpoint}/seed-${substr(var.seed_sha256, 0, 16)}.iso"
 
@@ -115,11 +118,12 @@ resource "truenas_vm_device" "nic" {
 }
 
 resource "truenas_vm_device" "seed" {
+  count = var.seed != "" ? 1 : 0
   vm    = truenas_vm.vm.id
   order = 9999
   attributes = jsonencode({
     dtype = "CDROM"
-    path  = terraform_data.seed.output
+    path  = terraform_data.seed[0].output
   })
 }
 
