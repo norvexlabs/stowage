@@ -407,6 +407,18 @@ Cloud alone proven.
   the OpenTofu provider's Kubernetes target) runs from a Linux amd64 machine only: no macOS
   runner, a common place to run OpenTofu. Build darwin/arm64, darwin/amd64 and linux/arm64
   installers, the payload appended to each; needed before the provider's Kubernetes target ships.
+- **A VM behind NAT reached through a reverse SSH jump host** (VM and bare metal; beyond parity):
+  the machine keeps an outgoing `ssh -N -R` to a jump
+  host the operator runs, forwarding its own sshd to a port or socket there, so nothing on the
+  machine listens on the Internet. The seed carries the jump host's address, its pinned host key
+  and the machine's own key for it (made by `vm seed`, kept as host state outside backups, kits
+  and disk images, so a clone or a netboot image never shares it); a unit in the OS bundle keeps
+  the tunnel up and reconnects; on the jump host the machine's key is `restrict` with
+  `permitlisten` to its own forward only (no shell), the line `vm seed --json` prints. The VM
+  verbs that dial SSH take a proxy-command flag (`-o ProxyCommand=ssh -W … jump`, generic: any
+  tunnel fits) with the machine's host key still pinned; `status` names the tunnel's state. Open:
+  a port per machine or a Unix socket on the jump host, and who allocates it; the OpenTofu
+  provider passing the flag.
 
 ## Could
 
