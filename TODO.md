@@ -66,6 +66,22 @@ Cloud alone proven.
    build carrying the package: repin it, then drop the raise), the `apk upgrade` and any module the
    release does not require it leaves to judge, base repins, and the findings with no fix yet.
 
+### A Docker host's input chain
+
+1. **An L4 route to a service on the host's network holds its `allow_input` on a Docker host
+   too**: today lint warns (`l4.routes[N].allow_input: on the docker shape <service> runs on the
+   host's network, whose input chain is the Docker host's operator's: the route is open to every
+   source there`) and nothing enforces it, even once the operator consented with `tune
+   --apply` — a gateway's explicit proxy port, which the VM opens to its list alone, answers
+   every source reaching a Docker host. `tune --apply` already owns the forwarding chain and
+   loads the services' tables on a consented host: give it an input chain of the install's own
+   (hooked before the host's, its accepts from each such route's `allow_input`, IPv4 and IPv6,
+   its drops of the route's port from every other source), written by each start as root as the
+   `DOCKER-USER` chain is, `status` and the end of the install saying it is held; the same chain
+   could hold `front.interfaces` and the routes' `interfaces` for host-network services, which
+   lint warns of on a project without a `kairos` shape. Until then, a project shipping such a
+   route on Docker can only tell its operators to firewall the port by hand.
+
 ### Blocked — upstream or accounts
 
 1. **Cloud images on AWS and Azure**: `ship` registers the `cloud_publish` images through

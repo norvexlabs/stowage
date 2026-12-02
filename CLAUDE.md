@@ -59,20 +59,15 @@ Go version: `GO_VERSION` in the Makefile and the Dockerfile (keep both equal). D
 (staticcheck, govulncheck) are `tool` directives in go.mod, run with `go tool`, so their versions are
 pinned with the module — never `go install …@latest` in a build.
 
-## Code navigation and edits — Serena, always
+## Code navigation and edits — the LSP tool
 
-The Serena MCP server is this repository's code tool; use it for every code task.
-
-- Call its `initial_instructions` at the start of a session. Load its tools before any read, grep
-  or shell command.
-- Read code through it: a file's symbol overview first, then the bodies of the symbols you need
-  (`find_symbol`), and their callers (`find_referencing_symbols`).
-- Grep and glob only to discover where to look. Use Read on a Go file only for a few lines of a
-  file already overviewed.
-- Edit code through it: `replace_symbol_body`, `insert_after_symbol` / `insert_before_symbol`, and
-  `replace_content` for a few lines within a symbol.
-- Rename and delete with `rename_symbol` and `safe_delete_symbol`, which update every reference.
-- Shell commands (make, git, docker), Markdown and the test scripts keep the agent's own tools.
+- Navigate Go with the built-in `LSP` tool (gopls): `workspaceSymbol` / `documentSymbol` to locate
+  a symbol, `goToDefinition`, `goToImplementation` for an interface, and `findReferences` /
+  `incomingCalls` for its callers.
+- Before changing a signature, renaming or deleting a symbol, list its references with
+  `findReferences` and change each one; `go vet`, staticcheck and the build catch any that was
+  missed.
+- Edit with the agent's own `Edit` tool — one exact, unique replacement at a time.
 
 ## Cycle — fast without skipping a gate
 
