@@ -802,8 +802,9 @@ type K8sShape struct {
 	// container of the workload running database.schema_compat's reads_newer_image, connecting
 	// to the URL the variable URLEnv holds there.
 	Schema *K8sSchema `yaml:"schema"`
-	// Unserved are the front routes the chart does not serve on Kubernetes, Guarded those
-	// it serves whose guards the chart's ingress or the operator's enforces there: lint warns of neither. Both
+	// Unserved are the front routes and L4 routes the chart does not serve on Kubernetes, Guarded
+	// those it serves whose guards (an L4 route's allow_input) the chart, its ingress or the
+	// operator's enforces there: lint warns of neither. Both
 	// are the publisher's: no view an artifact carries keeps them (RuntimeView), and omitempty keeps
 	// the view's encoding, and so the artifacts' digests, what it is without them.
 	Unserved []string `yaml:"unserved" json:",omitempty"`

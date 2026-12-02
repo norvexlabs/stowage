@@ -158,7 +158,7 @@ with `tune` and neither a `docker` nor a `kairos` shape.
   refuses), writes the files and applies them to the running host; `--revert` (root, asks too)
   removes them and puts back what the first `--apply` found.
 - **A Docker host's gateway** (`--apply` with `--dir` on an install whose release declares a
-  service's `nftables`, a role's `forward`, a `tun` role, or an L4 route's `allow_input`): the same `--apply` is the operator's
+  service's `nftables`, a role's `forward`, a `tun` role, or an L4 route's `allow_input` or `interfaces`): the same `--apply` is the operator's
   consent to the stack's network declarations, said before it asks (`and the stack's network
   declarations, …: applied by the install's start now, by every start and at every boot (a unit),
   until --revert`). It records the consent in `<dir>/.stowage-gateway`, enables a boot unit,
@@ -171,7 +171,7 @@ with `tune` and neither a `docker` nor a `kairos` shape.
   a reboot), and its tables' unit, `/etc/systemd/system/<name>-gateway-<8 hex>-tables.service`
   (before Docker, once the network is up: `<dir>/<short>-stow tables-boot --dir <dir>`, the
   services' tables the last start loaded — see "A service's nftables table" ([host](host.md)) under the installer —
-  and the L4 routes' source allowlists; run only while `<dir>/.stowage-gateway` exists
+  the L4 routes' source allowlists and their input table (below); run only while `<dir>/.stowage-gateway` exists
   (`ConditionPathExists`); a failure shows as the unit's (`systemctl status`), no other unit
   requiring it, the start loading the tables after it),
   both enabled together (`systemctl enable`), and runs that start now. Each start as root writes
@@ -259,8 +259,8 @@ with `tune` and neither a `docker` nor a `kairos` shape.
   published them, until the next start. At boot the tables' unit (below) applies
   them from the install's recorded values before Docker restores the containers — a record that
   does not read drops every source of those ports — so no route is open a moment past its list;
-  a route to a service on the host's network is not translated, so its allowlist holds nothing
-  there; `status` adds `source allowlists of <routes>` once a start as root applied the lists the
+  a route to a service on the host's network is not translated, so the input table (below) holds
+  it rather than this chain; `status` adds `source allowlists of <routes>` once a start as root applied the lists the
   release and the recorded values give, saw Docker's `FORWARD` jump to `DOCKER-USER` and brought
   the stack up (a boot alone never says so), else `source allowlists of <routes> not held (no start as root applied
   them since this release or these values, or its error says why)`, and `published ports' holds left (the next start as root removes them)` once the release
@@ -275,7 +275,7 @@ with `tune` and neither a `docker` nor a `kairos` shape.
   (not as root, iptables does not read: the records are taken as they are); or `forwarding left (the next start as root removes it)` once the
   release forwards nothing; with nothing in force, the line reads `consented (tune --apply), nothing
   in force: …`. A route to a service on the host's
-  network is left out of them all. Should a boot's own `iptables` fail, Docker still starts (the
+  network is left out of them all: the input table holds it. Should a boot's own `iptables` fail, Docker still starts (the
   unit is ordered before it, never required by it, so no other stack of the host waits on it):
   the routes are then open until the install's start, which applies the lists or fails. Both
   chains are replaced at each start, and removed (their jumps first) once the release declares
@@ -283,6 +283,79 @@ with `tune` and neither a `docker` nor a `kairos` shape.
   start, which it never runs itself (the stack may be stopped): `note: the L4 routes <names> are
   open to every source now, and stay published on IPv4 alone until the next start, which
   publishes them on every address: `<dir>/<short>-stow --dir <dir> --no-input --no-provision``;
+  the L4 routes to a service on the host's network (`services.<name>.host_network`) with an
+  `allow_input` or `interfaces` (but one the front terminates TLS on, which the front and the
+  chain above hold), which Docker translates no port to, so `DOCKER-USER` never sees their
+  clients: an nftables table of the install's, `table inet stowage-in-<8 hex>`, whose one base
+  chain hooks `input` at `priority filter - 1` (ahead of the host's own filter chains) with
+  `policy accept`, a first rule accepting replies (`ct direction reply accept`: a reply to a
+  connection the host opened; an accept in a base chain ends that chain alone) and drop rules —
+  it narrows what reaches the route's port, never lets anything past the host's own chains, and
+  the host's own firewall still judges what it lets through; it is no jump from the host's chains, so a host
+  firewall's reload (`firewall-cmd --reload`, `ufw reload`, `iptables -F`) leaves it. It is loaded
+  whole at each start (`nft -f`, one transaction: made if absent, deleted, made again, so IPv4's
+  and IPv6's rules change together), recorded under `/run/<name>-gateway-<8 hex>-input.nft`
+  with its `.applied` mark once nft took it with every list read. Each drop judges a packet to
+  the route's port (its protocol's), a packet conntrack does not track (a raw table's `notrack`)
+  included, to an address of this host's, its own or a
+  broadcast or multicast one, which a socket bound to every address receives too (`fib daddr
+  type { local, broadcast, multicast }`: what a service's table steers to its own transparent
+  socket keeps its own destination, and is left alone), but what arrives on the loopback
+  interface or a container bridge — `docker0`, `br-*` (the name Docker gives a bridge it names
+  itself) and the stack's networks' named bridges (`com.docker.network.bridge.name`, an external
+  network's as the engine holds it): the stack's own containers reach the service at the host's
+  gateway, as on the VM. A link of this host's named `br-*` or `docker0` that is no bridge of the
+  engine's (`docker network ls` and `inspect`: a host bridge `br-lan`, a NIC `--interface` names
+  `br-ext`) is judged all the same, by rules of its own (`iifname { "br-lan" } …`), read at each
+  start from `/sys/class/net`, as is every `host.interfaces` role's device so named whether its
+  link is up or not (one a hypervisor or networkd brings up later); at boot, before Docker has made any bridge, every such link is
+  judged (a bridge Docker makes later is matched by its name as it appears, and the start after
+  Docker judges the links again). The named bridges are recorded in `<dir>/.stowage-input-bridges`
+  (one per line, removed while there is none), which the boot reads, so the stack's containers on
+  them are left alone from the boot on. Each network is inspected alone, one removed since the
+  listing left out; links or an engine that do not read fail the start before anything is
+  loaded. A start refuses a route's role whose device the table would leave alone — the loopback,
+  a named bridge of the stack's, a bridge of the engine's — as the route would be open through it
+  (`l4 route <name>: host.interfaces.<role>'s device <dev> is <what>, whose traffic the input
+  holds leave alone: the route would be open through it`, fix: `--interface <role>=<NIC>` on a
+  re-run, and for a stack's named bridge another name for the network's bridge). A route to a
+  service a compose `network_mode: host` puts on the host's network (not
+  `services.<name>.host_network`) is held by nothing: neither this table nor the chain above
+  takes it, and its line says `on the addresses <service> binds on the host's network (its
+  compose network_mode), behind this host's own firewall alone: nothing holds the route's list or
+  interfaces there (services.<service>.host_network: true holds them once `<short>-stow tune
+  --apply` consents)`. For `interfaces`, one dropped unless it arrives on a role's NIC (`iifname != { … }
+  drop`, each role by its device as the forwarding names it; a role no NIC plays adds none, and a
+  route none of whose roles has one drops every connection, warned and said by `status` as the
+  published ports' are); for `allow_input`, one whose source is in none of the list's prefixes of
+  its family (`ip saddr != { … } drop`, `ip6 saddr != { … } drop`: IPv4 and IPv6 alike, whatever
+  `--ipv6`) — a list with no prefix of a family drops that family (`meta nfproto ipv6 drop`), an
+  empty list both. A list that does not read loads the table with every source of its route
+  dropped and fails the start (`l4 route <name>: <KEY>: …`), unmarked. At boot the tables' unit
+  loads it from the recorded values before Docker and the services start (`loaded the input holds
+  of the L4 routes <names>, before their services start`; values that do not read drop every source
+  and every interface of those ports, unmarked). `status` adds `input holds of <routes>` while the
+  mark is the script the release and the recorded values give and, as root, the kernel holds the
+  table (`nft list table`); `input holds of <routes> not loaded (the table inet stowage-in-<8 hex>
+  is gone: the host's ruleset was flushed; the next start as root loads it again)` once an `nft
+  flush ruleset` (a host firewall's restart that flushes the whole ruleset) dropped it; `input
+  holds of <routes> not held (no start as root applied them since this release or these values,
+  or its error says why)`; or `input holds left (the next start as root removes them)` once the
+  release declares none, which the next start as root deletes (`nft delete table`; its record is
+  removed once nft deleted it or answers that it does not exist, any other failure keeping it for
+  the next try; without a record nothing was loaded and nft is not run; the bridges' record goes
+  whatever nft answers). `--revert` deletes it and notes `note: the L4 routes <names> (on the host's
+  network) are open to every source and on every interface now, behind this host's own firewall
+  alone`. A rollback (`rollback`) to a release built by a Stowage that does not know the table
+  (before 0.55.0) deletes it before that release's own installer starts it, which would leave it
+  loaded with the list it last held (`deleted the input table inet stowage-in-<8 hex>, which
+  <name> <version>'s installer (Stowage <version>) does not know: its L4 routes on the host's
+  network are behind this host's own firewall alone`), as does one finishing a rollback or
+  upgrade that stopped; not as root, or when nft fails, it is said with the command that deletes
+  it (`warning: … does not know the input table inet stowage-in-<8 hex>, which stays loaded with
+  the list it last held: `sudo nft delete table inet stowage-in-<8 hex>; sudo rm -f <record>
+  <record>.applied <dir>/.stowage-input-bridges` deletes it`; a release recording no Stowage version is named `Stowage of no
+  recorded version`) and the rollback goes on; without a record nothing is done;
   and each
   `tun` role's whole networkd file, as the VM's image carries it,
   `/etc/systemd/network/10-<name>-<8 hex>-<role>.network`, which matches the device by name once
@@ -314,7 +387,14 @@ with `tune` and neither a `docker` nor a `kairos` shape.
   bind address (two routes bound to two addresses share nothing; one bound to none shares every
   address, one bound to `0.0.0.0` or `::` every address of its family), as either chain drops every source of the port while its values do not read: `l4
   route <name>: port <port>/<proto> is also held by the install whose allowlists <file> records:
-  two installs' allowlists cannot share a port`. A host where `systemd-networkd` does not run is
+  two installs' allowlists cannot share a port`; and a route of the input table whose port and
+  protocol another install's input table holds (`/run/*-gateway-*-input.nft`), whatever the
+  addresses (a service on the host's network listens on every address it binds): `l4 route
+  <name>: port <port>/<proto> is also held by the install whose input holds <file> records: two
+  installs' input holds cannot share a port`, its fix naming that install's boot unit (`systemctl
+  cat <name>-gateway-<8 hex>.service` names its directory, where `tune --revert` runs) and, that
+  directory gone (its bridges' record with it), `sudo nft delete table inet stowage-in-<8 hex>; sudo rm -f <record>
+  <record>.applied`. A host where `systemd-networkd` does not run is
   warned and given no file (`warning: systemd-networkd does not run on this host: the networkd
   files of <roles> are not written or reloaded (`<short>-stow tune` gives their settings)`, or, a
   release declaring none, `the networkd files an earlier
@@ -330,9 +410,9 @@ with `tune` and neither a `docker` nor a `kairos` shape.
   what earlier ones applied. Without the consent, each start warns (`warning: the stack's network
   declarations, … are not in force on this host, whose firewall and routing are its operator's:
   `<short>-stow tune` lists them, `<short>-stow tune --apply` (as root) applies them, and each
-  start then again`; `the source allowlists of the L4 routes <names>` among them). `--revert` also
+  start then again`; `the source allowlists of the L4 routes <names>` and `the input holds of the L4 routes <names> (on the host's network)` among them). `--revert` also
   removes them — the boot units, the tables, the two chains and `DOCKER-USER`'s jumps to them, the
-  networkd files (networkd reloaded when it runs) — and the
+  input table, the networkd files (networkd reloaded when it runs) — and the
   consent. A step that fails (a table nft keeps: `the nftables tables <names> are still loaded`)
   leaves the consent revoked: no start applies anything, the record stays, and `--revert` again
   removes the rest (`the consent is withdrawn, but not all it applied is removed (`<short>-stow

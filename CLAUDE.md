@@ -198,7 +198,11 @@ a self-review against the code it describes is enough. Every other commit clears
    `test/gate.sh` none. A path no rule
    names refuses the gate until its rule is added, there and here;
    `Dockerfile`/`Makefile`/`.dockerignore` the suites but e2e-kairos, e2e-vm and e2e-full-vm; `.githooks/` and
-   `test/hooks.sh` none, but `test/hooks.sh` runs after lint; a `_test.go` file none (`make
+   `test/hooks.sh` none, but `test/hooks.sh` runs after lint; `internal/install/gatewayinput*.go`
+   (a Docker host's input table) smoke-install and the lifecycle suites, and it,
+   `internal/install/testdata/input.nft` and `test/nft-input.sh` run `test/nft-input.sh` after
+   lint (the generated table loaded with nft in a user namespace of its own and probed, no root,
+   no Docker); a `_test.go` file none (`make
    check` runs it), but `smoke_test.go` runs smoke-install.
 2. **Docs in sync**: README.md, the reference pages (docs/*.md), docs/DESIGN.md, CLAUDE.md describe what the tree does. Before
    committing, list what the diff makes visible to a user (commands, verbs, flags, keys, variables,

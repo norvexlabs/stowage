@@ -1074,7 +1074,8 @@ refusal is the verb's Result.
   --https-port`, `--http-port`, or `--ports` in loopback mode). Stowage never probes them: the
   stack's health is the `health` provider's. On Docker the host's firewall is its operator's: a
   route's `allow_input` holds once the operator consents (`tune --apply`, see "A Docker host's
-  gateway" under `tune`), and the end of an install, re-run or upgrade logs each one's exposure
+  gateway" under `tune`; a route to a service on the host's network in the install's input table,
+  below), and the end of an install, re-run or upgrade logs each one's exposure
   (`L4 route echo: tcp/17007 on every address, open to whoever reaches this host`; with an
   allowlist `… open to whoever reaches this host: ECHO_SOURCES's sources hold once `<short>-stow
   tune --apply` consents`, consented but not held (no start as root applied it since this
@@ -1172,7 +1173,22 @@ refusal is the verb's Result.
   on the route's port itself, on the addresses it binds (no `bind_input` with a `docker` shape),
   and a Docker host's firewall is its operator's (the end of the install logs the route `on the
   addresses <service> binds on the host's network, behind this host's own firewall`, or `not
-  served: <service>'s profiles are off`). A Docker
+  served: <service>'s profiles are off`). A route of such a service with an `allow_input` or
+  `interfaces` is held, once the operator consents (`tune --apply`), in an nftables table of the
+  install's on the host's input hook (see "A Docker host's gateway" under `tune`), and its line
+  says so: not consented, `on the addresses <service> binds on the host's network, behind this
+  host's own firewall alone: the input holds of <KEY>'s list and the interfaces <roles> are in
+  force once `<short>-stow tune --apply` consents`; consented, not loaded since this release or
+  these values (or the table gone) `… behind this host's own firewall alone: the input holds of …
+  are not in force yet: a start as root applies them (consented; `status` says what the last one
+  did)`; held, `on the addresses <service> binds on the host's network, from the IPv4 and IPv6
+  sources <KEY> holds, on the interfaces <roles> alone (the install's nftables table in the input
+  hook, applied by each start as root)` (each part when the route has it). A route to a service
+  a compose `network_mode: host` puts on the host's network instead is held by nothing, its list
+  and interfaces included: `on the addresses <service> binds on the host's network (its compose
+  network_mode), behind this host's own firewall alone: nothing holds the route's list or
+  interfaces there (services.<service>.host_network: true holds them once `<short>-stow tune
+  --apply` consents)`. A Docker
   host's own listeners are its operator's too: a dependency's port one of them holds on every
   address cannot be published at `127.0.4.<n>`, and the start fails, naming it.
 - File inputs (an input's `type`: `file` or `pem`): a certificate, a CA bundle or a key handed to

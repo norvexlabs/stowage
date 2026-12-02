@@ -1870,4 +1870,5 @@ route's whose service runs (none for a service whose profiles are all off) (`<pr
   forwarding between the host's interfaces (ip6tables): …`), and the next start gives the rules
   again. A Docker host's chains are recorded the same way, under `/run/<name>-gateway-<8
   hex>-forward.rules` and `…-allow.rules`, each with its `.applied` mark (and the allowlists'
-  `…-allow.held`, once a start as root saw them hold).
+  `…-allow.held`, once a start as root saw them hold), and its input table's script as
+  `…-input.nft` with its `.applied` mark (see "A Docker host's gateway" ([tuning](tuning.md))).

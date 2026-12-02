@@ -25,8 +25,10 @@ import (
 )
 
 // A Docker host's firewall and routing are its operator's: the stack's network declarations (the
-// services' nftables tables, the forwarding between host.interfaces roles, the networkd file of
-// each tun device a service opens) are applied there only once the operator consented, with `tune
+// services' nftables tables, the forwarding between host.interfaces roles, the L4 routes' source
+// allowlists and interfaces — in DOCKER-USER for a published port, in an input table of the
+// install's (gatewayinput.go) for an upstream on the host's network —, the networkd file of each
+// tun device a service opens) are applied there only once the operator consented, with `tune
 // --apply`, which records it (GatewayFile). From then on each start as root applies them as the
 // VM's does, and a boot unit runs the install's start at every boot (the kernel keeps no table or
 // chain across one); `tune --revert` removes them all. What stays the operator's: a NIC's MTU and
@@ -61,9 +63,10 @@ type networkdFile struct {
 }
 
 // gatewayDeclared reports whether the release declares what a Docker host applies on consent: a
-// service's nftables table, forwarding between roles, or a tun device.
+// service's nftables table, forwarding between roles, a tun device, or an L4 route's allowlist or
+// interfaces (a published port's, or an input hold's).
 func (in *Installer) gatewayDeclared() bool {
-	return len(in.R.Tables()) > 0 || len(in.gatewayRoles()) > 0 || forwards(in.R.Spec.Host) || len(in.allowRoutes()) > 0 || len(in.heldNames()) > 0
+	return len(in.R.Tables()) > 0 || len(in.gatewayRoles()) > 0 || forwards(in.R.Spec.Host) || len(in.allowRoutes()) > 0 || len(in.heldNames()) > 0 || len(in.inputRoutes()) > 0
 }
 
 // gatewayRoles are the tun roles, whose whole networkd file a Docker host is given.
@@ -327,12 +330,12 @@ func (in *Installer) allowRoutes() []string {
 }
 
 // allowed are the L4 routes a Docker host's allowlists hold: those with an allow_input whose
-// upstream Docker publishes (one on the host's network listens itself, untranslated: its list is
-// the host's input chain's, the operator's), but those the front terminates TLS on, whose sources
-// the front filters.
+// upstream Docker publishes (one on the host's network listens itself, untranslated: the input
+// table holds its list, inputRoutes; one a compose network_mode: host puts there, nothing:
+// composeHostNet), but those the front terminates TLS on, whose sources the front filters.
 func (in *Installer) allowed() []spec.L4Route {
 	var out []spec.L4Route
-	onHost := in.hostServices()
+	onHost := append(in.hostServices(), in.composeHostNet()...)
 	for _, r := range in.R.Spec.L4.Routes {
 		if name, _, _ := strings.Cut(r.Upstream, ":"); r.AllowInput != "" && !r.Terminated() && !slices.Contains(onHost, name) {
 			out = append(out, r)
@@ -365,10 +368,11 @@ func (in *Installer) frontPorts(get func(string) string) ([]int, error) {
 
 // interfaced are the L4 routes a Docker host holds to their interfaces (l4.routes[].interfaces):
 // those Docker publishes, by the route's upstream or, for one the front terminates TLS on, by the
-// front.
+// front (one on the host's network is the input table's, inputRoutes; one a compose
+// network_mode: host puts there, nothing's: composeHostNet).
 func (in *Installer) interfaced() []spec.L4Route {
 	var out []spec.L4Route
-	onHost := in.hostServices()
+	onHost := append(in.hostServices(), in.composeHostNet()...)
 	for _, r := range in.R.Spec.L4.Routes {
 		if name, _, _ := strings.Cut(r.Upstream, ":"); len(r.Interfaces) > 0 && (r.Terminated() || !slices.Contains(onHost, name)) {
 			out = append(out, r)
@@ -664,16 +668,23 @@ func (in *Installer) heldNetworks(ctx context.Context, m *composeModel, env *Env
 	return nil
 }
 
-// unheldRoles are the roles of the ports held to interfaces (holds) that no NIC of this Docker host
-// plays (no --interface ROLE=NIC), sorted: those ports answer no client through them (closed).
+// unheldRoles are the roles of the ports held to interfaces (holds, and the input holds:
+// inputRoutes) that no NIC of this Docker host plays (no --interface ROLE=NIC), sorted: those
+// ports answer no client through them (closed).
 func (in *Installer) unheldRoles(get func(string) string) []string {
 	var roles []string
-	for _, h := range in.holds(get) {
-		for _, r := range h.roles {
+	add := func(rs []string) {
+		for _, r := range rs {
 			if in.roleDevice(r, get) == "" && !slices.Contains(roles, r) {
 				roles = append(roles, r)
 			}
 		}
+	}
+	for _, h := range in.holds(get) {
+		add(h.roles)
+	}
+	for _, r := range in.inputRoutes() {
+		add(r.Interfaces)
 	}
 	slices.Sort(roles)
 	return roles
@@ -789,12 +800,12 @@ func (in *Installer) allowBound(get func(string) string) error {
 }
 
 // gatewayStart applies, at a Docker host's start, what is not the VM's own firewall's: the
-// forwarding's chain, the L4 routes' allowlists' (each tried, their errors joined) and the tun
-// roles' networkd files (the tables are loadTables', at every start
+// forwarding's chain, the L4 routes' allowlists', their input table (m the stack's compose model,
+// whose bridges it leaves alone; each tried, their errors joined) and the tun roles' networkd files (the tables are loadTables', at every start
 // that applies them). Not consented, the release's declarations are said not to be in force;
 // consented but not run as root, they are said not to be applied (or, the release declaring none,
 // not removed). A NIC role's MTU and policy routing are said to be the operator's.
-func (in *Installer) gatewayStart(ctx context.Context, get func(string) string) error {
+func (in *Installer) gatewayStart(ctx context.Context, get func(string) string, m *composeModel) error {
 	if in.O.Firewall != "" {
 		return nil
 	}
@@ -823,7 +834,7 @@ func (in *Installer) gatewayStart(ctx context.Context, get func(string) string) 
 		in.O.logf("warning: %s are applied by a start as root alone (`%s tune --apply` consented): this start applies nothing of them", in.gatewayWhat(), ctl)
 		return nil
 	case in.O.euid() != 0:
-		if len(rec.Networkd) > 0 || fileExists(in.forwardRecord()) || fileExists(in.allowRecord()) || fileExists(in.path(TablesFile)) {
+		if len(rec.Networkd) > 0 || fileExists(in.forwardRecord()) || fileExists(in.allowRecord()) || fileExists(in.inputRecord()) || fileExists(in.path(TablesFile)) {
 			in.O.logf("warning: what an earlier release applied of the stack's network declarations is removed by a start as root alone: this start removes nothing")
 		}
 		return nil
@@ -834,7 +845,7 @@ func (in *Installer) gatewayStart(ctx context.Context, get func(string) string) 
 		in.O.logf("warning: the boot units of %s are not written (%v): `%s tune --apply` writes them again", in.gatewayWhat(), err, ctl)
 	}
 	// Each is tried: one that fails never leaves the others unapplied.
-	return errors.Join(in.forwardRoles(ctx, get), in.allowSources(ctx, get, false), in.gatewayRouting(ctx))
+	return errors.Join(in.forwardRoles(ctx, get), in.allowSources(ctx, get, false), in.inputHolds(ctx, get, m), in.gatewayRouting(ctx))
 }
 
 // gatewayWhat names the release's network declarations, for a warning.
@@ -854,6 +865,9 @@ func (in *Installer) gatewayWhat() string {
 	}
 	if held := in.heldNames(); len(held) > 0 {
 		what = append(what, "the interfaces of "+strings.Join(held, ", "))
+	}
+	if inputs := in.inputNames(); len(inputs) > 0 {
+		what = append(what, "the input holds of the L4 routes "+strings.Join(inputs, ", ")+" (on the host's network)")
 	}
 	if len(what) == 0 {
 		return "the stack's network declarations"
@@ -1040,7 +1054,7 @@ func (in *Installer) gatewayTablesUnit() (name, content string) {
 	dir := in.gatewayDir()
 	name = in.gatewayTablesUnitName(in.gatewayDigest())
 	ctl := filepath.Join(dir, in.R.Ctl())
-	return name, fmt.Sprintf("[Unit]\nDescription=%s (%s): the services' nftables tables and the L4 routes' source allowlists, before Docker restores their containers (tune --apply)\nConditionPathExists=%s\nAfter=network-online.target\nWants=network-online.target\nBefore=docker.service\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=%s %s --dir %s\n\n[Install]\nWantedBy=multi-user.target\n",
+	return name, fmt.Sprintf("[Unit]\nDescription=%s (%s): the services' nftables tables and the L4 routes' source allowlists and input holds, before Docker restores their containers (tune --apply)\nConditionPathExists=%s\nAfter=network-online.target\nWants=network-online.target\nBefore=docker.service\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=%s %s --dir %s\n\n[Install]\nWantedBy=multi-user.target\n",
 		in.R.Spec.Name, systemdText(dir), systemdText(filepath.Join(dir, GatewayFile)), systemdArg(ctl), tablesBootCmd, systemdArg(dir))
 }
 
@@ -1124,6 +1138,9 @@ func (in *Installer) consent(ctx context.Context) error {
 		return err
 	}
 	if err := in.sharedPorts(in.allowRecordOf(rec.Digest), get); err != nil {
+		return err
+	}
+	if err := in.sharedInputPorts(in.inputRecordOf(rec.Digest)); err != nil {
 		return err
 	}
 	rec.Revoked, rec.Dir = false, cmp.Or(prev.Dir, in.gatewayDir())
@@ -1304,11 +1321,15 @@ func (in *Installer) lockedRevert(ctx context.Context) error {
 			in.O.logf("note: %s answer on every interface now, published as the consent published them (on IPv4 alone, but the front with the stack's IPv6 on) until the next start, which publishes them on every address: `%s --dir %s --no-input --no-provision`", strings.Join(held, ", "), in.ctl(), in.gatewayDir())
 		}
 	}
+	// A service on the host's network listens as it did: its input holds are gone at once.
+	if inputs := in.inputNames(); len(inputs) > 0 {
+		in.O.logf("note: the L4 routes %s (on the host's network) are open to every source and on every interface now, behind this host's own firewall alone", strings.Join(inputs, ", "))
+	}
 	return nil
 }
 
 // gatewayRevert removes what the declarations applied (the boot units, the services' tables, the
-// forwarding's and the allowlists' chains, the networkd files) and the consent (tune --revert, uninstall on a Docker
+// forwarding's and the allowlists' chains, the input table, the networkd files) and the consent (tune --revert, uninstall on a Docker
 // host; the caller holds the install's lock). The record is read first: one that does not read, or
 // names another file, refuses before anything goes. Each step is tried; when one failed, the record
 // stays, revoked (no start applies anything), and a revert again removes the rest. A service's
@@ -1371,8 +1392,8 @@ func (in *Installer) gatewayRevert(ctx context.Context) error {
 }
 
 // dropForward removes the install's chains on a Docker host, the forwarding's and the
-// allowlists' (dropChain: DOCKER-USER's jumps to each, its rules, the chain, its records), and the
-// allowlists' held mark, each step tried.
+// allowlists' (dropChain: DOCKER-USER's jumps to each, its rules, the chain, its records), the
+// allowlists' held mark, and the input table (dropInput), each step tried.
 func (in *Installer) dropForward(ctx context.Context) error {
 	var errs []error
 	if err := os.Remove(in.allowHeld()); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -1381,6 +1402,7 @@ func (in *Installer) dropForward(ctx context.Context) error {
 	for _, c := range []struct{ chain, record string }{{in.forwardChain(), in.forwardRecord()}, {in.allowChain(), in.allowRecord()}} {
 		errs = append(errs, in.dropChain(ctx, c.chain, c.record))
 	}
+	errs = append(errs, in.dropInput(ctx))
 	return errors.Join(errs...)
 }
 
@@ -1430,9 +1452,9 @@ func (in *Installer) dropChain(ctx context.Context, chain, record string) error 
 }
 
 // gatewayStatus describes, for `status` on a Docker host, whether the declarations are applied:
-// empty when the release declares none and no consent stands. allow is the allowlists' state
-// (allowOnce) status shares with its L4 lines; nil reads it here.
-func (in *Installer) gatewayStatus(ctx context.Context, get func(string) string, allow func() (marked, holds bool)) string {
+// empty when the release declares none and no consent stands. facts holds the allowlists' and the
+// input table's states (allowOnce, inputOnce) status shares with its L4 lines; nil reads them here.
+func (in *Installer) gatewayStatus(ctx context.Context, get func(string) string, facts *l4Facts) string {
 	recorded := in.gatewayRecorded()
 	if in.O.Firewall != "" || !in.gatewayDeclared() && !recorded {
 		return ""
@@ -1470,13 +1492,13 @@ func (in *Installer) gatewayStatus(ctx context.Context, get func(string) string,
 	if unheld := in.unheldRoles(get); len(unheld) > 0 {
 		notYet = append(notYet, "no client through "+strings.Join(unheld, ", ")+" to the ports held to it (no NIC named: --interface)")
 	}
+	if facts == nil {
+		facts = &l4Facts{allow: in.allowOnce(ctx, get), input: in.inputOnce(ctx, get)}
+	}
 	routes, held := strings.Join(in.allowRoutes(), ", "), strings.Join(in.heldNamesIn(get), ", ")
 	var marked, holds bool
-	if routes != "" || held != "" {
-		if allow == nil {
-			allow = in.allowOnce(ctx, get)
-		}
-		marked, holds = allow()
+	if (routes != "" || held != "") && facts.allow != nil {
+		marked, holds = facts.allow()
 	}
 	switch {
 	case (routes != "" || held != "") && holds:
@@ -1502,6 +1524,21 @@ func (in *Installer) gatewayStatus(ctx context.Context, get func(string) string,
 		}
 	case fileExists(in.allowRecord()):
 		notYet = append(notYet, "published ports' holds left (the next start as root removes them)")
+	}
+	inputs := strings.Join(in.inputNames(), ", ")
+	var inMarked, inHolds bool
+	if inputs != "" && facts.input != nil {
+		inMarked, inHolds = facts.input()
+	}
+	switch {
+	case inputs != "" && inHolds:
+		applied = append(applied, "input holds of "+inputs)
+	case inputs != "" && inMarked:
+		notYet = append(notYet, "input holds of "+inputs+" "+inputGone(in.inputTable()))
+	case inputs != "":
+		notYet = append(notYet, "input holds of "+inputs+" not held (no start as root applied them since this release or these values, or its error says why)")
+	case fileExists(in.inputRecord()):
+		notYet = append(notYet, "input holds left (the next start as root removes them)")
 	}
 	n, pending := 0, 0
 	for _, f := range rec.Networkd {

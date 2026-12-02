@@ -65,6 +65,9 @@ func (h *gwHost) Run(ctx context.Context, c Cmd) ([]byte, error) {
 		if h.deleteErr != nil {
 			return nil, h.deleteErr
 		}
+		if !h.tables[a[len(a)-1]] {
+			return nil, errors.New("nft delete: exit status 1: Error: Could not process rule: No such file or directory")
+		}
 		delete(h.tables, a[len(a)-1])
 	case strings.HasSuffix(a[0], "-restore"):
 		if h.restoreErr != nil {
@@ -144,7 +147,7 @@ func gateway(t *testing.T, euid int) (*Installer, *gwHost, *[]string) {
 	var log []string
 	in := &Installer{R: r, O: Options{
 		Dir: t.TempDir(), Host: host, Euid: func() int { return euid },
-		NetworkdDir: t.TempDir(), GatewayRun: t.TempDir(), Systemd: t.TempDir(),
+		NetworkdDir: t.TempDir(), GatewayRun: t.TempDir(), Systemd: t.TempDir(), SysNet: t.TempDir(),
 		Interfaces: map[string]string{"uplink": "eth0"},
 	}}
 	in.O.Log = writerFunc(func(p []byte) { log = append(log, string(p)) })
@@ -168,7 +171,7 @@ func TestADockerHostAppliesNothingOfTheGatewayWithoutConsent(t *testing.T) {
 	if err := in.loadTables(ctx, none); err != nil {
 		t.Fatal(err)
 	}
-	if err := in.gatewayStart(ctx, none); err != nil {
+	if err := in.gatewayStart(ctx, none, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(host.ran) != 0 {
@@ -189,7 +192,7 @@ func TestADockerHostAppliesNothingOfTheGatewayWithoutConsent(t *testing.T) {
 	// Nothing declared: nothing said.
 	in.R.Nftables, in.R.Spec.Host = nil, nil
 	*log = nil
-	if err := in.gatewayStart(ctx, none); err != nil || len(*log) != 0 || in.gatewayStatus(context.Background(), none, nil) != "" {
+	if err := in.gatewayStart(ctx, none, nil); err != nil || len(*log) != 0 || in.gatewayStatus(context.Background(), none, nil) != "" {
 		t.Errorf("%v %q %q", err, *log, in.gatewayStatus(context.Background(), none, nil))
 	}
 }
@@ -204,7 +207,7 @@ func TestAConsentedStartAppliesTheGatewayAsRootAlone(t *testing.T) {
 	if err := in.loadTables(ctx, none); err != nil {
 		t.Fatal(err)
 	}
-	if err := in.gatewayStart(ctx, none); err != nil {
+	if err := in.gatewayStart(ctx, none, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(host.ran) != 0 || !strings.Contains(strings.Join(*log, ""), "applied by a start as root alone") {
@@ -214,7 +217,7 @@ func TestAConsentedStartAppliesTheGatewayAsRootAlone(t *testing.T) {
 	if err := in.loadTables(ctx, none); err != nil {
 		t.Fatal(err)
 	}
-	if err := in.gatewayStart(ctx, none); err != nil {
+	if err := in.gatewayStart(ctx, none, nil); err != nil {
 		t.Fatal(err)
 	}
 	chain := "STOWAGE-FWD-" + dirDigest(in.O.Dir)
@@ -238,7 +241,7 @@ func TestAConsentedStartAppliesTheGatewayAsRootAlone(t *testing.T) {
 	}
 	// Again: nothing changed, networkd is not reloaded.
 	host.ran = nil
-	if err := in.gatewayStart(ctx, none); err != nil || host.did("networkctl reload") {
+	if err := in.gatewayStart(ctx, none, nil); err != nil || host.did("networkctl reload") {
 		t.Errorf("%v: ran %v", err, host.ran)
 	}
 	// A file changed whose reload fails stays pending, and the next start reloads it.
@@ -246,14 +249,14 @@ func TestAConsentedStartAppliesTheGatewayAsRootAlone(t *testing.T) {
 	vpn0.MTU = 1380
 	in.R.Spec.Host.Interfaces["vpn0"] = vpn0
 	host.reloadErr = errors.New("busy")
-	if err := in.gatewayStart(ctx, none); err == nil {
+	if err := in.gatewayStart(ctx, none, nil); err == nil {
 		t.Fatal("a reload that fails")
 	}
 	if st := in.gatewayStatus(context.Background(), none, nil); !strings.Contains(st, "forwarding; 1 networkd file(s) pending") {
 		t.Errorf("status %q", st)
 	}
 	host.reloadErr, host.ran = nil, nil
-	if err := in.gatewayStart(ctx, none); err != nil || !host.did("networkctl reload") {
+	if err := in.gatewayStart(ctx, none, nil); err != nil || !host.did("networkctl reload") {
 		t.Errorf("pending: %v: ran %v", err, host.ran)
 	}
 	if rec, _ := in.readGateway(); rec.Networkd[tun].Pending {
@@ -262,7 +265,7 @@ func TestAConsentedStartAppliesTheGatewayAsRootAlone(t *testing.T) {
 	// A release that drops the tun role: its file goes, networkd's directory stays.
 	delete(in.R.Spec.Host.Interfaces, "vpn0")
 	host.ran = nil
-	if err := in.gatewayStart(ctx, none); err != nil || fileExists(tun) || !host.did("networkctl reload") {
+	if err := in.gatewayStart(ctx, none, nil); err != nil || fileExists(tun) || !host.did("networkctl reload") {
 		t.Errorf("the dropped role's file: %v, ran %v", err, host.ran)
 	}
 	if !fileExists(in.O.NetworkdDir) {
@@ -328,7 +331,7 @@ func TestTheGatewaysNetworkdFilesAreTheInstallsAlone(t *testing.T) {
 	}
 	// Nothing is applied from it: a start as root says so, and loads no table.
 	*log, host.ran = nil, nil
-	if err := in.loadTables(ctx, none); err != nil || in.gatewayStart(ctx, none) != nil || host.did("nft") || !strings.Contains(strings.Join(*log, ""), "nothing of the stack's network declarations is applied (fix it, or remove it and `notes-stow tune --apply` again)") {
+	if err := in.loadTables(ctx, none); err != nil || in.gatewayStart(ctx, none, nil) != nil || host.did("nft") || !strings.Contains(strings.Join(*log, ""), "nothing of the stack's network declarations is applied (fix it, or remove it and `notes-stow tune --apply` again)") {
 		t.Errorf("start: %v %q %v", err, *log, host.ran)
 	}
 	if st := in.gatewayStatus(context.Background(), none, nil); !strings.HasPrefix(st, "not applied: ") {
@@ -382,7 +385,7 @@ func TestTuneApplyConsentsAndRevertRemovesTheGateway(t *testing.T) {
 		if err := in.loadTables(ctx, none); err != nil {
 			return err
 		}
-		return in.gatewayStart(ctx, none)
+		return in.gatewayStart(ctx, none, nil)
 	}
 	if err := in.gatewayApply(ctx); err != nil {
 		t.Fatal(err)
@@ -422,7 +425,7 @@ func TestTuneApplyConsentsAndRevertRemovesTheGateway(t *testing.T) {
 	host.ran = nil
 	var log []string
 	in.O.Log = writerFunc(func(p []byte) { log = append(log, string(p)) })
-	if err := in.loadTables(ctx, none); err != nil || in.gatewayStart(ctx, none) != nil || host.did("nft") || host.did("iptables-restore") || !strings.Contains(strings.Join(log, ""), "the consent to the stack's network declarations is withdrawn, but not all it applied is removed") {
+	if err := in.loadTables(ctx, none); err != nil || in.gatewayStart(ctx, none, nil) != nil || host.did("nft") || host.did("iptables-restore") || !strings.Contains(strings.Join(log, ""), "the consent to the stack's network declarations is withdrawn, but not all it applied is removed") {
 		t.Errorf("a revoked consent applied: %v %v %q", err, host.ran, log)
 	}
 	host.xErr = nil
@@ -481,18 +484,18 @@ func TestAConsentedReleaseDeclaringNothingClearsTheGateway(t *testing.T) {
 	if err := in.writeGateway(gatewayRecord{Digest: dirDigest(in.gatewayDir()), Dir: in.gatewayDir()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := in.gatewayStart(ctx, none); err != nil {
+	if err := in.gatewayStart(ctx, none, nil); err != nil {
 		t.Fatal(err)
 	}
 	in.R.Nftables, in.R.Spec.Host = nil, nil
 	in.O.Euid = func() int { return 1000 }
 	*log = nil
-	if err := in.gatewayStart(ctx, none); err != nil || !strings.Contains(strings.Join(*log, ""), "is removed by a start as root alone: this start removes nothing") {
+	if err := in.gatewayStart(ctx, none, nil); err != nil || !strings.Contains(strings.Join(*log, ""), "is removed by a start as root alone: this start removes nothing") {
 		t.Errorf("not root: %v %q", err, *log)
 	}
 	in.O.Euid = func() int { return 0 }
 	host.ran = nil
-	if err := in.gatewayStart(ctx, none); err != nil {
+	if err := in.gatewayStart(ctx, none, nil); err != nil {
 		t.Fatal(err)
 	}
 	if fileExists(in.tunFile("vpn0")) || !host.did("networkctl reload") || !host.did("iptables -w -X STOWAGE-FWD-"+dirDigest(in.O.Dir)) || fileExists(in.forwardRecord()) {
@@ -504,7 +507,7 @@ func TestAConsentedReleaseDeclaringNothingClearsTheGateway(t *testing.T) {
 	// Nothing left: a start not as root says nothing.
 	in.O.Euid = func() int { return 1000 }
 	*log = nil
-	if err := in.gatewayStart(ctx, none); err != nil || len(*log) != 0 {
+	if err := in.gatewayStart(ctx, none, nil); err != nil || len(*log) != 0 {
 		t.Errorf("%v %q", err, *log)
 	}
 }
@@ -559,7 +562,7 @@ func TestTheGatewaysRecordIsItsDirectorys(t *testing.T) {
 	copied := *in
 	copied.O.Dir = cp
 	*log, host.ran = nil, nil
-	if err := copied.gatewayStart(ctx, none); err != nil || copied.gatewayConsented() || !strings.Contains(strings.Join(*log, ""), "is "+in.O.Dir+"'s (the directory moved or copied): nothing of the stack's network declarations is applied here") || host.did("iptables") {
+	if err := copied.gatewayStart(ctx, none, nil); err != nil || copied.gatewayConsented() || !strings.Contains(strings.Join(*log, ""), "is "+in.O.Dir+"'s (the directory moved or copied): nothing of the stack's network declarations is applied here") || host.did("iptables") {
 		t.Errorf("copy: %v %q %v", err, *log, host.ran)
 	}
 	for name, run := range map[string]func() error{"revert": func() error { return copied.gatewayRevert(ctx) }, "apply": func() error { return copied.gatewayApply(ctx) }} {
@@ -675,7 +678,7 @@ func TestAMovedInstallRevertsWhereItIs(t *testing.T) {
 		if err := in.loadTables(ctx, none); err != nil {
 			return err
 		}
-		return in.gatewayStart(ctx, none)
+		return in.gatewayStart(ctx, none, nil)
 	}
 	if err := in.gatewayApply(ctx); err != nil {
 		t.Fatal(err)
@@ -786,7 +789,7 @@ func TestAStartWritesTheBootUnitsOfAnEarlierConsent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(in.O.Systemd, name), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := in.gatewayStart(ctx, none); err != nil {
+	if err := in.gatewayStart(ctx, none, nil); err != nil {
 		t.Fatal(err)
 	}
 	tname, tcontent := in.gatewayTablesUnit()
@@ -794,7 +797,7 @@ func TestAStartWritesTheBootUnitsOfAnEarlierConsent(t *testing.T) {
 		t.Errorf("the tables' unit: %q %v, ran %v", raw, err, host.ran)
 	}
 	host.ran = nil
-	if err := in.gatewayStart(ctx, none); err != nil || host.did("systemctl") {
+	if err := in.gatewayStart(ctx, none, nil); err != nil || host.did("systemctl") {
 		t.Errorf("again: %v, ran %v", err, host.ran)
 	}
 }
@@ -860,13 +863,13 @@ func TestAConsentedDockerHostEnforcesTheL4Allowlists(t *testing.T) {
 	}
 	values := map[string]string{"DB_SOURCES": "10.0.0.0/8, 192.0.2.1 fd00::/8"}
 	get := func(k string) string { return values[k] }
-	if err := in.gatewayStart(ctx, get); err != nil || len(host.ran) != 0 || !strings.Contains(strings.Join(*log, ""), "the source allowlists of the L4 routes db are not in force on this host") {
+	if err := in.gatewayStart(ctx, get, nil); err != nil || len(host.ran) != 0 || !strings.Contains(strings.Join(*log, ""), "the source allowlists of the L4 routes db are not in force on this host") {
 		t.Fatalf("not consented: %v, ran %v, log %q", err, host.ran, *log)
 	}
 	if err := in.writeGateway(gatewayRecord{Digest: dirDigest(in.gatewayDir()), Dir: in.gatewayDir()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := in.gatewayStart(ctx, get); err != nil {
+	if err := in.gatewayStart(ctx, get, nil); err != nil {
 		t.Fatal(err)
 	}
 	if in.allowHolds(context.Background(), get) {
@@ -922,7 +925,7 @@ func TestAConsentedDockerHostEnforcesTheL4Allowlists(t *testing.T) {
 	// status's gateway line shares the L4 lines' read.
 	facts = in.l4FactsOf(ctx, get)
 	n = checks()
-	if st := in.gatewayStatus(ctx, get, facts.allow); !facts.allowHolds() || checks() != n+1 || !strings.Contains(st, "source allowlists of db") {
+	if st := in.gatewayStatus(ctx, get, &facts); !facts.allowHolds() || checks() != n+1 || !strings.Contains(st, "source allowlists of db") {
 		t.Errorf("%d checks for the gateway line and an L4 line: %q", checks()-n, st)
 	}
 	clear(host.jumps)
@@ -938,37 +941,37 @@ func TestAConsentedDockerHostEnforcesTheL4Allowlists(t *testing.T) {
 	}
 	// Replaced at each start: a chain flushed meanwhile holds again.
 	host.stdin = nil
-	if err := in.gatewayStart(ctx, get); err != nil || !slices.Equal(host.stdin, []string{v4}) {
+	if err := in.gatewayStart(ctx, get, nil); err != nil || !slices.Equal(host.stdin, []string{v4}) {
 		t.Errorf("again: %v, rules %q", err, host.stdin)
 	}
 	values["DB_SOURCES"], host.stdin = "", nil
-	if err := in.gatewayStart(ctx, get); err != nil || !slices.Equal(host.stdin, []string{rules(match + " -j DROP")}) {
+	if err := in.gatewayStart(ctx, get, nil); err != nil || !slices.Equal(host.stdin, []string{rules(match + " -j DROP")}) {
 		t.Errorf("an empty list refuses every source: %v, rules %q", err, host.stdin)
 	}
 	// A recorded list that does not read: every source dropped, the start failed, no record.
 	values["DB_SOURCES"], host.stdin = "10.0.0.0/8 -j ACCEPT", nil
-	if err := in.gatewayStart(ctx, get); err == nil || !strings.Contains(err.Error(), "l4 route db: DB_SOURCES") || !slices.Equal(host.stdin, []string{rules(match + " -j DROP")}) || fileExists(in.allowHeld()) || !strings.Contains(in.gatewayStatus(context.Background(), get, nil), "source allowlists of db not held") {
+	if err := in.gatewayStart(ctx, get, nil); err == nil || !strings.Contains(err.Error(), "l4 route db: DB_SOURCES") || !slices.Equal(host.stdin, []string{rules(match + " -j DROP")}) || fileExists(in.allowHeld()) || !strings.Contains(in.gatewayStatus(context.Background(), get, nil), "source allowlists of db not held") {
 		t.Errorf("a list that does not read: %v, rules %q", err, host.stdin)
 	}
 	// An engine that sends nothing through DOCKER-USER holds no list: refused.
 	values["DB_SOURCES"], host.noForward = "10.0.0.0/8", true
-	if err := in.gatewayStart(ctx, get); err == nil || !strings.Contains(err.Error(), "iptables' FORWARD does not jump to DOCKER-USER") || fileExists(in.allowHeld()) {
+	if err := in.gatewayStart(ctx, get, nil); err == nil || !strings.Contains(err.Error(), "iptables' FORWARD does not jump to DOCKER-USER") || fileExists(in.allowHeld()) {
 		t.Errorf("no FORWARD jump: %v", err)
 	}
 	host.noForward = false
 	// A restore that fails keeps the record, not the applied mark: a release without lists then
 	// removes the chain.
 	host.restoreErr = errors.New("xtables lock")
-	if err := in.gatewayStart(ctx, get); err == nil || !fileExists(in.allowRecord()) || fileExists(appliedMark(in.allowRecord())) {
+	if err := in.gatewayStart(ctx, get, nil); err == nil || !fileExists(in.allowRecord()) || fileExists(appliedMark(in.allowRecord())) {
 		t.Errorf("a failed restore: %v", err)
 	}
 	host.restoreErr, host.ran = nil, nil
 	in.R.Spec.L4.Routes = in.R.Spec.L4.Routes[1:]
-	if err := in.gatewayStart(ctx, get); err != nil || !host.did("iptables -w -X "+chain) || fileExists(in.allowRecord()) {
+	if err := in.gatewayStart(ctx, get, nil); err != nil || !host.did("iptables -w -X "+chain) || fileExists(in.allowRecord()) {
 		t.Errorf("a release without lists: %v, ran %v", err, host.ran)
 	}
 	in.R.Spec.L4.Routes = []spec.L4Route{{Name: "db", Protocol: "tcp", Port: 5432, Upstream: "postgres:5432", AllowInput: "DB_SOURCES"}}
-	if err := in.gatewayStart(ctx, get); err != nil {
+	if err := in.gatewayStart(ctx, get, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := in.dropForward(ctx); err != nil || !host.did("iptables -w -X "+chain) || fileExists(in.allowRecord()) {
@@ -1111,7 +1114,7 @@ func TestStatusSaysWhetherTheForwardingIsApplied(t *testing.T) {
 	if err := in.writeGateway(gatewayRecord{Digest: dirDigest(in.gatewayDir()), Dir: in.gatewayDir()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := in.gatewayStart(ctx, none); err != nil {
+	if err := in.gatewayStart(ctx, none, nil); err != nil {
 		t.Fatal(err)
 	}
 	if st := in.gatewayStatus(context.Background(), none, nil); !strings.Contains(st, "forwarding;") || strings.Contains(st, "not applied") {
@@ -1186,7 +1189,7 @@ func TestAStartWithoutDockerUserFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	host.noUser = true
-	if err := in.gatewayStart(ctx, none); err == nil || !strings.Contains(err.Error(), "the forwarding between the host's interfaces (iptables's DOCKER-USER)") || host.did("iptables -w -N") || in.forwardApplied(context.Background(), none) {
+	if err := in.gatewayStart(ctx, none, nil); err == nil || !strings.Contains(err.Error(), "the forwarding between the host's interfaces (iptables's DOCKER-USER)") || host.did("iptables -w -N") || in.forwardApplied(context.Background(), none) {
 		t.Errorf("%v, ran %v", err, host.ran)
 	}
 }
@@ -1206,7 +1209,7 @@ func TestAnEngineWithoutDockerUserHoldsNoChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	host.noForward = true
-	err := in.gatewayStart(ctx, none)
+	err := in.gatewayStart(ctx, none, nil)
 	for _, want := range []string{"the forwarding between the host's interfaces cannot hold: iptables' FORWARD does not jump to DOCKER-USER (Bad rule: no such jump)", "the L4 routes' source allowlists cannot hold", "`notes-stow tune --revert`"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("no %q in %v", want, err)
@@ -1230,11 +1233,11 @@ func TestAnEarlierForwardingMarkGoesWithTheEngine(t *testing.T) {
 	if err := in.writeGateway(gatewayRecord{Digest: dirDigest(in.gatewayDir()), Dir: in.gatewayDir()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := in.gatewayStart(ctx, none); err != nil || !in.forwardApplied(context.Background(), none) {
+	if err := in.gatewayStart(ctx, none, nil); err != nil || !in.forwardApplied(context.Background(), none) {
 		t.Fatalf("%v, applied %v", err, in.forwardApplied(context.Background(), none))
 	}
 	host.noForward = true
-	if err := in.gatewayStart(ctx, none); err == nil || in.forwardApplied(context.Background(), none) {
+	if err := in.gatewayStart(ctx, none, nil); err == nil || in.forwardApplied(context.Background(), none) {
 		t.Errorf("%v, applied %v", err, in.forwardApplied(context.Background(), none))
 	}
 }

@@ -181,11 +181,13 @@ type Options struct {
 	HostsFile string
 	// Systemd is where a Docker install's units are written; empty is /etc/systemd/system.
 	Systemd string
-	// Euid replaces the run's effective user, NetworkdDir the host's networkd directory and
-	// GatewayRun /run, in tests (a Docker host's network declarations, gateway.go).
+	// Euid replaces the run's effective user, NetworkdDir the host's networkd directory,
+	// GatewayRun /run and SysNet /sys/class/net (the host's links), in tests (a Docker host's
+	// network declarations, gateway.go and gatewayinput.go).
 	Euid        func() int
 	NetworkdDir string
 	GatewayRun  string
+	SysNet      string
 	// Hostname replaces os.Hostname in tests (host-key's known_hosts line).
 	Hostname func() (string, error)
 	// FlushConntrack replaces the flush of the host's connection-tracking table in tests.
@@ -1741,7 +1743,7 @@ func (in *Installer) up(ctx context.Context, env *EnvFile) (err error) {
 	if err := in.loadTables(ctx, get); err != nil {
 		return err
 	}
-	if err := in.gatewayStart(ctx, get); err != nil {
+	if err := in.gatewayStart(ctx, get, m); err != nil {
 		return err
 	}
 	// What the start adds to the services and opens in the firewall, written again after a pull
@@ -2298,7 +2300,8 @@ func bindAddr(r spec.L4Route, get func(string) string) string {
 
 // l4Exposure says where a Docker install's L4 route listens and who decides its sources: Docker
 // publishes the port past the host's own firewall rules, so on every address it is open to
-// whoever reaches the host; a service on the host's network listens on it itself, behind them.
+// whoever reaches the host; a service on the host's network listens on it itself, behind them,
+// and its route's allowlist and interfaces hold in the install's input table (inputExposure).
 // A route to a service off (its profiles all off) is served by no one. Otherwise empty on the VM,
 // whose firewall applies the route's allowlist.
 // ca is the install's client CA as the front reads it (heldClientCA, read once by the caller for
@@ -2315,6 +2318,15 @@ func (in *Installer) l4Exposure(r spec.L4Route, get func(string) string, off []s
 	switch a := bindAddr(r, get); {
 	case in.O.Firewall != "":
 		return ""
+	case slices.Contains(in.composeHostNet(), name):
+		// Docker translates no port to it, and the installer does not run it there itself.
+		e := "on the addresses " + name + " binds on the host's network (its compose network_mode), behind this host's own firewall"
+		if r.AllowInput != "" || len(r.Interfaces) > 0 {
+			e += " alone: nothing holds the route's list or interfaces there (services." + name + ".host_network: true holds them once `" + in.R.Ctl() + " tune --apply` consents)"
+		}
+		return e
+	case slices.Contains(in.inputNames(), r.Name):
+		return in.inputExposure(r, name, ca)
 	case slices.Contains(in.hostServices(), name):
 		return "on the addresses " + name + " binds on the host's network, behind this host's own firewall"
 	case a != "":
@@ -2340,12 +2352,23 @@ func (in *Installer) l4Exposure(r spec.L4Route, get func(string) string, off []s
 }
 
 // l4Facts are what the L4 routes' lines, and status's gateway line, read of the install once for
-// them all: its client CA as heldClientCA reads it, or why it could not, and its allowlists' state
-// (allowOnce), read once when a line asks (nil: they do not hold).
+// them all: its client CA as heldClientCA reads it, or why it could not, its allowlists' state
+// (allowOnce) and its input table's (inputOnce), each read once when a line asks (nil: they do
+// not hold).
 type l4Facts struct {
 	certs []byte
 	err   error
 	allow func() (marked, holds bool)
+	input func() (marked, holds bool)
+}
+
+// inputHolds reports whether the input table holds, as input reads it.
+func (f l4Facts) inputHolds() bool {
+	if f.input == nil {
+		return false
+	}
+	_, holds := f.input()
+	return holds
 }
 
 // allowHolds reports whether the allowlists hold, as allow reads it.
@@ -2360,7 +2383,7 @@ func (f l4Facts) allowHolds() bool {
 // l4FactsOf reads the l4Facts of the install, as get gives its values.
 func (in *Installer) l4FactsOf(ctx context.Context, get func(string) string) l4Facts {
 	c, err := in.heldClientCA(false)
-	return l4Facts{c, err, in.allowOnce(ctx, get)}
+	return l4Facts{c, err, in.allowOnce(ctx, get), in.inputOnce(ctx, get)}
 }
 
 // heldClientCA is the install's client CA (--client-ca) as the front reads it: its CA
@@ -3115,9 +3138,10 @@ func (in *Installer) Status(ctx context.Context) error {
 	}
 	p, by := in.tuneProfile(get)
 	fmt.Fprintf(in.O.Out, "%-9s %s (%s)\n", "tune", p, by)
-	// The allowlists' state is read once, for the gateway line and the L4 routes' lines.
+	// The allowlists' and the input table's states are read once, for the gateway line and the L4
+	// routes' lines.
 	ca := in.l4FactsOf(ctx, get)
-	if g := in.gatewayStatus(ctx, get, ca.allow); g != "" {
+	if g := in.gatewayStatus(ctx, get, &ca); g != "" {
 		fmt.Fprintf(in.O.Out, "%-9s %s\n", "gateway", g)
 	}
 	split := in.volumesSplit()

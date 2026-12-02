@@ -397,7 +397,7 @@ func newCommandOn(platform string, r *Release, self string, stdout, stderr io.Wr
 	jsonFlag(back, verbKind{})
 	dirFlag(back)
 	root.AddCommand(back)
-	tablesBoot := tablesBootCommand(func(*cobra.Command) (*Installer, error) { return in, prepare() })
+	tablesBoot := dockerTablesBootCommand(in, prepare)
 	dirFlag(tablesBoot)
 	root.AddCommand(tablesBoot)
 	reset := &cobra.Command{

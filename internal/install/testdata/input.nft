@@ -1,0 +1,23 @@
+# The input holds of the L4 routes on the host's network, loaded whole by each start.
+table inet stowage-in-0123abcd
+delete table inet stowage-in-0123abcd
+table inet stowage-in-0123abcd {
+	chain input {
+		type filter hook input priority filter - 1; policy accept;
+		ct direction reply accept
+		fib daddr type { local, broadcast, multicast } iifname != "lo" iifname != "docker0" iifname != "br-*" iifname != { "stack0" } tcp dport 5300 iifname != { "veth0" } drop
+		fib daddr type { local, broadcast, multicast } iifname { "br-lan" } tcp dport 5300 iifname != { "veth0" } drop
+		fib daddr type { local, broadcast, multicast } iifname != "lo" iifname != "docker0" iifname != "br-*" iifname != { "stack0" } tcp dport 5300 ip saddr != { 10.9.0.2/32, 10.9.1.2/32 } drop
+		fib daddr type { local, broadcast, multicast } iifname { "br-lan" } tcp dport 5300 ip saddr != { 10.9.0.2/32, 10.9.1.2/32 } drop
+		fib daddr type { local, broadcast, multicast } iifname != "lo" iifname != "docker0" iifname != "br-*" iifname != { "stack0" } tcp dport 5300 ip6 saddr != { fd09::2/128 } drop
+		fib daddr type { local, broadcast, multicast } iifname { "br-lan" } tcp dport 5300 ip6 saddr != { fd09::2/128 } drop
+		fib daddr type { local, broadcast, multicast } iifname != "lo" iifname != "docker0" iifname != "br-*" iifname != { "stack0" } tcp dport 5301 meta nfproto ipv4 drop
+		fib daddr type { local, broadcast, multicast } iifname { "br-lan" } tcp dport 5301 meta nfproto ipv4 drop
+		fib daddr type { local, broadcast, multicast } iifname != "lo" iifname != "docker0" iifname != "br-*" iifname != { "stack0" } tcp dport 5301 meta nfproto ipv6 drop
+		fib daddr type { local, broadcast, multicast } iifname { "br-lan" } tcp dport 5301 meta nfproto ipv6 drop
+		fib daddr type { local, broadcast, multicast } iifname != "lo" iifname != "docker0" iifname != "br-*" iifname != { "stack0" } udp dport 5302 ip saddr != { 10.9.0.2/32, 10.9.1.2/32 } drop
+		fib daddr type { local, broadcast, multicast } iifname { "br-lan" } udp dport 5302 ip saddr != { 10.9.0.2/32, 10.9.1.2/32 } drop
+		fib daddr type { local, broadcast, multicast } iifname != "lo" iifname != "docker0" iifname != "br-*" iifname != { "stack0" } udp dport 5302 ip6 saddr != { fd09::2/128 } drop
+		fib daddr type { local, broadcast, multicast } iifname { "br-lan" } udp dport 5302 ip6 saddr != { fd09::2/128 } drop
+	}
+}

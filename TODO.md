@@ -66,22 +66,6 @@ Cloud alone proven.
    build carrying the package: repin it, then drop the raise), the `apk upgrade` and any module the
    release does not require it leaves to judge, base repins, and the findings with no fix yet.
 
-### A Docker host's input chain
-
-1. **An L4 route to a service on the host's network holds its `allow_input` on a Docker host
-   too**: today lint warns (`l4.routes[N].allow_input: on the docker shape <service> runs on the
-   host's network, whose input chain is the Docker host's operator's: the route is open to every
-   source there`) and nothing enforces it, even once the operator consented with `tune
-   --apply` — a gateway's explicit proxy port, which the VM opens to its list alone, answers
-   every source reaching a Docker host. `tune --apply` already owns the forwarding chain and
-   loads the services' tables on a consented host: give it an input chain of the install's own
-   (hooked before the host's, its accepts from each such route's `allow_input`, IPv4 and IPv6,
-   its drops of the route's port from every other source), written by each start as root as the
-   `DOCKER-USER` chain is, `status` and the end of the install saying it is held; the same chain
-   could hold `front.interfaces` and the routes' `interfaces` for host-network services, which
-   lint warns of on a project without a `kairos` shape. Until then, a project shipping such a
-   route on Docker can only tell its operators to firewall the port by hand.
-
 ### Blocked — upstream or accounts
 
 1. **Cloud images on AWS and Azure**: `ship` registers the `cloud_publish` images through
@@ -119,6 +103,21 @@ Cloud alone proven.
 
 ## Should
 
+- **An L4 route's sources for the chart on Kubernetes** (beyond parity: today lint warns of a
+  route with an `allow_input` the chart publishes until `shapes.kubernetes.guarded` or `unserved`
+  lists it, and the chart reads the input as any other): `k8s install` and `k8s upgrade` give the
+  chart `stowage.l4Sources`, a map of route name to its sources (the input's value as
+  `checkSources`/`familySources` read it, a bare address as /32 or /128), a map rather than a
+  `stowage.l4[]` key as Helm replaces lists whole, emitted at install and upgrade alike (as the
+  files value is); a key present with `[]` refuses every source, so the chart tests it with
+  `hasKey`, never by emptiness (no rule for the port in a `NetworkPolicy`, no load balancer); a
+  `k8s rollback` restores the old values while the inputs' Secret keeps the new list (re-apply, or
+  document the divergence). The example chart enforces it: a `NodePort` Service needs a
+  `NetworkPolicy` `ipBlock` per CIDR on the upstream's pods, `externalTrafficPolicy: Local` (else
+  the node's SNAT hides the source) and a CNI that enforces policies, and the policy must still let
+  the upstream's other ports through; a `LoadBalancer` Service's `loadBalancerSourceRanges` needs
+  `allocateLoadBalancerNodePorts: false`, else its node ports stay open. e2e-full-k8s proves the
+  values reach the objects, and a refused source only when probed from outside the node.
 - **Infrastructure metrics** (Docker, VM; a deploying project's request, beyond parity: the
   reference deployment exposes none): opt-in `front.metrics: { port, allow }` serves Prometheus
   metrics on a port of the front's own, behind the source allowlist a named CIDR-list input holds

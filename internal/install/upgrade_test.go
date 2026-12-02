@@ -752,6 +752,39 @@ func TestRollbackGoesBackAndKeepsWhatTheUpgradeAdded(t *testing.T) {
 	}
 }
 
+// A Docker rollback to a release whose Stowage predates the input table says so before that
+// release's installer runs (not as root here: the table it would leave loaded is named, with the
+// command that deletes it).
+func TestRollbackToAnInstallerWithoutTheInputTable(t *testing.T) {
+	t.Parallel()
+	e := upgraded(t)
+	e.schemaAt("5", nil, false)
+	run := t.TempDir()
+	mod := func(o *Options) { o.GatewayRun, o.Euid = run, func() int { return 1000 } }
+	record := e.installer(mod).inputRecord()
+	if err := os.WriteFile(record, []byte("table inet x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.rollback(mod); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	if !strings.Contains(e.log.String(), "installer (Stowage "+testStowage+") does not know the input table inet stowage-in-") {
+		t.Errorf("not said: %s", e.log)
+	}
+	// A rollback that stopped, finished: the same handover.
+	e = stoppedRollback(t)
+	record = e.installer(mod).inputRecord()
+	if err := os.WriteFile(record, []byte("table inet x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.rollback(mod); err != nil || !strings.Contains(e.log.String(), "finishing the upgrade from or the rollback to") {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	if !strings.Contains(e.log.String(), "does not know the input table inet stowage-in-") {
+		t.Errorf("stopped, not said: %s", e.log)
+	}
+}
+
 func TestRollbackIsRunByTheInstalledRelease(t *testing.T) {
 	t.Parallel()
 	e := upgraded(t)

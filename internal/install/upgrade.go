@@ -1123,6 +1123,7 @@ func (in *Installer) Rollback(ctx context.Context) (err error) {
 		if err := os.RemoveAll(prev); err != nil {
 			return err
 		}
+		in.inputBeforeHandover(ctx, pk.Manifest)
 		return in.startKept(ctx, pk.Manifest, pk.Release, o.Offline || !pinnedImages(env), true, unlock)
 	}
 	o.Offline = o.Offline || !pinnedImages(prevEnv)
@@ -1265,6 +1266,7 @@ func (in *Installer) Rollback(ctx context.Context) (err error) {
 	}
 	// Not --offline for images fetched above: an install by digest offline would record them by
 	// tag. Its own installer finds them there, and pulls what its record does not name.
+	in.inputBeforeHandover(ctx, pk.Manifest)
 	if err := in.startKept(ctx, pk.Manifest, pk.Release, o.Offline, false, unlock); err != nil {
 		return fmt.Errorf("%w\nthe install records %s %s; the release left is kept in %s", err, pk.Manifest.Name, st.ProjectVersion, failed)
 	}

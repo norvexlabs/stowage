@@ -653,9 +653,8 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"l4 bind asked", []edit{{sp, `(every address when empty)", advanced: true,`, `(every address when empty)",`}}, nil, "l4.routes[0].bind_input: ECHO_BIND must be advanced"},
 		{"l4 bind secret", []edit{{sp, `(every address when empty)", advanced: true,`, `(every address when empty)", advanced: true, secret: true,`}}, nil, "ECHO_BIND is secret: the ports the stack publishes show it"},
 		{"l4 allow not an input", []edit{{sp, "allow_input: ECHO_SOURCES", "allow_input: NOPE"}}, nil, "l4.routes[1].allow_input: NOPE is not an input"},
-		{"l4 allow not asked on docker", []edit{{sp, `default: "0.0.0.0/0 ::/0", shapes: [docker, kairos] }`, `default: "0.0.0.0/0 ::/0", shapes: [kairos] }`}}, nil, "ECHO_SOURCES must be asked on the docker and kairos shapes alone (shapes: [docker, kairos])"},
-		{"l4 allow not asked on kairos", []edit{{sp, `default: "0.0.0.0/0 ::/0", shapes: [docker, kairos] }`, `default: "0.0.0.0/0 ::/0", shapes: [docker] }`}}, nil, "ECHO_SOURCES must be asked on the docker and kairos shapes alone"},
-		{"l4 allow on every shape", []edit{{sp, `default: "0.0.0.0/0 ::/0", shapes: [docker, kairos] }`, `default: "0.0.0.0/0 ::/0" }`}}, nil, "ECHO_SOURCES must be asked on the docker and kairos shapes alone"},
+		{"l4 allow not asked on docker", []edit{{sp, `default: "0.0.0.0/0 ::/0", shapes: [docker, kairos] }`, `default: "0.0.0.0/0 ::/0", shapes: [kairos] }`}}, nil, "ECHO_SOURCES must be asked on the docker and kairos shapes (shapes: [docker, kairos], with kubernetes too if the chart enforces it)"},
+		{"l4 allow not asked on kairos", []edit{{sp, `default: "0.0.0.0/0 ::/0", shapes: [docker, kairos] }`, `default: "0.0.0.0/0 ::/0", shapes: [docker] }`}}, nil, "ECHO_SOURCES must be asked on the docker and kairos shapes"},
 		{"l4 allow secret", []edit{{sp, `default: "0.0.0.0/0 ::/0", shapes: [docker, kairos] }`, `default: "0.0.0.0/0 ::/0", shapes: [docker, kairos], secret: true }`}}, nil, "ECHO_SOURCES is secret: the firewall's rules show it"},
 		{"l4 allow advanced", []edit{{sp, `default: "0.0.0.0/0 ::/0", shapes: [docker, kairos] }`, `default: "0.0.0.0/0 ::/0", shapes: [docker, kairos], advanced: true }`}}, nil, "ECHO_SOURCES is advanced, never asked"},
 		{"l4 allow by mode", []edit{{sp, `default: "0.0.0.0/0 ::/0", shapes: [docker, kairos] }`, `default: "0.0.0.0/0 ::/0", shapes: [docker, kairos], when: tls }`}}, nil, "ECHO_SOURCES is asked only when tls: the firewall reads it in every mode"},
@@ -688,16 +687,19 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"backup exclude pattern", []edit{{sp, "lean: { exclude: [events", "lean: { exclude: [events-x"}}, nil, "is not a table pattern"},
 		{"backup profile name", []edit{{sp, "    config: [organisations", "    con-fig: [organisations"}}, nil, "lowercase letters and digits"},
 		{"postgres mode", []edit{{sp, "postgres_modes: [embedded, external]", "postgres_modes: [rds]"}}, nil, "unknown mode \"rds\""},
-		{"guarded empty", []edit{{sp, "guarded: [api, ops]", "guarded: []"}}, nil, "stowage.yaml:246: shapes.kubernetes.guarded is written with nothing under it"},
-		{"guarded twice", []edit{{sp, "guarded: [api, ops]", "guarded: [api, api]"}}, nil, "shapes.kubernetes.guarded[1]: api is given twice"},
-		{"guarded no route", []edit{{sp, "guarded: [api, ops]", "guarded: [metrics]"}}, nil, "shapes.kubernetes.guarded[0]: metrics is no front route"},
-		{"guarded no guard", []edit{{sp, "guarded: [api, ops]", "guarded: [console]"}}, nil, "shapes.kubernetes.guarded[0]: console: the route has no guard"},
-		{"guarded key", []edit{{sp, "guarded: [api, ops]", "guard: [api, ops]"}}, nil, "field guard not found"},
+		{"guarded empty", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: []"}}, nil, "stowage.yaml:246: shapes.kubernetes.guarded is written with nothing under it"},
+		{"guarded twice", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [api, api]"}}, nil, "shapes.kubernetes.guarded[1]: api is given twice"},
+		{"guarded no route", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [metrics]"}}, nil, "shapes.kubernetes.guarded[0]: metrics is neither a front route (front.routes[].name) nor an L4 route"},
+		{"guarded no guard", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [console]"}}, nil, "shapes.kubernetes.guarded[0]: console: the route has no guard"},
+		{"guarded key", []edit{{sp, "guarded: [api, ops, echo-udp]", "guard: [api, ops, echo-udp]"}}, nil, "field guard not found"},
 		{"unserved empty", []edit{{sp, "unserved: [ingest]", "unserved: []"}}, nil, "stowage.yaml:245: shapes.kubernetes.unserved is written with nothing under it"},
 		{"unserved twice", []edit{{sp, "unserved: [ingest]", "unserved: [ingest, ingest]"}}, nil, "shapes.kubernetes.unserved[1]: ingest is given twice"},
-		{"unserved no route", []edit{{sp, "unserved: [ingest]", "unserved: [metrics]"}}, nil, "shapes.kubernetes.unserved[0]: metrics is no front route"},
+		{"unserved no route", []edit{{sp, "unserved: [ingest]", "unserved: [metrics]"}}, nil, "shapes.kubernetes.unserved[0]: metrics is neither a front route (front.routes[].name) nor an L4 route"},
 		{"unserved no guard", []edit{{sp, "unserved: [ingest]", "unserved: [status]"}}, nil, "shapes.kubernetes.unserved[0]: status: the route has no guard"},
-		{"unserved and guarded", []edit{{sp, "guarded: [api, ops]", "guarded: [api, ops, ingest]"}}, nil, "shapes.kubernetes.guarded[2]: ingest is in shapes.kubernetes.unserved too"},
+		{"guarded L4 no guard", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [api, ops, echo]"}}, nil, "shapes.kubernetes.guarded[2]: echo: the route has no guard"},
+		{"unserved L4 no guard", []edit{{sp, "unserved: [ingest]", "unserved: [echo-tls]"}}, nil, "shapes.kubernetes.unserved[0]: echo-tls: the route has no guard"},
+		{"unserved and guarded L4", []edit{{sp, "unserved: [ingest]", "unserved: [ingest, echo-udp]"}}, nil, "shapes.kubernetes.guarded[2]: echo-udp is in shapes.kubernetes.unserved too"},
+		{"unserved and guarded", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [api, ops, ingest]"}}, nil, "shapes.kubernetes.guarded[2]: ingest is in shapes.kubernetes.unserved too"},
 		{"kairos base", []edit{{sp, "    base: " + kbase + "\n", ""}}, nil, "shapes.kairos.base: is required"},
 		{"kairos init", []edit{{sp, "    kairos_init: " + kinit + "\n", ""}}, nil, "shapes.kairos.kairos_init: is required"},
 		{"kairos base unpinned", []edit{{sp, "base: " + kbase, "base: " + unpinned(kbase)}}, nil, `shapes.kairos.base: "` + unpinned(kbase) + `" must be pinned by digest`},
@@ -936,7 +938,7 @@ func TestAnAllowlistInputsErrorsAreEachReported(t *testing.T) {
 	testutil.Edit(t, root, specFile, `default: "0.0.0.0/0 ::/0", shapes: [docker, kairos] }`, `default: "0.0.0.0/0 ::/0", shapes: [kairos], secret: true, advanced: true, when: tls }`)
 	errs := strings.Join(errorsOf(run(t, root)), "\n")
 	for _, want := range []string{
-		"l4.routes[1].allow_input: ECHO_SOURCES must be asked on the docker and kairos shapes alone",
+		"l4.routes[1].allow_input: ECHO_SOURCES must be asked on the docker and kairos shapes",
 		"l4.routes[1].allow_input: ECHO_SOURCES is secret: the firewall's rules show it",
 		"l4.routes[1].allow_input: ECHO_SOURCES is advanced, never asked",
 		"l4.routes[1].allow_input: ECHO_SOURCES is asked only when tls",
@@ -2030,26 +2032,108 @@ func TestHostNetworkWithoutDockerNorKairosWarns(t *testing.T) {
 	if !slices.ContainsFunc(res.Findings, func(f Finding) bool { return f.Severity == Warning && strings.Contains(f.String(), msg) }) {
 		t.Fatalf("not warned: %+v", res.Findings)
 	}
-	// Nor is an L4 route's allowlist enforced: only the VM's firewall and a Docker host's are.
-	if !slices.ContainsFunc(res.Findings, func(f Finding) bool {
-		return f.Severity == Warning && strings.Contains(f.String(), "l4.routes[1].allow_input: only the VM's firewall and a Docker host's (tune --apply) enforce it")
+	// Nor is an L4 route's allowlist enforced by Stowage on the cluster: the publisher lists it in
+	// shapes.kubernetes.guarded (the chart or the operator enforces it), so nothing more is said;
+	// the kubernetes shape's own warning covers it once it is not listed.
+	if slices.ContainsFunc(res.Findings, func(f Finding) bool { return strings.Contains(f.String(), "l4.routes[1].allow_input") }) {
+		t.Fatalf("the guarded allowlist warned: %+v", res.Findings)
+	}
+	testutil.Edit(t, root, specFile, "guarded: [api, ops, echo-udp]", "guarded: [api, ops]")
+	if res := run(t, root); !slices.ContainsFunc(res.Findings, func(f Finding) bool {
+		return f.Severity == Warning && strings.Contains(f.String(), "l4.routes[1].allow_input: echo-udp: on Kubernetes the chart publishes the route")
 	}) {
 		t.Fatalf("the allowlist not warned: %+v", res.Findings)
 	}
+	// A route to a host_network service held to interfaces: no Docker host to hold it, nothing said
+	// of one.
+	testutil.Edit(t, root, specFile, "upstream: echo:17007, allow_input: ECHO_SOURCES", "upstream: vpn:17007, allow_input: ECHO_SOURCES")
+	if res := run(t, root); slices.ContainsFunc(res.Findings, func(f Finding) bool {
+		return strings.Contains(f.String(), "a Docker host holds it in an nftables table")
+	}) {
+		t.Fatalf("a Docker host's hold without a docker shape: %+v", res.Findings)
+	}
 }
 
-// An L4 route's allowlist to a service on the host's network is warned on the docker shape:
-// Docker translates no port to it, and the host's input chain is its operator's.
+// An L4 route's allowlist to a service on the host's network is warned on the docker shape: Docker
+// translates no port to it, and its sources are held on the host's input hook once the operator
+// consents. One of a compose network_mode: host, which the installer does not run there itself, is
+// held by nothing.
 func TestL4AllowlistToTheHostsNetworkWarnsOnDocker(t *testing.T) {
 	t.Parallel()
-	const msg = "l4.routes[1].allow_input: on the docker shape vpn runs on the host's network, whose input chain is the Docker host's operator's"
+	const msg = "l4.routes[1].allow_input: on the docker shape vpn runs on the host's network, which Docker translates no port to: a Docker host holds the route's sources in an nftables table of the install's on its input hook once its operator consents (tune --apply)"
 	root := testutil.CopyExample(t, "full")
-	if res := run(t, root); slices.ContainsFunc(res.Findings, func(f Finding) bool { return strings.Contains(f.String(), msg) }) {
+	if res := run(t, root); slices.ContainsFunc(res.Findings, func(f Finding) bool { return strings.Contains(f.String(), "runs on the host's network") }) {
 		t.Fatalf("warned of a bridged upstream: %+v", res.Findings)
 	}
 	testutil.Edit(t, root, specFile, "upstream: echo:17007, allow_input: ECHO_SOURCES", "upstream: vpn:17007, allow_input: ECHO_SOURCES")
 	if res := run(t, root); !slices.ContainsFunc(res.Findings, func(f Finding) bool { return f.Severity == Warning && strings.Contains(f.String(), msg) }) {
 		t.Fatalf("not warned: %+v", res.Findings)
+	}
+	// Its interfaces likewise, without a kairos shape: on the input hook.
+	root = testutil.CopyExample(t, "full")
+	testutil.Edit(t, root, specFile, "upstream: echo:17007, allow_input: ECHO_SOURCES", "upstream: vpn:17007, allow_input: ECHO_SOURCES")
+	testutil.Edit(t, root, specFile, "  kairos:\n    base: "+testutil.KairosPin(t, root, "base")+"\n    kairos_init: "+testutil.KairosPin(t, root, "kairos_init")+"\n    disk_formats: [raw, qcow2, ova, vhd, gce, iso, netboot]\n    cloud_publish: [aws, azure, gcp]\n    disks: opt-in   # always: every ship publishes the disks; opt-in (the default): a ship asked to (--disks)\n    health_gate: { deadline_s: 600, deadline_after_reset_s: 1800, poll_s: 30 }\n    host_api: [api]\n    "+vmSizeLine+"   # vm create's least and default size\n", "")
+	testutil.Write(t, root, "audit-allow.yaml", "")
+	const ifaces = "l4.routes[1].interfaces: a Docker host holds it in an nftables table of the install's on its input hook (vpn runs on the host's network) once its operator consents (tune --apply)"
+	if res := run(t, root); !slices.ContainsFunc(res.Findings, func(f Finding) bool { return f.Severity == Warning && strings.Contains(f.String(), ifaces) }) {
+		t.Fatalf("interfaces not warned: %+v", res.Findings)
+	}
+	// A compose network_mode: host upstream (the VM refuses it, so no kairos shape).
+	root = testutil.CopyExample(t, "full")
+	testutil.Edit(t, root, specFile, "  kairos:\n    base: "+testutil.KairosPin(t, root, "base")+"\n    kairos_init: "+testutil.KairosPin(t, root, "kairos_init")+"\n    disk_formats: [raw, qcow2, ova, vhd, gce, iso, netboot]\n    cloud_publish: [aws, azure, gcp]\n    disks: opt-in   # always: every ship publishes the disks; opt-in (the default): a ship asked to (--disks)\n    health_gate: { deadline_s: 600, deadline_after_reset_s: 1800, poll_s: 30 }\n    host_api: [api]\n    "+vmSizeLine+"   # vm create's least and default size\n", "")
+	testutil.Write(t, root, "audit-allow.yaml", "")
+	testutil.Edit(t, root, "deploy/compose.yaml", "    command: [atlas-server, echo, \"17007\", \"17009\"]\n", "    command: [atlas-server, echo, \"17007\", \"17009\"]\n    network_mode: host\n")
+	const compose = "l4.routes[1].allow_input: on the docker shape echo runs on the host's network (its compose network_mode), whose input chain is the Docker host's operator's: the route is open to every source there"
+	res := run(t, root)
+	if !slices.ContainsFunc(res.Findings, func(f Finding) bool { return f.Severity == Warning && strings.Contains(f.String(), compose) }) {
+		t.Fatalf("network_mode host not warned: %+v", res.Findings)
+	}
+	// Its interfaces likewise: nothing holds them, never DOCKER-USER.
+	const composeIfaces = "l4.routes[1].interfaces: on Docker echo runs on the host's network by its compose network_mode, where nothing holds the route to its interfaces"
+	if !slices.ContainsFunc(res.Findings, func(f Finding) bool { return f.Severity == Warning && strings.Contains(f.String(), composeIfaces) }) ||
+		slices.ContainsFunc(res.Findings, func(f Finding) bool {
+			return strings.Contains(f.String(), "l4.routes[1].interfaces: only the VM's firewall is Stowage's (a kairos shape): a Docker host holds it in DOCKER-USER")
+		}) {
+		t.Fatalf("network_mode host interfaces: %+v", res.Findings)
+	}
+	// With a kairos shape beside the docker one too (the VM refuses network_mode: host, an error;
+	// the Docker host's warning stands).
+	root = testutil.CopyExample(t, "full")
+	testutil.Edit(t, root, "deploy/compose.yaml", "    command: [atlas-server, echo, \"17007\", \"17009\"]\n", "    command: [atlas-server, echo, \"17007\", \"17009\"]\n    network_mode: host\n")
+	if res := run(t, root); !slices.ContainsFunc(res.Findings, func(f Finding) bool { return f.Severity == Warning && strings.Contains(f.String(), composeIfaces) }) {
+		t.Fatalf("network_mode host interfaces with kairos: %+v", res.Findings)
+	}
+}
+
+// An L4 route's allowlist on a kubernetes shape is the chart's or the cluster's to enforce: its
+// input may be asked there, and the route is warned of unless the publisher lists it in
+// shapes.kubernetes.guarded or unserved.
+func TestL4AllowlistOnKubernetes(t *testing.T) {
+	t.Parallel()
+	const msg = "l4.routes[1].allow_input: echo-udp: on Kubernetes the chart publishes the route (stowage.l4), and Stowage enforces no source there"
+	warned := func(res *Result) bool {
+		return slices.ContainsFunc(res.Findings, func(f Finding) bool { return f.Severity == Warning && strings.Contains(f.String(), msg) })
+	}
+	root := testutil.CopyExample(t, "full")
+	testutil.Edit(t, root, specFile, `default: "0.0.0.0/0 ::/0", shapes: [docker, kairos] }`, `default: "0.0.0.0/0 ::/0", shapes: [docker, kubernetes, kairos] }`)
+	res := run(t, root)
+	if errs := errorsOf(res); len(errs) > 0 || warned(res) {
+		t.Fatalf("asked on kubernetes, guarded: %v %+v", errs, res.Findings)
+	}
+	testutil.Edit(t, root, specFile, "guarded: [api, ops, echo-udp]", "guarded: [api, ops]")
+	if res := run(t, root); !warned(res) {
+		t.Fatalf("not listed: %+v", res.Findings)
+	}
+	testutil.Edit(t, root, specFile, "unserved: [ingest]", "unserved: [ingest, echo-udp]")
+	if res := run(t, root); warned(res) || len(errorsOf(res)) > 0 {
+		t.Fatalf("unserved: %+v", res.Findings)
+	}
+	// A chart that publishes no L4 route says so, and warns of no allowlist.
+	root = testutil.CopyExample(t, "full")
+	testutil.Edit(t, root, specFile, "guarded: [api, ops, echo-udp]", "guarded: [api, ops]")
+	testutil.Edit(t, root, "deploy/chart/templates/echo.yaml", "{{- range .Values.stowage.l4 }}", "{{- range .Values.stowage.routes }}")
+	if res := run(t, root); warned(res) {
+		t.Fatalf("no L4 route published: %+v", res.Findings)
 	}
 }
 
@@ -2333,7 +2417,7 @@ func TestAGuardedRouteOnAChartWithoutRoutingIsNotWarned(t *testing.T) {
 func TestAGuardedRouteOnAChartsIngressWarnsInFull(t *testing.T) {
 	t.Parallel()
 	root := testutil.CopyExample(t, "full")
-	setK8sLists(t, root, "", "")
+	setK8sLists(t, root, "", "[echo-udp]") // the L4 route's list is the cluster's
 	testutil.Write(t, root, "deploy/chart/templates/routes.yaml", routes)
 	var got []string
 	for _, f := range run(t, root).Findings {
@@ -2360,9 +2444,9 @@ func TestKubernetesRouteLists(t *testing.T) {
 		unserved, guarded, template string
 		want                        []string
 	}{
-		"operator guards": {"", "[api]", routes, []string{"ingest", "ops"}},
-		"unserved":        {"[ingest]", "", routes, []string{"api", "ops"}},
-		"both lists":      {"[ingest]", "[api, ops]", routes, nil},
+		"operator guards": {"", "[api, echo-udp]", routes, []string{"ingest", "ops"}},
+		"unserved":        {"[ingest]", "[echo-udp]", routes, []string{"api", "ops"}},
+		"both lists":      {"[ingest]", "[api, ops, echo-udp]", routes, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

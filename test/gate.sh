@@ -67,7 +67,7 @@ os_allow_lines() {
 	[[ "$(git show "$base:$1" 2>/dev/null | os_allow_block)" != "$(os_allow_block <"$1")" ]]
 }
 
-code=false hooks=false selfaudit=false release=false
+code=false hooks=false selfaudit=false release=false nftinput=false
 for f in "${changed[@]}"; do
 	case $f in
 	*.md | LICENSE) continue ;;
@@ -119,6 +119,15 @@ for f in "${changed[@]}"; do
 		lifecycle "$f"
 		need e2e-kairos "$f"
 		;;
+	# A Docker host's input table for the L4 routes on the host's network: test/nft-input.sh loads
+	# the generator's output (testdata/input.nft, which a unit test keeps equal to it) with the
+	# kernel, after lint; the generator is the installer's too.
+	internal/install/gatewayinput*.go)
+		need smoke-install "$f"
+		lifecycle "$f"
+		nftinput=true
+		;;
+	internal/install/testdata/input.nft | test/nft-input.sh) nftinput=true ;;
 	# A service's nftables table, its address of its own and its cores: examples/full's on its machine.
 	internal/install/nftables*.go | internal/install/ipvlan*.go | internal/install/cpus*.go)
 		need smoke-install "$f"
@@ -295,7 +304,7 @@ if ! $code; then
 fi
 order=(smoke-install e2e e2e-docker e2e-full e2e-stateless e2e-k8s e2e-full-k8s e2e-kairos e2e-vm e2e-full-vm)
 parallel=() chain=()
-echo "gate: against $base, ${#changed[@]} paths changed; make check, make build, lint$($hooks && echo ", test/hooks.sh")$($selfaudit && echo ", make self-audit")$($release && echo ", test/release.sh"), then:"
+echo "gate: against $base, ${#changed[@]} paths changed; make check, make build, lint$($hooks && echo ", test/hooks.sh")$($nftinput && echo ", test/nft-input.sh")$($selfaudit && echo ", make self-audit")$($release && echo ", test/release.sh"), then:"
 for s in "${order[@]}"; do
 	if [[ -n ${why[$s]:-} ]]; then
 		echo "  $s  (${why[$s]})"
@@ -340,6 +349,7 @@ make build
 ./bin/stowage -C examples/full lint
 ./bin/stowage -C examples/stateless lint
 if $hooks; then test/hooks.sh; fi
+if $nftinput; then test/nft-input.sh; fi
 if $selfaudit; then make -o build self-audit; fi
 if $release; then test/release.sh; fi
 # The VM chain runs one suite at a time, beside the parallel suites. Both run the binaries the

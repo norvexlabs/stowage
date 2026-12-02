@@ -113,9 +113,16 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
     the clear), and the chart publishes each route as it
     chooses (a `NodePort` or `LoadBalancer` Service to the pods of `service`, as
     [examples/full](../examples/full/deploy/chart/templates/echo.yaml) does). A route's
-    `allow_input` is not in `stowage.l4` and nothing enforces it on Kubernetes (lint requires its
-    input asked on the `docker` and `kairos` shapes alone: the cluster's firewall, a
-    `NetworkPolicy` or the load balancer's source ranges, is the chart's); `tls.clientAuth` is,
+    `allow_input` is not in `stowage.l4` and Stowage enforces it nowhere on Kubernetes: the
+    chart (from the input, which may be asked on the `kubernetes` shape too, read as any input: a
+    `NetworkPolicy` with `externalTrafficPolicy: Local` and a CNI that enforces it, or a load
+    balancer's source ranges) or the cluster's firewall must. Lint warns of each such route while a
+    template reads `.Values.stowage.l4` (`l4.routes[<i>].allow_input: <name>: on Kubernetes the
+    chart publishes the route (stowage.l4), and Stowage enforces no source there: the chart (from
+    <KEY>, asked on the kubernetes shape) or the cluster's firewall must, or the route is open to
+    every source on the cluster; list <name> in shapes.kubernetes.guarded if one of them enforces
+    it, or in shapes.kubernetes.unserved if the chart does not publish it`), unless the publisher
+    lists it in `shapes.kubernetes.guarded` or `unserved`, as a front route's guards; `tls.clientAuth` is,
     and requiring the client certificate is the chart's as terminating the TLS is;
   - the templates run the release's images by digest:
     `{{ printf "%s/%s@%s" .Values.stowage.registry $img.repository $img.digest }}` with

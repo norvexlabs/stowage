@@ -243,7 +243,7 @@ shapes:
     postgres_modes: [embedded, external]
     schema: { url_env: DATABASE_URL, image: postgres }            # k8s upgrade records the schema, k8s rollback checks it
     unserved: [ingest]                                            # no route of the chart serves the ingest: its senders reach it their own way
-    guarded: [api, ops]                                           # the chart's ingress or the operator's asks for the login, the certificate and the authentication service
+    guarded: [api, ops, echo-udp]                                 # the chart's ingress or the operator's asks for the login, the certificate and the authentication service; the cluster's firewall holds echo-udp's sources
   kairos:
     base: ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c
     kairos_init: quay.io/kairos/kairos-init:v4.8.0@sha256:c2c46efef57e043e4573d9028f745989ea40fa1ab2b7c0925d244d231d7fb3fb

@@ -1415,7 +1415,8 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
 - **The publisher says how the chart serves a guarded route** — on Kubernetes the chart's ingress
   serves the front's routes and Stowage enforces none of their guards, so while the chart may
   route lint warns of each guarded route until the publisher answers it: not served
-  (`shapes.kubernetes.unserved`), or guarded by the chart's ingress or the operator's (`guarded`).
+  (`shapes.kubernetes.unserved`), or guarded by the chart's ingress or the operator's (`guarded`);
+  an L4 route with an `allow_input` the chart publishes alike.
   Lint reads no backend to decide or to check either answer: a chart is Go templates, and a
   reader that renders nothing (Helm's engine would bring Kubernetes' libraries, and default
   values hide the resources an operator turns on) always meets a construct it reads wrong — one
@@ -1841,8 +1842,49 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   alone: Docker's userland proxy carries IPv6 clients past every chain whenever the container's
   network has no IPv6 (and with the engine's ip6tables off), so the route is published on IPv4
   alone rather than filtered on a path that may not exist; an engine sending nothing through
-  `DOCKER-USER` refuses the start. A service on the host's network is not translated, and its
-  allowlist stays the host input chain's, the operator's: lint warns.
+  `DOCKER-USER` refuses the start. A service on the host's network is not translated, so
+  `DOCKER-USER` never sees its clients: see the next decision.
+- **An L4 route on a Docker host's network** — a route to a service on the host's network
+  (`host_network`) meets the host's input hook alone, so its allowlist and interfaces go in an
+  nftables table of the install's own, `inet stowage-in-<digest>`, applied once the operator
+  consented, as the gateway's other declarations are: a base chain on `input` at priority
+  `filter - 1` with `policy accept`, drop rules and one accept of replies, the canonical shape of
+  a tool holding ports on a host it does not own (fail2ban's, Tailscale's, kube-proxy's own
+  chains first in input). It only narrows: an accept in one base chain ends that chain alone and
+  never overrides a drop in another, so the host's own firewall still judges what it lets
+  through. Replies are accepted by a first rule (`ct direction reply accept`) rather than
+  excluded from each drop by `ct direction original`: a packet conntrack does not track (a raw
+  table's `notrack`, common for a resolver's udp/53) matches neither direction, and would pass
+  every drop. A table rather than a
+  jump from the host's `INPUT`: no jump for a host firewall's reload or `iptables -F` to flush,
+  no ordering against its rules, and one `nft -f` transaction replaces it whole, IPv4's and
+  IPv6's rules together (no half-applied family: a list holds both families, which nothing on
+  this path publishes on IPv4 alone). Each rule leaves alone what is not a client of the route: a
+  packet to an address that is not the host's (a transparent socket's TPROXY traffic, whose
+  destination stays a remote unicast one: `fib daddr type { local, broadcast, multicast }` judges
+  the host's own addresses and the broadcast and multicast ones a socket bound to every address
+  receives too), a reply to the host's own connection (the first rule), the loopback
+  interface and the containers' bridges (the stack reaches the service at the host's gateway, as
+  the VM accepts its bridges). The bridges are matched by name: `docker0` and `br-*` as Docker
+  names its own, and the stack's named ones, so a bridge Docker makes after the load (a first
+  start's networks, the boot before Docker) is left alone without a reload. A name is no proof:
+  a host link so named that is no bridge of the engine's (a host bridge `br-lan`) gets rules of
+  its own that judge it, read at each start against the engine's networks, and at boot, before
+  Docker made any, every such link is judged; the stack's named bridges are recorded in the
+  install's directory, which survives the boot, so its containers on them are left alone from the
+  boot on. A role's device the table would leave alone (the loopback, a named or engine bridge)
+  refuses the start: the route would be open through it. Rejected: exempting the engine's bridges
+  by their exact names alone, unknown before the first start's networks exist and at boot. It fails
+  closed: a family the list has no prefix of, an empty list, a role no NIC plays and values that
+  do not read drop. Two installs' tables would hold the intersection of their lists on a shared
+  port, so a shared port is refused. A rollback to a release whose Stowage does not know the
+  table would leave it loaded with its last list: the newer installer, which runs the rollback
+  until it hands the install to that release's own (finishing one that stopped too), deletes it
+  first; without a record of the table nothing was loaded, and nft is not run (a host may have
+  none). On Kubernetes Stowage creates nothing in the cluster, so the
+  route's allowlist is the chart's or the cluster's: lint warns until the publisher lists the
+  route in `shapes.kubernetes.guarded` or `unserved`, as a front route's guards (a values map of
+  the sources for the chart to read is deferred).
 - **A tun role's device** — a role's name is a device's on the VM (its NICs are renamed to their
   roles), so it takes no `-`; a daemon that names its own tun device cannot be renamed, so the
   role names it (`device`) and keeps its own name in the spec's references and messages.

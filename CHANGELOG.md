@@ -5,6 +5,27 @@ follow [SemVer](https://semver.org/).
 
 ## [0.55.0]
 
+### Added
+
+- On a Docker host whose operator consented (`tune --apply`), an L4 route to a service on the
+  host's network (`services.<name>.host_network`) is held to its `allow_input` sources, IPv4 and
+  IPv6 alike, and to its `interfaces`: each start as root, and the boot before the services start,
+  load an nftables table of the install's own (`table inet stowage-in-<8 hex>`) on the host's input
+  hook, with drop rules (and one accept of replies, which ends that chain alone) ahead of the
+  host's own firewall, which still judges what it lets through; broadcast and multicast datagrams
+  and untracked packets to the route's port are judged too. Replies to the host's own
+  connections, the loopback interface and the containers' bridges (Docker's own and the stack's
+  named ones, from the boot on) are left alone, but a link of the host's named like Docker's
+  bridges (`br-lan`) is judged, and a route's interface whose NIC is such a bridge or the loopback
+  is refused; an empty list, a family the list has no prefix of, a role no NIC plays
+  and values that do not read drop. `status` and the end of an install say whether it holds (`input
+  holds of <routes>`, or why not: never loaded since this release or these values, or gone after
+  the host's ruleset was flushed), `tune --revert` deletes it, and two installs' tables cannot share
+  a port. Until now nothing held such a route's list or interfaces on Docker. A route to a
+  service a compose `network_mode: host` puts on the host's network is no longer said to be held
+  by the published ports' allowlists: nothing holds it, as `status` and the end of an install now
+  say.
+
 ### Changed
 
 - Bare metal (`vm create --platform metal`) takes one file: `<hostname>-installer.iso`, the
@@ -15,6 +36,14 @@ follow [SemVer](https://semver.org/).
   The ISO must be published by this Stowage or later: an earlier one is refused before the
   download, asking for a new revision with its disks. No tool beyond Stowage is needed: the
   cloud-config is written in place, every other byte of the ISO kept.
+- `lint`: an L4 route's `allow_input` may be asked on the `kubernetes` shape too, for the chart to
+  enforce; a route with one that the chart publishes is warned on Kubernetes unless
+  `shapes.kubernetes.guarded` or `unserved` lists it, both of which now take L4 route names. The
+  warnings of a route to a service on a Docker host's network say its list and interfaces hold
+  once the operator consents.
+- A rollback to a release built by an earlier Stowage deletes a Docker host's input table first,
+  which that release's installer would leave loaded with its last list; not as root it says so,
+  with `sudo nft delete table inet stowage-in-<8 hex>`.
 
 ## [0.54.0] - 2026-12-02
 

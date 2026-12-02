@@ -1520,11 +1520,13 @@ func (l *linter) l4Bind(where, key string) {
 }
 
 // l4Allow checks an L4 route's allowlist input: the VM's firewall enforces it, and a Docker host's
-// once its operator consents (tune --apply), so it is asked on those of the docker and kairos
-// shapes the project has and on no other (a cluster's firewall is its own), in every mode, and an
-// empty one refuses every source; with neither shape nothing enforces it (a warning), nor on
-// Docker for an upstream on the host's network, which Docker translates no port to (a warning).
-// On a route the front terminates TLS on (terminated), the front enforces it on those shapes.
+// once its operator consents (tune --apply), so it is asked on each of the docker and kairos
+// shapes the project has, in every mode, and an empty one refuses every source; a kubernetes
+// shape may ask it too, for the chart to enforce (Stowage enforces nothing on a cluster: lint
+// warns of the route there, l4OnKubernetes, which a kubernetes-only project is left to). On
+// Docker, an upstream on the host's network is held by the install's input table rather than
+// DOCKER-USER, once consented too (a warning says so). On a route the front terminates TLS on
+// (terminated), the front enforces it on those shapes.
 func (l *linter) l4Allow(where, key, upstream string, terminated bool) {
 	in, ok := l.s.Input(key)
 	if !ok {
@@ -1541,11 +1543,14 @@ func (l *linter) l4Allow(where, key, upstream string, terminated bool) {
 	}
 	asked := func(sh string) bool { return len(in.Shapes) == 0 || slices.Contains(in.Shapes, sh) }
 	// Each of the input's errors is reported: one fix never hides the next.
-	if len(enforcing) == 0 {
+	switch {
+	case len(enforcing) == 0 && l.s.Shapes.Kubernetes != nil:
+		// The chart's to enforce: l4OnKubernetes warns unless the publisher says it does.
+	case len(enforcing) == 0:
 		l.warnf(where, "only the VM's firewall and a Docker host's (tune --apply) enforce it, and the project has neither a docker nor a kairos shape: the route is open to every source")
-	} else {
-		if slices.ContainsFunc(enforcing, func(sh string) bool { return !asked(sh) }) || l.s.Shapes.Kubernetes != nil && asked("kubernetes") {
-			l.errf(where, "%s must be asked on the %s shapes alone (shapes: [%s]): their firewalls enforce it, a cluster's is its own", key, strings.Join(enforcing, " and "), strings.Join(enforcing, ", "))
+	default:
+		if slices.ContainsFunc(enforcing, func(sh string) bool { return !asked(sh) }) {
+			l.errf(where, "%s must be asked on the %s shapes (shapes: [%s], with kubernetes too if the chart enforces it): their firewalls enforce it", key, strings.Join(enforcing, " and "), strings.Join(enforcing, ", "))
 		}
 		if in.Secret {
 			l.errf(where, "%s is secret: the firewall's rules show it", key)
@@ -1558,8 +1563,14 @@ func (l *linter) l4Allow(where, key, upstream string, terminated bool) {
 		}
 	}
 	// The front filters a route it terminates TLS on itself, whatever network its upstream is on.
-	if always, _ := l.hostNetworkServices(); !terminated && l.s.Shapes.Docker != nil && slices.Contains(always, upstream) {
-		l.warnf(where, "on the docker shape %s runs on the host's network, whose input chain is the Docker host's operator's: the route is open to every source there", upstream)
+	// One of services.<name>.host_network is held on the host's input hook; one of a compose
+	// network_mode: host, which the installer does not run there itself, by nothing.
+	switch always, _ := l.hostNetworkServices(); {
+	case terminated || l.s.Shapes.Docker == nil || !slices.Contains(always, upstream):
+	case l.s.Services[upstream].HostNetwork:
+		l.warnf(where, "on the docker shape %s runs on the host's network, which Docker translates no port to: a Docker host holds the route's sources in an nftables table of the install's on its input hook once its operator consents (tune --apply), and the route is open to every source there until then", upstream)
+	default:
+		l.warnf(where, "on the docker shape %s runs on the host's network (its compose network_mode), whose input chain is the Docker host's operator's: the route is open to every source there (services.%s.host_network: true holds it once the operator consents)", upstream, upstream)
 	}
 }
 
@@ -2372,6 +2383,8 @@ func (l *linter) chart(rel string) {
 	}
 	if len(l.s.L4.Routes) > 0 && !reads("l4") {
 		l.warnf("shapes.kubernetes.chart", "%s: no template reads .Values.%s.l4: the L4 routes are not published on Kubernetes", rel, helm.ValuesKey)
+	} else {
+		l.l4OnKubernetes()
 	}
 	l.frontOnKubernetes(c)
 }
@@ -2395,6 +2408,21 @@ func (l *linter) frontOnKubernetes(c *helm.Chart) {
 	}
 }
 
+// l4OnKubernetes warns of each L4 route with an allowlist (allow_input) the chart publishes
+// (stowage.l4): Stowage enforces no source on a cluster, and the chart (from the input, which a
+// kubernetes shape may ask) or the operator's firewall must. A route the publisher lists in
+// shapes.kubernetes.guarded (the chart or the operator enforces it) or unserved (the chart does
+// not publish it) is not warned: lint takes the publisher at its word, reading no template.
+func (l *linter) l4OnKubernetes() {
+	k := l.s.Shapes.Kubernetes
+	for i, r := range l.s.L4.Routes {
+		if r.AllowInput == "" || slices.Contains(k.Guarded, r.Name) || slices.Contains(k.Unserved, r.Name) {
+			continue
+		}
+		l.warnf(fmt.Sprintf("l4.routes[%d].allow_input", i), "%s: on Kubernetes the chart publishes the route (stowage.l4), and Stowage enforces no source there: the chart (from %s, asked on the kubernetes shape) or the cluster's firewall must, or the route is open to every source on the cluster; list %s in shapes.kubernetes.guarded if one of them enforces it, or in shapes.kubernetes.unserved if the chart does not publish it", r.Name, r.AllowInput, r.Name)
+	}
+}
+
 // route is the front route named name, and whether there is one.
 func (l *linter) route(name string) (spec.Route, bool) {
 	if i := slices.IndexFunc(l.s.Front.Routes, func(r spec.Route) bool { return r.Name == name }); i >= 0 {
@@ -2403,8 +2431,9 @@ func (l *linter) route(name string) (spec.Route, bool) {
 	return spec.Route{}, false
 }
 
-// k8sRouteLists checks shapes.kubernetes.unserved and guarded: front routes, each once and in one
-// list alone, each with a guard (an empty list is refused as the spec is read).
+// k8sRouteLists checks shapes.kubernetes.unserved and guarded: front routes or L4 routes, each
+// once and in one list alone, each with a guard (a front route's, or an L4 route's allow_input; an
+// empty list is refused as the spec is read).
 func (l *linter) k8sRouteLists(k *spec.K8sShape) {
 	for _, list := range []struct {
 		key   string
@@ -2413,14 +2442,15 @@ func (l *linter) k8sRouteLists(k *spec.K8sShape) {
 		w := "shapes.kubernetes." + list.key
 		for i, name := range list.names {
 			where := fmt.Sprintf("%s[%d]", w, i)
-			r, ok := l.route(name)
+			r, front := l.route(name)
+			l4 := slices.IndexFunc(l.s.L4.Routes, func(r spec.L4Route) bool { return r.Name == name })
 			switch {
 			case slices.Index(list.names, name) < i:
 				l.errf(where, "%s is given twice", name)
-			case !ok:
-				l.errf(where, "%s is no front route (front.routes[].name)", name)
-			case len(routeGuards(r)) == 0:
-				l.errf(where, "%s: the route has no guard (client_auth, allow_input, forward_auth, basic_auth), so lint warns nothing of it on Kubernetes; remove it (and %s, if it is the last)", name, w)
+			case !front && l4 < 0:
+				l.errf(where, "%s is neither a front route (front.routes[].name) nor an L4 route (l4.routes[].name)", name)
+			case len(routeGuards(r)) == 0 && (l4 < 0 || l.s.L4.Routes[l4].AllowInput == ""):
+				l.errf(where, "%s: the route has no guard (a front route's client_auth, allow_input, forward_auth, basic_auth; an L4 route's allow_input), so lint warns nothing of it on Kubernetes; remove it (and %s, if it is the last)", name, w)
 			case list.key == "guarded" && slices.Contains(k.Unserved, name):
 				l.errf(where, "%s is in shapes.kubernetes.unserved too: the chart serves the route or it does not; keep it in one", name)
 			}
@@ -2734,7 +2764,21 @@ func (l *linter) interfaces(ifs map[string]spec.HostInterface) {
 		held = held || len(r.Interfaces) > 0
 		at := fmt.Sprintf("l4.routes[%d].interfaces", i)
 		l.roleList(at, r.Interfaces, "leave it out to open the route on every interface", nil)
-		if !kairos && len(r.Interfaces) > 0 {
+		// An upstream on the host's network is held on the host's input hook: Docker translates
+		// no port to it.
+		upstream, _, _ := strings.Cut(r.Upstream, ":")
+		switch always, _ := l.hostNetworkServices(); {
+		case len(r.Interfaces) == 0:
+		case l.s.Shapes.Docker != nil && !r.Terminated() && !l.s.Services[upstream].HostNetwork && slices.Contains(always, upstream):
+			// A compose network_mode: host the installer does not run there itself: nothing holds
+			// it on Docker, whatever the VM does.
+			l.warnf(at, "on Docker %s runs on the host's network by its compose network_mode, where nothing holds the route to its interfaces (services.%s.host_network: true holds it once the operator consents, tune --apply)", upstream, upstream)
+		case kairos:
+		case !r.Terminated() && l.s.Services[upstream].HostNetwork:
+			if l.s.Shapes.Docker != nil {
+				l.warnf(at, "a Docker host holds it in an nftables table of the install's on its input hook (%s runs on the host's network) once its operator consents (tune --apply)", upstream)
+			}
+		default:
 			l.warnf(at, consent)
 		}
 	}
