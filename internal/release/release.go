@@ -160,6 +160,11 @@ const DiskOSAnnotation = "dev.stowage.disk.os-mib"
 // install that no ISO's own config sizes (a netboot's, `vm create --platform metal-ipxe`) is given.
 const DiskStateAnnotation = "dev.stowage.disk.state-mib"
 
+// DiskSeedAnnotation is, on an installer ISO disk, the size in bytes of its /config.yaml, the
+// cloud-config `vm create --platform metal` writes a machine's seed over, in place: an ISO
+// without it embeds no room for one.
+const DiskSeedAnnotation = "dev.stowage.disk.seed-bytes"
+
 // DiskMediaType is the media type of a disk file of format.
 func DiskMediaType(format string) types.MediaType {
 	return types.MediaType("application/vnd.stowage.disk." + format)

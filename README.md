@@ -161,7 +161,7 @@ install`, with the operator's `helm` (≥ 3.14) and `kubectl` on the current con
 **Create a VM** (a project with the `kairos` shape): `sh notes.sh vm seed --json --platform truenas
 …` gives an OpenTofu root (copied from the `norvexlabs/stowage` provider's examples) the release's
 disk, the seed of its first boot, its NICs, size and firewall; `vm create` writes the disk and seed
-as files and prints the steps by hand; bare metal boots the installer from a stick (`--platform
+as files and prints the steps by hand; bare metal boots its own installer, the seed written into the ISO, from a stick or a BMC's virtual media (`--platform
 metal`) or from the network with iPXE (`--platform metal-ipxe --base-url https://…`). On the VM (as root or the `admin` group), `notes-stow
 status`, `updates`, `upgrade`.
 

@@ -338,7 +338,13 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   `vm create` boots a disk set only when every disk of it records a size of 1 MiB to 16 TiB; it
   then takes the channel's set, or refuses, naming the disk (`records no dev.stowage.disk.os-mib:
   published by an earlier Stowage`, or `records … "<value>", not a size in MiB (1 to 16777216): not
-  as Stowage publishes it`).
+  as Stowage publishes it`). The installer ISO (`iso`) embeds its cloud-config as a `/config.yaml`
+  of 1 MiB (the state partition's size and `console=tty1`, then comment lines), the room `vm create
+  --platform metal` writes a machine's cloud-config into, which it records
+  (`dev.stowage.disk.seed-bytes`); an ISO that records none (published by a Stowage before 0.55.0)
+  boots no machine: the publisher ships a new revision with its disks. `ship` checks the ISO it
+  built before pushing any disk: its `/config.yaml` that config, one extent its ISO 9660 (Rock
+  Ridge) and Joliet names share; else the ship fails (`disks: the installer ISO: …`).
   Made from the bundle by the pinned auroraboot
   (v4.8.0, run privileged on the host network). auroraboot holds no registry account: it reads the
   bundle by digest from a read-only proxy `ship` serves on a loopback port for the disks' build

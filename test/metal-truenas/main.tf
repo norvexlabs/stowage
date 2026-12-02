@@ -1,11 +1,11 @@
-# A bare-metal machine played by a TrueNAS VM, for test/e2e-full-vm.sh: an empty disk, the
-# installer ISO and the seed as two CD-ROMs (the two USB sticks), UEFI. The disk boots first: empty,
-# the firmware goes on to the installer, which installs the OS on it and powers the machine off;
-# truenas_vm_power reads the machine stopped, so the next apply — the suite's power button —
-# starts it again, and its disk then boots the installed system. Both media stay in, as an
-# operator may leave them: the installed system pulls no seed. A netbooted machine has one
-# CD-ROM, its iPXE (no seed): the installer it boots from the network reboots into the installed
-# system, which its disk boots from then on. Test machinery only.
+# A bare-metal machine played by a TrueNAS VM, for test/e2e-full-vm.sh: an empty disk and one
+# CD-ROM (the USB stick), UEFI. On metal the CD-ROM is the machine's installer, the seed written
+# into it: the disk boots first, empty, so the firmware goes on to the installer, which installs
+# the OS on it and powers the machine off; truenas_vm_power reads the machine stopped, so the next
+# apply — the suite's power button — starts it again, and its disk then boots the installed
+# system. The installer stays in, as an operator may leave it: the installed system pulls no seed.
+# A netbooted machine's CD-ROM is its iPXE: the installer it boots from the network reboots into
+# the installed system, which its disk boots from then on. Test machinery only.
 #
 # What truenas/truenas cannot declare — the files on the host, the machine stopped before its
 # devices are deleted — goes through Stowage's stopgap steps, `<short>-stow vm truenas seed|stop`,
@@ -28,8 +28,8 @@ locals {
   }]
 }
 
-# Holds the two media's files: TrueNAS's API deletes no file, so they live as long as this
-# dataset. force_destroy deletes it with its snapshots.
+# Holds the medium's file (the machine's installer, or the iPXE ISO): TrueNAS's API deletes no
+# file, so it lives as long as this dataset. force_destroy deletes it with its snapshots.
 resource "truenas_dataset" "staging" {
   name          = "${local.base}-staging"
   force_destroy = true
@@ -52,21 +52,6 @@ resource "terraform_data" "installer" {
     environment = {
       CTL       = var.ctl
       SEED      = var.image
-      SEED_PATH = self.input
-    }
-  }
-}
-
-resource "terraform_data" "seed" {
-  count            = var.seed != "" ? 1 : 0
-  triggers_replace = [truenas_dataset.staging.id, var.seed_sha256]
-  input            = "${truenas_dataset.staging.mountpoint}/seed-${substr(var.seed_sha256, 0, 16)}.iso"
-
-  provisioner "local-exec" {
-    command = "exec \"$CTL\" vm truenas seed"
-    environment = {
-      CTL       = var.ctl
-      SEED      = var.seed
       SEED_PATH = self.input
     }
   }
@@ -117,16 +102,6 @@ resource "truenas_vm_device" "nic" {
   })
 }
 
-resource "truenas_vm_device" "seed" {
-  count = var.seed != "" ? 1 : 0
-  vm    = truenas_vm.vm.id
-  order = 9999
-  attributes = jsonencode({
-    dtype = "CDROM"
-    path  = terraform_data.seed[0].output
-  })
-}
-
 # Destroyed before the devices, which it depends on: TrueNAS refuses to delete a running VM's
 # device, and truenas_vm_power's delete leaves the VM running.
 resource "terraform_data" "stop" {
@@ -134,7 +109,7 @@ resource "terraform_data" "stop" {
     vm_id = tostring(truenas_vm.vm.id)
     ctl   = var.ctl
   }
-  depends_on = [truenas_vm_device.disk, truenas_vm_device.installer, truenas_vm_device.nic, truenas_vm_device.seed]
+  depends_on = [truenas_vm_device.disk, truenas_vm_device.installer, truenas_vm_device.nic]
 
   provisioner "local-exec" {
     when    = destroy

@@ -2256,17 +2256,29 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   which the baseline Pod Security level refuses. The values are written at install time, as
   the release's `stowage` block is written at ship before any cluster is known.
 - **Bare metal is Kairos's installer, not a disk written by hand** (`iso`, `vm create
-  --platform metal`): AuroraBoot's `build-iso` of the same bundle, the machine's seed a NoCloud
-  `cidata` stick, as Kairos documents an automated install, so a server gets the VM's boot, A/B
-  upgrades and health gate unchanged. The raw disk written with `dd` works too, but needs a live
+  --platform metal`): AuroraBoot's `build-iso` of the same bundle, the machine's seed the ISO's
+  own `/config.yaml`, which Kairos's installer reads for an automated install, so a server gets
+  the VM's boot, A/B upgrades and health gate unchanged. One file per machine, one medium: a BMC's
+  virtual media or a provider's console takes one ISO, and nothing pairs two sticks. The seed is
+  written in place, not by remaking the ISO (xorriso's `-boot_image any replay`, which needs a
+  container on the operator's machine and in an OpenTofu run): the ISO is published with its
+  `/config.yaml` padded with comment lines to a fixed size (1 MiB, under the 2 MiB past which
+  Kairos's collector skips a file; auroraboot copies the file as it is, a template only of `[[[`
+  delimiters), recorded on the disk (`dev.stowage.disk.seed-bytes`), and `vm create` writes the
+  machine's cloud-config over those bytes, padded the same way: libisofs writes a file as one
+  extent that the ISO 9660 (Rock Ridge) and Joliet trees share, which `ship` checks before it
+  publishes the ISO (another auroraboot fails the ship, not every machine's download) and the
+  writer again, and nothing at boot checks the ISO's bytes. The digest is the registry's ISO's, checked before the
+  write; the file then is the machine's, holding its host key. The raw disk written with `dd` works too, but needs a live
   system to write a server's internal disk from. What is Stowage's: the ISO embeds the raw disk's
   state partition (Kairos's installer sizes it to the images it writes, leaving a later release
   no room) and the screen's console last (`grub_options.extra_cmdline`, which every entry reads,
   the recovery one included: a server has a screen, a VM a serial port); the disk is named
   (`--device`), as Kairos's `auto` takes the largest disk, which may be a data disk; the machine
   powers off rather than reboots, so the installer stick cannot boot again and wipe it. The
-  installer copies the cloud-config it ran with to the installed system (`90_custom.yaml`) and
-  the seed stick is still a datasource: the seed's `after-install-chroot` stage (the one that sees
+  seed carries the ISO config's two settings (the state partition, the console), as it replaces
+  it. The installer copies the cloud-config it ran with to the installed system (`90_custom.yaml`,
+  re-serialised: the padding goes): the seed's `after-install-chroot` stage (the one that sees
   the installed system's OEM partition as `/oem`) moves the copy to `95_userdata/userdata.yaml`, which Kairos's datasource stage takes for the first boot's pull, so the stages
   run once a boot and no boot pulls the seed again, as on a VM. The live system boots the
   bundle: its units, its SSH and the seed's stages skip live mode (`/run/cos/live_mode`, the

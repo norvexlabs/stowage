@@ -1355,7 +1355,7 @@ func vmCreateCommand(in *Installer, o *Options, prepare func() error, terminal f
 	sf.StringVar(&so.Channel, "channel", "", "the channel the VM's updates and upgrades follow (default: the release's, "+m.Channel+")")
 	sf.StringVar(&o.TLS, "tls", "", "how the VM's front serves: a mode the release offers a VM; byo makes the first install wait for the certificate, given over SSH (`install --given -`)")
 	sf.BoolVar(&so.AwaitSecrets, "await-secrets", false, "the first install waits for a decrypted secrets export, given over SSH once the VM answers (`install --secrets -`)")
-	sf.StringVar(&so.DiskDir, "disk-dir", "", "write --platform's disk into this directory, decompressed, and name it in the seed (disk_file); on metal-ipxe, the release's kernel, initrd and root filesystem out of it, named in netboot.files (the disk not kept)")
+	sf.StringVar(&so.DiskDir, "disk-dir", "", "write --platform's disk into this directory, decompressed, and name it in the seed (disk_file); on metal-ipxe, the release's kernel, initrd and root filesystem out of it, named in netboot.files (the disk not kept); on metal, the machine's installer, <hostname>-installer.iso, the ISO with user_data written into it (0600, replaced at each run)")
 	sf.StringSliceVar(domains, "domains", nil, "a route's domain, route=host: HTTPS")
 	sf.IntVar(&o.HTTPPort, "http-port", 0, "the VM's port a TLS front serves HTTP on (default the project's front.http_port, else 80)")
 	sf.IntVar(&o.HTTPSPort, "https-port", 0, "the VM's port a TLS front serves HTTPS on (default the project's front.https_port, else 443)")

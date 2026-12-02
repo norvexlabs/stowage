@@ -3,6 +3,19 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.55.0]
+
+### Changed
+
+- Bare metal (`vm create --platform metal`) takes one file: `<hostname>-installer.iso`, the
+  release's installer ISO with the machine's cloud-config written into it, for a USB stick or a
+  BMC's virtual media. The second stick, `<hostname>-seed.iso`, is gone. `vm seed --json
+  --platform metal --disk-dir` writes the same file, and `disk_file` names it, its SHA-256 the
+  file's. The cloud-config now carries the state partition's size and the screen console itself.
+  The ISO must be published by this Stowage or later: an earlier one is refused before the
+  download, asking for a new revision with its disks. No tool beyond Stowage is needed: the
+  cloud-config is written in place, every other byte of the ISO kept.
+
 ## [0.54.0] - 2026-12-02
 
 ### Changed

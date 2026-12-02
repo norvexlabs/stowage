@@ -2230,3 +2230,26 @@ func TestTheDatasourceEditOnKairosInitsList(t *testing.T) {
 		}
 	}
 }
+
+// The installer ISO embeds its config as SeedSlot bytes: the state size and the screen's console,
+// then comment lines alone, which hold no template delimiter of auroraboot's.
+func TestISOConfigIsTheSeedsRoom(t *testing.T) {
+	b, _ := fakeBuilder(t)
+	made, cleanup, err := b.Build(context.Background(), DiskRequest{Source: "r/notes-os@sha256:" + strings.Repeat("c", 64), Registry: "r", RootfsMiB: 3500,
+		Formats: []string{"iso"}, Base: "notes-1.0.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	got, err := os.ReadFile(made.Files["iso"]) // the fake build-iso's ISO is its config
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := fmt.Sprintf(isoConfig, StateMiB(3500))
+	if len(got) != SeedSlot || !strings.HasPrefix(string(got), head) || strings.Trim(string(got[len(head):]), "#\n") != "" || strings.Contains(string(got), "[[[") {
+		t.Errorf("the ISO's config, %d bytes, begins %q", len(got), got[:min(len(got), 200)])
+	}
+	if SeedSlot >= 2<<20 {
+		t.Errorf("SeedSlot %d: Kairos's collector skips a file of 2 MiB", SeedSlot)
+	}
+}

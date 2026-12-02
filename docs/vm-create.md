@@ -37,7 +37,8 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
 - **`vm seed --json`** prints, as one JSON object, what a new VM needs at its first boot, for a
   tool that creates the VM with its own means (a hypervisor's or a cloud's own provider): it
   creates nothing, never asks, and writes no file but the disk `--disk-dir` asks for (on
-  `metal-ipxe`, the release's kernel, initrd and root filesystem out of it). It takes `vm create`'s machine flags
+  `metal-ipxe`, the release's kernel, initrd and root filesystem out of it; on `metal`, the
+  machine's installer). It takes `vm create`'s machine flags
   (`--platform`, required, `--hostname`, `--user`, `--ssh-key`, `--network` and its addressing,
   `--ipv6`, `--tune-profile`, `--ssh-allow`, `--timezone`, `--device`, `--base-url`, `--interface`,
   `--add-host`), the front's (`--tls`, `--domains`, `--http-port`, `--https-port`), `--set`,
@@ -57,7 +58,10 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   `byo`), and `--disk-dir DIR` (an existing directory `--platform`'s disk is written into,
   decompressed, as `vm create` fetches it; a file of that name already holding it is kept — on
   `metal-ipxe`, each run downloads the `netboot` disk again into a directory of its own, removed
-  after, and replaces the release's kernel, initrd and root filesystem whole).
+  after, and replaces the release's kernel, initrd and root filesystem whole; on `metal`, each run
+  downloads the `iso` disk again into a directory of its own and writes `user_data` into it, as
+  `vm create` does, as `<hostname>-installer.iso` (0600: it holds the one-time host key), which
+  replaces an earlier one whole).
   `--disk-only` prints the disk set a VM of `--platform` boots alone, `{format, platform, disk,
   app_gib}` as above, reading no machine flag (`--device`, `--base-url`, the addressing, the
   inputs): whether a VM of that platform can be made from the registry (`--registry`), refused
@@ -177,9 +181,12 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   cloud's settings, so a consumer checks the image exists. Left out for a release booting another
   release's disks (the channel's set), whose ship's `cloud_publish` this release does not tell. `disk_file`,
   with `--disk-dir`, is `--platform`'s disk as a file — named as `ship` named the disk (its
-  artifact's title, the name `vm create` writes it under) —: its absolute path, format, the SHA-256 of its
-  bytes (decompressed: what a hypervisor imports), `image_gib` and `disk_gib`; left out otherwise,
-  and on `metal-ipxe`, whose files `netboot` names. `netboot` (`--platform metal-ipxe` alone, left
+  artifact's title, the name `vm create` writes it under); on `metal`, the machine's installer,
+  `<hostname>-installer.iso`, `user_data` its `/config.yaml` —: its absolute path, format, the SHA-256 of its
+  bytes (decompressed: what a hypervisor imports; on `metal`, the installer's, the cloud-config in
+  it), `image_gib` and `disk_gib`; left out otherwise,
+  and on `metal-ipxe`, whose files `netboot` names. The `iso` disk `disk` names on `metal` is the
+  release's, without the cloud-config: a machine boots the installer `--disk-dir` writes. `netboot` (`--platform metal-ipxe` alone, left
   out otherwise) is what the machine reads at `--base-url`, as `vm create` writes it, the token
   drawn at each run: `base_url` (without its trailing `/`), `script_name` and `boot_script` (the
   boot script, `<hostname>-<token>.ipxe`, which its iPXE chains), `config_url` and
@@ -297,7 +304,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   | `gcp` | `gce` | `<hostname>-user-data.yaml` (`user-data` metadata) |
   | `aws` | `raw` | `<hostname>-user-data.yaml` (user data) |
   | `scaleway` | `qcow2` | `<hostname>-user-data.yaml` (`cloud-init` user data, which the OS bundle's datasource reads from Scaleway's metadata service; it writes the project's SSH keys there for root too, whose login sshd refuses: the OS bundle's build fails when sshd would take it) |
-  | `metal` | `iso` (the installer) | `<hostname>-seed.iso`, on a second USB stick |
+  | `metal` | `<hostname>-installer.iso`: the release's installer ISO with the cloud-config written into it | in the disk, as its `/config.yaml` |
   | `metal-ipxe` | `netboot` (the installer's kernel, initrd and root filesystem) | `<hostname>-<token>-user-data.yaml`, read at `--base-url` with `<hostname>-<token>.ipxe`, the boot script |
 
   The seed ISO is a NoCloud seed (ISO 9660 with Rock Ridge and Joliet names, labelled `cidata`,
@@ -313,25 +320,46 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   attached to a VM): the run is refused before anything is asked to be written. Every stage of
   the seed runs on the installed system alone (`if: [ ! -e /run/cos/live_mode ]`): the installer
   ISO boots the OS live, with the seed, to install it.
-- **Bare metal** (`--platform metal`, amd64): the disk is the installer ISO, written with the seed
-  to two USB sticks (`dd if=<file> of=/dev/<stick> bs=4M conv=fsync`, or any image writer); the
-  server boots the first in UEFI mode, Secure Boot off. `--device` (required on `metal`, asked on
+- **Bare metal** (`--platform metal`, amd64): one file, `<hostname>-installer.iso`, the machine's
+  installer: the release's `iso` disk, fetched by digest, with the machine's cloud-config written
+  into it as its `/config.yaml`, in place (no other byte of the ISO changes, its boot records
+  included; no tool beyond `vm create` is needed). It is written to a USB stick (`dd if=<file>
+  of=/dev/<stick> bs=4M conv=fsync`, or any image writer) or given to the server's BMC as virtual
+  media, and the server boots it in UEFI mode, Secure Boot off. It is written 0600 when the
+  cloud-config holds the one-time SSH host key (as the seed is), else 0644, and an installer of
+  that name that exists is never replaced (`… exists: move it away, or give the VM another
+  --hostname or --out`). The ISO holds a cloud-config of the size its disk records
+  (`dev.stowage.disk.seed-bytes`, 1 MiB as Stowage publishes it): a larger one is refused before
+  the download, `the cloud-config needs N bytes, and the installer ISO holds M: …`, naming the
+  file inputs it carries to give smaller (an optional one left out and given over SSH once the
+  machine answers, with `install --set-file`), else `give fewer --add-host entries or a smaller
+  --registry-ca bundle`; an `iso` disk published by a Stowage before 0.55.0 holds none, and is
+  refused before the download too (`the iso disk … records no room for a machine's seed
+  (dev.stowage.disk.seed-bytes): published by an earlier Stowage, the publisher ships a new
+  revision with its disks`), as is one recording another value (`… not a size in bytes (4096 to
+  2097151): not as Stowage publishes it`) and, after it, an ISO whose `/config.yaml` is not the
+  one Stowage publishes (`the installer ISO: …`).
+  `--device` (required on `metal`, asked on
   a terminal; refused on another platform) is the disk the OS installs on, wiped: a path under
   `/dev/` (letters, digits and `_ . : + @ / = -`, no `..`; a `/dev/disk/by-id/` path names it
   whatever the boot order), or `auto`, Kairos's choice: the largest disk, a data disk if it is the
   largest. It is one disk: Kairos installs on one device, never a software mirror of two, so a
   server's redundancy for its OS is its controller's: a RAID 1 volume of its disk controller,
-  given as `--device` (its `/dev/disk/by-id/` path). The seed then holds an install block, `install: {auto: true, device: <DISK>,
-  poweroff: true}`: the installer wipes the disk, installs the OS on it (the persistent partition
-  the rest of the disk, which must hold the OS and the app's space, the steps' size) and powers
-  the server off; the operator takes both sticks out and powers it on, and its first boot installs
-  the release, as a VM's. The installer keeps the cloud-config it ran with on the installed system,
+  given as `--device` (its `/dev/disk/by-id/` path). The cloud-config then holds an install block,
+  `install: {auto: true, device: <DISK>, poweroff: true}`, with the state partition's size the
+  disk set's build measured (`partitions.state.size`, room for later releases) and `console=tty1`
+  last on the installed system's command line (`grub_options.extra_cmdline`: the screen owns the
+  console, the boot's messages and the recovery shell): the installer wipes the disk, installs
+  the OS on it (the persistent partition the rest of the disk, which must hold the OS and the
+  app's space, the steps' size) and powers the server off; the operator takes the stick out (or
+  ejects the virtual media) and powers it on, and its first boot installs the release, as a VM's.
+  The installer keeps the cloud-config it ran with on the installed system,
   which an `after-install-chroot` stage moves to `/oem/95_userdata/userdata.yaml` (the
   installer names its sources' copies `9<index>_custom.yaml`, zero-padded to the widest index:
   the first becomes `userdata.yaml`, the others keep their names beside it; the stage fails
   without one, unless an earlier run of it moved them), as a VM's first boot keeps it: no
-  boot pulls the seed again, its stick left in or not, nor runs its stages twice. The machine's
-  network is the seed's (its NICs as below).
+  boot pulls the seed again, the installer left in or not, nor runs its stages twice. The
+  machine's network is the seed's (its NICs as below).
 - **Bare metal booted from the network** (`--platform metal-ipxe`, amd64): the machine boots the
   release's installer from the network with iPXE (a provider's iPXE script URL, a DHCP server's boot
   file, a firmware's own), in UEFI mode, Secure Boot off, and installs the OS on `--device` (as on

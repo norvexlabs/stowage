@@ -546,6 +546,13 @@ func (p *Publisher) buildDisks(ctx context.Context, o ShipOptions, osRef name.Di
 	if made.OSMiB <= 0 || made.StateMiB <= 0 {
 		return fmt.Errorf("disks: the builder measured no size of what Kairos takes of a disk (%d MiB) or of its state partition (%d MiB)", made.OSMiB, made.StateMiB)
 	}
+	// The installer ISO publishes the room for a machine's cloud-config it records: checked before
+	// any disk is pushed, as each machine's vm create would find it only after its download.
+	if iso := files["iso"]; iso != "" {
+		if err := kairos.CheckISO(iso, made.StateMiB); err != nil {
+			return fmt.Errorf("disks: %w", err)
+		}
+	}
 	repo, err := p.Registry.Repo(p.diskRepo())
 	if err != nil {
 		return err
@@ -579,6 +586,9 @@ func (p *Publisher) buildDisks(ctx context.Context, o ShipOptions, osRef name.Di
 				release.DiskOSAnnotation:    strconv.FormatInt(made.OSMiB, 10),
 				release.DiskStateAnnotation: strconv.FormatInt(made.StateMiB, 10),
 			},
+		}
+		if f == "iso" {
+			m.Annotations[release.DiskSeedAnnotation] = strconv.Itoa(kairos.SeedSlot)
 		}
 		p.logf("disk %s: push %s", f, b.Annotations[registry.TitleAnnotation])
 		h, err := p.Registry.PutManifest(ctx, repo, m, nil)

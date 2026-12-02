@@ -153,7 +153,8 @@ vm_seed() {
 }
 
 # vm_vars <cpus> <memory MiB> <app GiB> [<NICs, a JSON array of {role, mac, attach}>]: the root's
-# variables, STATE/terraform.tfvars.json, from the seed: the disk the seed's disk_file, the zvol its
+# variables, STATE/terraform.tfvars.json, from the seed: the disk the seed's disk_file (on metal,
+# the machine's installer, the seed in it: no seed ISO), the zvol its
 # platform's os_gib and the app's space, the NICs given, else the seed's interfaces (the primary
 # first, each of the MAC the seed printed, which the root requires; a bridge the seed leaves out
 # left to the root; none, the root's one NIC).
@@ -165,7 +166,7 @@ vm_vars() {
 		--arg ctl "$STATE/ctl" --argjson insecure "$TN_INSECURE" \
 		'$s[0] as $s | {insecure: $insecure, name: $name, pool: $pool, parent_dataset: $dataset, nic_attach: $bridge, cpus: $cpus, memory_mib: $mem,
 		disk_gib: (($s.disk[$s.platform].os_gib // ($s.disk_file.disk_gib - $s.app_gib)) + $app), image: $s.disk_file.path, image_sha256: $s.disk_file.sha256, seed: $seed, seed_sha256: $seed_sha,
-		nics: $nics, ctl: $ctl}' >"$STATE/terraform.tfvars.json" || fail "the root's variables of $H"
+		nics: $nics, ctl: $ctl} | if $s.platform == "metal" then del(.seed, .seed_sha256) else . end' >"$STATE/terraform.tfvars.json" || fail "the root's variables of $H"
 }
 
 # vm_apply <what>: the root applied, then a plan that must change nothing (-detailed-exitcode 0).

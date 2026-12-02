@@ -48,14 +48,15 @@ type Machine struct {
 	// Interfaces are the release's host.interfaces NICs as this machine has them, sorted by role,
 	// the primary's addressing Net; none when the release declares none (one NIC, matched by name).
 	Interfaces []MachineInterface
-	// Install is the disk the installer ISO installs the OS on (`vm create --platform metal`): a
-	// device path, or auto (Kairos's: the largest disk); empty for a disk image the machine boots.
-	Install string
-	// Netboot: the installer boots from the network (`--platform metal-ipxe`), with no ISO's own
-	// config: it reboots into the installed OS rather than powering off, and the seed sizes its
-	// state partition (StateMiB, as the disk set's build did) and puts its console on the screen.
-	Netboot  bool
+	// Install is the disk the installer installs the OS on (`vm create --platform metal` or
+	// metal-ipxe): a device path, or auto (Kairos's: the largest disk); empty for a disk image the
+	// machine boots. The seed is then the installer's only config: it sizes the state partition
+	// (StateMiB, as the disk set's build did) and puts the console on the screen.
+	Install  string
 	StateMiB int64
+	// Netboot: the installer boots from the network (`--platform metal-ipxe`): it reboots into the
+	// installed OS rather than powering off (an ISO left in would boot the installer again).
+	Netboot bool
 	// BootNet: the network is the one the netboot was given (`--network boot`): the installer
 	// writes it as the installed system's (BootNetworkOEM), and Net holds none.
 	BootNet bool
@@ -680,7 +681,7 @@ type cloudInstall struct {
 	// Reboot: a netboot's install reboots into the installed OS (no medium to take out).
 	Reboot bool `yaml:"reboot,omitempty"`
 	// Partitions and GrubOptions are what the installer ISO's own config gives (kairos isoConfig),
-	// for a netboot, which has none.
+	// which the seed replaces (metal) or the installer lacks (a netboot).
 	Partitions  *installPartitions `yaml:"partitions,omitempty"`
 	GrubOptions *grubOptions       `yaml:"grub_options,omitempty"`
 }
@@ -949,12 +950,9 @@ func UserData(name, ctl string, m Machine, st Settings, ca []byte) ([]byte, erro
 		cc.Stages["rootfs"] = netbootCAStage(name, ca)
 	}
 	if m.Install != "" {
-		cc.Install = &cloudInstall{Auto: true, Device: m.Install, Poweroff: !m.Netboot, Reboot: m.Netboot}
-		if m.Netboot {
-			cc.Install.Partitions = &installPartitions{}
-			cc.Install.Partitions.State.Size = m.StateMiB
-			cc.Install.GrubOptions = &grubOptions{ExtraCmdline: "console=tty1"}
-		}
+		cc.Install = &cloudInstall{Auto: true, Device: m.Install, Poweroff: !m.Netboot, Reboot: m.Netboot,
+			Partitions: &installPartitions{}, GrubOptions: &grubOptions{ExtraCmdline: "console=tty1"}}
+		cc.Install.Partitions.State.Size = m.StateMiB
 		after := []string{afterInstallMove}
 		if m.BootNet {
 			after = append(after, bootNetworkStep(name, ctl, match))

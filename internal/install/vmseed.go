@@ -378,12 +378,13 @@ func (in *Installer) SeedVM(ctx context.Context, c *VMCreate, so SeedOptions) (*
 	if so.DiskDir != "" {
 		// --platform's disk is in s.Disk: platform refused one the registry holds no disk for.
 		d, ref := s.Disk[p.Key], platformRef
-		in.O.logf("fetching %s's %s disk (%s) into %s", in.R.Spec.Name, d.Format, registry.Short(ref.DigestStr()), so.DiskDir)
-		// A netboot disk is downloaded into a directory of this run's, as vm create's: two runs
-		// writing the same release's files never share the tar they take them from.
+		in.O.logf("fetching %s's %s disk of %s (%s) into %s", in.R.Spec.Name, d.Format, in.boot.release, registry.Short(ref.DigestStr()), so.DiskDir)
+		// A netboot disk, or the installer ISO the seed is written into, is downloaded into a
+		// directory of this run's, as vm create's: two runs never share the file they take theirs
+		// from.
 		into := so.DiskDir
-		if p.Netboot {
-			if into, err = os.MkdirTemp(so.DiskDir, ".netboot-"); err != nil {
+		if p.Install {
+			if into, err = os.MkdirTemp(so.DiskDir, ".download-"); err != nil {
 				return nil, err
 			}
 			defer func() { _ = os.RemoveAll(into) }()
@@ -392,8 +393,20 @@ func (in *Installer) SeedVM(ctx context.Context, c *VMCreate, so SeedOptions) (*
 		if err != nil {
 			return nil, err
 		}
+		sum := h.Hex
+		if p.installerISO() {
+			// The machine's installer: the ISO with the cloud-config written into it.
+			dst := filepath.Join(so.DiskDir, mach.Hostname+"-installer.iso")
+			if err := installerISO(file, dst, userData, in.boot.seedBytes, 0o600); err != nil {
+				return nil, err
+			}
+			file = dst
+			if sum, err = fileSHA256(dst); err != nil {
+				return nil, err
+			}
+		}
 		if !p.Netboot {
-			s.DiskFile = &SeedDiskFile{Path: file, Format: d.Format, SHA256: h.Hex, ImageGiB: d.ImageGiB, DiskGiB: d.DiskGiB}
+			s.DiskFile = &SeedDiskFile{Path: file, Format: d.Format, SHA256: sum, ImageGiB: d.ImageGiB, DiskGiB: d.DiskGiB}
 			return s, nil
 		}
 		if err := extractNetboot(file, so.DiskDir, nb); err != nil {

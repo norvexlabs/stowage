@@ -580,18 +580,24 @@ func (o *Options) readAnswersFile(path string, takesTLS bool) error {
 	return nil
 }
 
-// fileInputsFit refuses a cloud-config a file input carries past what the cloud takes as user data:
-// the operator would learn it only as the instance is launched, the image work done.
-func fileInputsFit(p Platform, s *spec.Spec, st *Settings, size int) error {
-	if p.UserDataMax == 0 || size <= p.UserDataMax {
-		return nil
-	}
+// fileInputs are the keys of the file inputs st gives, sorted.
+func fileInputs(s *spec.Spec, st *Settings) []string {
 	var files []string
 	for _, k := range sortedKeys(st.Inputs) {
 		if i, ok := s.Input(k); ok && i.File() {
 			files = append(files, k)
 		}
 	}
+	return files
+}
+
+// fileInputsFit refuses a cloud-config a file input carries past what the cloud takes as user data:
+// the operator would learn it only as the instance is launched, the image work done.
+func fileInputsFit(p Platform, s *spec.Spec, st *Settings, size int) error {
+	if p.UserDataMax == 0 || size <= p.UserDataMax {
+		return nil
+	}
+	files := fileInputs(s, st)
 	if len(files) == 0 {
 		return nil
 	}

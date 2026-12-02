@@ -3,8 +3,9 @@
 # signed CalVer release .1 is shipped with its installer ISO, .2 without one (it records .1's), and
 # .2 crosses to a TLS mirror of its own CA; the suite's OpenTofu root (test/metal-truenas, on
 # truenas/truenas, a plan after its apply changing nothing) makes, from `vm seed --json --platform
-# metal` of .2, a bare-metal machine that a TrueNAS VM plays (an empty disk, the installer and the
-# seed as two USB sticks, left in), which installs .1's OS on the disk and powers off; an apply (the
+# metal` of .2, a bare-metal machine that a TrueNAS VM plays (an empty disk and the machine's
+# installer, .1's ISO with the seed written into it, as its one USB stick, left in), which installs
+# .1's OS on the disk and powers off; an apply (the
 # power button) starts it again; the installed system's first boot writes .2's OS bundle and reboots
 # into it, where its first install waits for the secret input the seed's --answers holds (the
 # search extension's key, in no seed); given over SSH pinned to the seed's one-time host key
@@ -17,8 +18,8 @@
 # destroy`, the machine's zvol holding a snapshot (force_destroy), leaves nothing on TrueNAS.
 # Upgrade, rollback and the health gate's fallback are the VM machinery's: e2e-vm. Needs what
 # e2e-vm needs: Docker (privileged containers, loop devices), network access, about 15 GB on disk
-# under XDG_CACHE_HOME, OpenTofu's `tofu`, genisoimage, Python's websocket-client, ssh, and a
-# TrueNAS host.
+# under XDG_CACHE_HOME, OpenTofu's `tofu`, genisoimage (its isoinfo reads the installer's config),
+# Python's websocket-client, ssh, and a TrueNAS host.
 #
 #   STOWAGE_VM_ENV=<file> make e2e-full-vm        (builds ./bin/stowage first)
 #
@@ -28,6 +29,7 @@ set -euo pipefail
 # The amd64 image of the example's postgres: the one e2e-docker mirrors.
 . "$(dirname "$0")/vm.sh"
 vm_env
+command -v isoinfo >/dev/null || { echo "FAIL: no isoinfo on PATH (genisoimage's: it reads the installer's config)" >&2; exit 1; }
 . "$(dirname "$0")/lib.sh"
 
 # status <field>…: those fields of one answer of the api's /api/v1/status, through the VM's front,
@@ -187,13 +189,16 @@ vm_seed --answers "$WORK/vm-answers.yaml" --platform metal --device /dev/vda --i
 	--tls internal --domains console=console.atlas.test,api=api.atlas.test,ingest=ingest.atlas.test,ops=ops.atlas.test,echo-tls=echo.atlas.test \
 	--set ADMIN_EMAIL=admin@atlas.test --set ORG_NAME=Atlas --set SUPPORT_EMAIL=support@atlas.test --set SEARCH_URL=http://api:9090 \
 	--registry "$SITE" --registry-ca "$MIRROR_CA"
-# The disk is $V1's installer, the one $V2 records.
-jq -e '.platform == "metal" and .disk_file.format == "iso"' "$STATE/seed.json" >/dev/null ||
-	{ jq 'del(.host_key_private, .user_data)' "$STATE/seed.json"; fail "vm seed --json of metal gives no installer ISO"; }
-case $(basename "$(jq -r .disk_file.path "$STATE/seed.json")") in
-"atlas-$V1.iso" | "atlas-v$V1.iso") ;;
-*) jq .disk_file "$STATE/seed.json"; fail "vm seed did not take $V1's installer" ;;
-esac
+# The disk is the machine's installer: $V1's ISO, the one $V2 records, its /config.yaml the seed's
+# user_data (padded with comment lines), the machine's only medium.
+jq -e --arg p "$WORK/disks/$H-installer.iso" '.platform == "metal" and .disk_file.format == "iso" and .disk_file.path == $p' "$STATE/seed.json" >/dev/null ||
+	{ jq 'del(.host_key_private, .user_data)' "$STATE/seed.json"; fail "vm seed --json of metal gives no installer ISO of the machine"; }
+grep -Eq "fetching atlas's iso disk of v?$V1 " "$STATE/seed.log" || { cat "$STATE/seed.log"; fail "vm seed did not take $V1's installer"; }
+isoinfo -i "$(jq -r .disk_file.path "$STATE/seed.json")" -R -x /config.yaml >"$WORK/installer-config.yaml" || fail "the installer's /config.yaml"
+n=$(wc -c <"$STATE/seed/user-data")
+cmp -s "$STATE/seed/user-data" <(head -c "$n" "$WORK/installer-config.yaml") && [[ -z $(tail -c "+$((n + 1))" "$WORK/installer-config.yaml" | tr -d '#\n') ]] ||
+	{ head -c 300 "$WORK/installer-config.yaml"; fail "the installer's /config.yaml is not the seed's user_data, padded with comment lines"; }
+rm "$WORK/installer-config.yaml"
 jq -e --arg u "$MAC_UPLINK" --arg e "$MAC_EDGE" '[.interfaces[] | {role, mac}] == [{role: "edge", mac: $e}, {role: "uplink", mac: $u}]' "$STATE/seed.json" >/dev/null ||
 	{ jq .interfaces "$STATE/seed.json"; fail "the seed's NICs are not uplink's and edge's of this run's MACs"; }
 jq -e '.await_given == ["SEARCH_KEY"] and (has("await_secrets") | not)' "$STATE/seed.json" >/dev/null ||

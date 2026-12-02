@@ -650,13 +650,40 @@ func TestDisksReadTheBundleThroughAProxy(t *testing.T) {
 	}
 }
 
+// An installer ISO whose /config.yaml is not the room vm create writes a machine's cloud-config
+// into fails the ship before any disk is pushed.
+func TestAnISOWithoutTheSeedsRoomIsNotPublished(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	testutil.SetYAML(t, e.root, "stowage.yaml", []string{"shapes", "kairos", "disk_formats"}, []string{"qcow2", "iso"})
+	e.disks.iso = func(digest string) []byte {
+		return testutil.ISO(t, map[string][]byte{"/config.yaml": []byte("#cloud-config\n"), "/boot/kernel": []byte("iso of " + digest)})
+	}
+	_, err := e.ship("stable", 1)
+	if err == nil || !strings.Contains(err.Error(), "disks: the installer ISO: its /config.yaml is 14 bytes, its disk records 1048576") {
+		t.Fatalf("%v", err)
+	}
+	p, _ := e.publisher()
+	repo, err := p.Registry.Repo(p.diskRepo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tags, err := p.Registry.Tags(context.Background(), repo); err != nil || len(tags) != 0 {
+		t.Errorf("disks pushed: %v %v", tags, err)
+	}
+}
+
 // The bundle records its unpacked size, which sizes its disks' state partition; each disk records
-// what Kairos takes of a disk, which vm create adds to the app's space. A bundle without its size
-// makes no disk.
+// what Kairos takes of a disk, which vm create adds to the app's space, and the installer ISO its
+// room for a machine's seed. A bundle without its size makes no disk.
 func TestTheDisksAreSizedFromTheBundle(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
+	testutil.SetYAML(t, e.root, "stowage.yaml", []string{"shapes", "kairos", "disk_formats"}, []string{"qcow2", "iso"})
 	rel := e.mustShip("stable", 1)
+	if len(rel.Manifest.Artifacts.Disks) != 2 {
+		t.Fatalf("disks %v", rel.Manifest.Artifacts.Disks)
+	}
 	osRef := mustDigest(t, e, "notes-os", rel.Manifest.Artifacts.OS)
 	ann, _, _, err := e.reg.Annotations(context.Background(), osRef)
 	if err != nil {
@@ -670,6 +697,9 @@ func TestTheDisksAreSizedFromTheBundle(t *testing.T) {
 		ann, _, _, err := e.reg.Annotations(context.Background(), mustDigest(t, e, "notes-disk", d))
 		if err != nil || ann[release.DiskOSAnnotation] != strconv.Itoa(fakeOSMiB) || ann[release.DiskStateAnnotation] != strconv.Itoa(fakeStateMiB) {
 			t.Errorf("disk %s: %q %q %v", f, ann[release.DiskOSAnnotation], ann[release.DiskStateAnnotation], err)
+		}
+		if seed, want := ann[release.DiskSeedAnnotation], map[bool]string{true: strconv.Itoa(kairos.SeedSlot)}[f == "iso"]; seed != want {
+			t.Errorf("disk %s: seed room %q, want %q", f, seed, want)
 		}
 	}
 	p, _ := e.publisher()

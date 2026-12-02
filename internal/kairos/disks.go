@@ -63,12 +63,48 @@ const (
 		"tar --format=oldgnu --sparse --numeric-owner --owner=0 --group=0 -C gce -czf %[1]s.gce.tar.gz disk.raw; rm -r gce"
 )
 
-// isoConfig is the cloud-config the installer ISO embeds, merged with the machine's own (its
-// cidata seed, which gives the install's device): the state partition of %d MiB the raw disk is
-// laid out with (Kairos's installer sizes it to the images it writes, leaving a later release no
-// room to grow), and the screen's console last, so that /dev/console, the boot's messages and the
-// recovery shell are on a server's screen rather than its serial port.
+// isoConfig is the cloud-config the installer ISO embeds as its /config.yaml, until `vm create`
+// writes a machine's own in its place (the seed, which gives the same two settings and the
+// install's device): the state partition of %d MiB the raw disk is laid out with (Kairos's
+// installer sizes it to the images it writes, leaving a later release no room to grow), and the
+// screen's console last, so that /dev/console, the boot's messages and the recovery shell are on a
+// server's screen rather than its serial port.
 const isoConfig = "#cloud-config\ninstall:\n  partitions:\n    state:\n      size: %d\n  grub_options:\n    extra_cmdline: console=tty1\n"
+
+// SeedSlot is the size in bytes of the installer ISO's /config.yaml: isoConfig padded with comment
+// lines, the room a machine's seed is written into, in place, without remaking the ISO (its file
+// one extent that the ISO 9660 and Joliet trees share). Under the 2 MiB past which Kairos's
+// collector skips a file.
+const SeedSlot = 1 << 20
+
+// ISOConfig is the installer ISO's /config.yaml for a state partition of stateMiB: isoConfig,
+// padded to SeedSlot bytes.
+func ISOConfig(stateMiB int64) []byte {
+	return PadSeed(fmt.Appendf(nil, isoConfig, stateMiB), SeedSlot)
+}
+
+// PadSeed is the cloud-config cc, ended by a newline, then YAML comment lines ('#' and newlines
+// alone: auroraboot reads the file as a template of [[[ ]]] delimiters) to n bytes; nil when cc
+// does not fit.
+func PadSeed(cc []byte, n int) []byte {
+	if len(cc) > 0 && cc[len(cc)-1] != '\n' {
+		cc = append(slices.Clip(cc), '\n')
+	}
+	pad := n - len(cc)
+	if pad < 0 {
+		return nil
+	}
+	out := make([]byte, n)
+	copy(out, cc)
+	for i := range pad {
+		c := byte('#')
+		if i == pad-1 || i%80 == 79 {
+			c = '\n'
+		}
+		out[len(cc)+i] = c
+	}
+	return out
+}
 
 // auroraFlags are auroraboot's settings besides its state directory, source and disk.
 var auroraFlags = []string{"disable_http_server=true", "disable_netboot=true", "no_default_cloud_config=true"}
@@ -711,14 +747,14 @@ func (b *DiskBuilder) auroraboot(ctx context.Context, dir, config, source string
 }
 
 // iso makes the installer ISO of the bundle source with auroraboot's build-iso, embedding
-// isoConfig for a state partition of stateMiB, as dst. It needs no device: no loop device is made.
+// ISOConfig for a state partition of stateMiB, as dst. It needs no device: no loop device is made.
 func (b *DiskBuilder) iso(ctx context.Context, dir, config, source string, stateMiB int64, base, dst string) error {
 	state, err := os.MkdirTemp(dir, "iso-")
 	if err != nil {
 		return err
 	}
 	cc := filepath.Join(dir, "iso-config.yaml")
-	if err := os.WriteFile(cc, fmt.Appendf(nil, isoConfig, stateMiB), 0o644); err != nil {
+	if err := os.WriteFile(cc, ISOConfig(stateMiB), 0o644); err != nil {
 		return err
 	}
 	err = b.docker(ctx, "run", "--rm", "--network", "host",

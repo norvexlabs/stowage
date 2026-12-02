@@ -101,6 +101,9 @@ type fakeDisks struct {
 	fail     bool
 	noOS     bool // the builder measures nothing of what Kairos takes
 	noState  bool // the builder measures no state partition
+	// iso is the installer ISO made of the bundle of a digest; nil writes a file as for another
+	// format (not an ISO).
+	iso func(digest string) []byte
 }
 
 func (f *fakeDisks) Build(_ context.Context, r kairos.DiskRequest) (kairos.Disks, func(), error) {
@@ -123,7 +126,11 @@ func (f *fakeDisks) Build(_ context.Context, r kairos.DiskRequest) (kairos.Disks
 	out := map[string]string{}
 	for _, fm := range r.Formats {
 		out[fm] = filepath.Join(dir, r.Base+"."+kairos.Ext[fm])
-		if err := os.WriteFile(out[fm], []byte(fm+" of "+ref.DigestStr()), 0o600); err != nil {
+		data := []byte(fm + " of " + ref.DigestStr())
+		if fm == "iso" && f.iso != nil {
+			data = f.iso(ref.DigestStr())
+		}
+		if err := os.WriteFile(out[fm], data, 0o600); err != nil {
 			return kairos.Disks{}, nil, err
 		}
 	}
@@ -500,7 +507,9 @@ func newEnv(t *testing.T) *env {
 	d, _ := up.Digest()
 	testutil.SetYAML(t, root, "stowage.yaml", []string{"images", "postgres"}, map[string]any{"ref": host + "/upstream/postgres@" + d.String()})
 	e.root, e.host, e.reg, e.builder, e.log = root, host, registry.New(authn.NewMultiKeychain()) /* no keychain: never the host's Docker login */, &fakeBuilder{}, &bytes.Buffer{}
-	e.disks = &fakeDisks{dir: t.TempDir()}
+	e.disks = &fakeDisks{dir: t.TempDir(), iso: func(digest string) []byte {
+		return testutil.ISO(t, map[string][]byte{"/config.yaml": kairos.ISOConfig(fakeStateMiB), "/boot/kernel": []byte("iso of " + digest)})
+	}}
 	e.now = time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
 	return e
 }

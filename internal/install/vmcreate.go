@@ -37,8 +37,9 @@ type Platform struct {
 	Key, Label string
 	Formats    []string
 	ISO        bool
-	// Install: the disk is the installer ISO, which installs the OS on the machine's own disk
-	// (--device), the seed's install block saying which.
+	// Install: the disk is the installer, which installs the OS on the machine's own disk
+	// (--device), the seed's install block saying which: the installer ISO, the seed written into
+	// it (one file per machine), unless Netboot.
 	Install bool
 	// Netboot: the disk is the installer's files, which the machine boots from the network with a
 	// boot script (iPXE) reading them and the cloud-config at --base-url.
@@ -54,8 +55,11 @@ type Platform struct {
 }
 
 // cloud reports whether p is a cloud: its VM's cloud-config is the launch's user data (no seed ISO,
-// no netboot), it names the VM's NICs itself and the VM has a public address.
-func (p Platform) cloud() bool { return !p.ISO && !p.Netboot }
+// no installer), it names the VM's NICs itself and the VM has a public address.
+func (p Platform) cloud() bool { return !p.ISO && !p.Install }
+
+// installerISO reports whether p's machine boots the installer ISO with its seed written into it.
+func (p Platform) installerISO() bool { return p.Install && !p.Netboot }
 
 // Platforms are the platforms `vm create` knows, in the order it offers them.
 var Platforms = []Platform{
@@ -81,10 +85,10 @@ var Platforms = []Platform{
 		"Convert the disk for a generation 2 VM and grow it: Convert-VHD %[1]s <name>.vhdx; Resize-VHD <name>.vhdx -SizeBytes %[3]dGB.",
 		"Create a generation 2 VM on <name>.vhdx, with Secure Boot's template \"Microsoft UEFI Certificate Authority\", and %[2]s in its DVD drive, then start it.",
 	}},
-	{Key: "metal", Console: "the machine's own screen", Label: "Bare metal (amd64)", Formats: []string{"iso"}, ISO: true, Install: true, Steps: []string{
-		"Write %[1]s to a USB stick, and %[2]s to another: dd if=<file> of=/dev/<stick> bs=4M conv=fsync (or any image writer).",
-		"Plug both into the server and boot it from the first, in UEFI mode with Secure Boot off: the installer wipes the --device disk (at least %[3]d GiB), installs the OS on it and powers the server off.",
-		"Take both sticks out, then power the server on: its first boot installs the release.",
+	{Key: "metal", Console: "the machine's own screen", Label: "Bare metal (amd64)", Formats: []string{"iso"}, Install: true, Steps: []string{
+		"Write %[2]s to a USB stick (dd if=%[2]s of=/dev/<stick> bs=4M conv=fsync, or any image writer), or give it to the server's BMC as virtual media.",
+		"Boot the server from it, in UEFI mode with Secure Boot off: the installer wipes the --device disk (at least %[3]d GiB), installs the OS on it and powers the server off.",
+		"Take the stick out (or eject the virtual media), then power the server on: its first boot installs the release.",
 	}},
 	{Key: "metal-ipxe", Console: "the machine's own screen", Label: "Bare metal, booted from the network (iPXE, amd64)", Formats: []string{"netboot"}, Install: true, Netboot: true, Steps: []string{
 		"Serve these files alone at --base-url, over https, never the directory (a .given file beside them holds secrets): %[5]s. The seed is written 0600, as it may hold the one-time host key: make it readable by the server's user alone. The certificate is a public CA's, or with --registry-ca that CA's, which the installer's initrd then trusts alone, and the server's iPXE must trust it too (built with it: TRUST= and CERT=, or the server's chain carrying it).",
@@ -188,8 +192,11 @@ func (in *Installer) CreateVM(ctx context.Context, c *VMCreate) error {
 	}
 	out := expandHome(cmp.Or(c.Out, "."))
 	seed := filepath.Join(out, mach.Hostname+"-user-data.yaml")
-	if p.ISO {
+	switch {
+	case p.ISO:
 		seed = filepath.Join(out, mach.Hostname+"-seed.iso")
+	case p.installerISO():
+		seed = filepath.Join(out, mach.Hostname+"-installer.iso")
 	}
 	var nb netbootNames
 	own := []string{seed} // a seed may already be attached to a VM: never replaced
@@ -266,11 +273,12 @@ func (in *Installer) CreateVM(ctx context.Context, c *VMCreate) error {
 		o.logf("fetching %s's %s disk (%s)", name, format, registry.Short(ref.DigestStr()))
 	}
 	fallback := fmt.Sprintf("%s-%s.%s", name, boot.release, format)
-	// A netboot disk is downloaded into a directory of this run's: two runs writing the same
-	// release's files never share the tar they take them from.
+	// A netboot disk, or the installer ISO the seed is written into, is downloaded into a
+	// directory of this run's: two runs writing the same release's files never share the file
+	// they take them from.
 	into := out
-	if p.Netboot {
-		if into, err = os.MkdirTemp(out, ".netboot-"); err != nil {
+	if p.Install {
+		if into, err = os.MkdirTemp(out, ".download-"); err != nil {
 			return err
 		}
 		defer func() { _ = os.RemoveAll(into) }()
@@ -290,9 +298,13 @@ func (in *Installer) CreateVM(ctx context.Context, c *VMCreate) error {
 			return err
 		}
 	}
-	if p.ISO {
+	switch {
+	case p.ISO:
 		err = WriteSeedISO(seed, userData, MetaData(mach), mode)
-	} else {
+	case p.installerISO():
+		err = installerISO(disk, seed, userData, in.boot.seedBytes, mode)
+		disk = seed
+	default:
 		err = writeAtomic(seed, bytes.NewReader(userData), mode, nil)
 	}
 	if err != nil {
@@ -309,6 +321,8 @@ func (in *Installer) CreateVM(ctx context.Context, c *VMCreate) error {
 			served = append(served, filepath.Join(out, f))
 		}
 		fmt.Fprintf(o.Out, "Wrote %s.\n\nOn %s:\n", strings.Join(served, ", "), p.Label)
+	} else if p.installerISO() {
+		fmt.Fprintf(o.Out, "Wrote %s, the installer with this machine's cloud-config.\n\nOn %s:\n", seed, p.Label)
 	} else {
 		fmt.Fprintf(o.Out, "Wrote %s and %s.\n\nOn %s:\n", disk, seed, p.Label)
 	}
@@ -601,6 +615,11 @@ func (in *Installer) seedUserData(p Platform, mach *Machine, st *Settings, ca []
 	if err := fileInputsFit(p, in.R.Spec, st, len(userData)); err != nil {
 		return nil, nil, err
 	}
+	if p.installerISO() {
+		if err := isoSeedFits(userData, in.boot.seedBytes, fileInputs(in.R.Spec, st)); err != nil {
+			return nil, nil, err
+		}
+	}
 	return userData, key, nil
 }
 
@@ -619,9 +638,11 @@ type bootDisk struct {
 	osMiB map[string]int64
 	// missing is why each other format of the set boots nothing from this registry.
 	missing map[string]error
-	// stateMiB is the netboot disk's state partition (release.DiskStateAnnotation), which the
-	// seed of a netbooted machine sizes; 0 without one.
+	// stateMiB is the installer's state partition (release.DiskStateAnnotation of the netboot or
+	// the iso disk), which the seed of a machine the installer installs sizes; 0 without one.
 	stateMiB int64
+	// seedBytes is the iso disk's room for the seed (release.DiskSeedAnnotation); 0 without one.
+	seedBytes int
 }
 
 // osGiB is what Kairos takes of a VM's disk of format, with room for the partition tables and
@@ -629,6 +650,13 @@ type bootDisk struct {
 func (b bootDisk) osGiB(format string) int {
 	return int((b.osMiB[format] + diskSlackMiB + 1023) / 1024)
 }
+
+// minSeedBytes and maxSeedBytes bound an iso disk's room for the seed: a cloud-config's least, and
+// under the 2 MiB past which Kairos's collector skips a file.
+const (
+	minSeedBytes = 4 << 10
+	maxSeedBytes = 2<<20 - 1
+)
 
 // diskSlackMiB is the room osGiB leaves for the GPT and the partitions' alignment.
 const diskSlackMiB = 256
@@ -729,7 +757,8 @@ func (in *Installer) walkDisks(ctx context.Context, cl *registry.Client, prefix 
 	// present is the size Kairos takes of each disk of the set the registry holds, by format, and
 	// why each other format is not there (a mirror exported with --disks carries some formats
 	// alone) or records no size (published by an earlier Stowage).
-	var state int64 // the netboot disk's state partition, which present reads
+	var state int64 // the installer's state partition (netboot, iso), which present reads
+	var seed int    // the iso disk's room for the seed, which present reads
 	present := func(disks map[string]string) (map[string]int64, map[string]error, error) {
 		sizes, missing := map[string]int64{}, map[string]error{}
 		for _, f := range slices.Sorted(maps.Keys(disks)) {
@@ -755,14 +784,29 @@ func (in *Installer) walkDisks(ctx context.Context, cl *registry.Client, prefix 
 				cannot = cmp.Or(cannot, missing[f])
 				continue
 			}
-			if f == "netboot" {
+			if f == "netboot" || f == "iso" {
 				st, valid := osMiBOf(ann[release.DiskStateAnnotation])
 				if !valid {
-					missing[f] = fmt.Errorf("the netboot disk %s records no state partition's size in MiB (%s %q): not as Stowage publishes it", registry.Short(ref.DigestStr()), release.DiskStateAnnotation, ann[release.DiskStateAnnotation])
+					missing[f] = fmt.Errorf("the %s disk %s records no state partition's size in MiB (%s %q): not as Stowage publishes it", f, registry.Short(ref.DigestStr()), release.DiskStateAnnotation, ann[release.DiskStateAnnotation])
 					cannot = cmp.Or(cannot, missing[f])
 					continue
 				}
 				state = st
+			}
+			if f == "iso" {
+				v, set := ann[release.DiskSeedAnnotation]
+				b, err := strconv.Atoi(v)
+				switch {
+				case !set:
+					missing[f] = fmt.Errorf("the iso disk %s records no room for a machine's seed (%s): published by an earlier Stowage, the publisher ships a new revision with its disks", registry.Short(ref.DigestStr()), release.DiskSeedAnnotation)
+				case err != nil || b < minSeedBytes || b > maxSeedBytes:
+					missing[f] = fmt.Errorf("the iso disk %s records %s %q, not a size in bytes (%d to %d): not as Stowage publishes it", registry.Short(ref.DigestStr()), release.DiskSeedAnnotation, v, minSeedBytes, maxSeedBytes)
+				}
+				if missing[f] != nil {
+					cannot = cmp.Or(cannot, missing[f])
+					continue
+				}
+				seed = b
 			}
 			sizes[f] = n
 		}
@@ -775,7 +819,7 @@ func (in *Installer) walkDisks(ctx context.Context, cl *registry.Client, prefix 
 		if len(disks) == 0 {
 			return false, nil
 		}
-		state = 0
+		state, seed = 0, 0
 		sizes, missing, err := present(disks)
 		if err != nil || len(sizes) == 0 {
 			return false, err
@@ -788,7 +832,7 @@ func (in *Installer) walkDisks(ctx context.Context, cl *registry.Client, prefix 
 				return false, nil
 			}
 		}
-		w.sets = append(w.sets, bootDisk{tag, disks, sizes, missing, state})
+		w.sets = append(w.sets, bootDisk{tag, disks, sizes, missing, state, seed})
 		return enough(w), nil
 	}
 	// The release's own set, the registry holding some of it: it is the one this release boots,
@@ -1286,9 +1330,9 @@ func (in *Installer) machine(ctx context.Context, c *VMCreate, p Platform) (Mach
 		if c.BaseURL, err = checkBaseURL(a["--base-url"]); err != nil {
 			return Machine{}, err
 		}
-		if m.StateMiB <= 0 {
-			return Machine{}, errors.New("the netboot disk records no state partition's size")
-		}
+	}
+	if p.Install && m.StateMiB <= 0 {
+		return Machine{}, fmt.Errorf("the %s disk records no state partition's size", p.Formats[0])
 	}
 	if m.Interfaces, err = machineInterfaces(in.R.Spec, c.Interfaces, p); err != nil {
 		return Machine{}, err

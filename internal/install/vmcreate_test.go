@@ -81,8 +81,11 @@ func newVMCreatePulling(t *testing.T, pull spec.Provider, formats ...string) *vm
 	for _, f := range formats {
 		data := []byte("a " + f + " disk")
 		ann := map[string]string{release.DiskOSAnnotation: "23000"}
-		if f == "netboot" {
+		switch f {
+		case "netboot":
 			data, ann[release.DiskStateAnnotation] = netbootTar(t, kairos.NetbootFiles...), "10500"
+		case "iso":
+			data, ann[release.DiskStateAnnotation], ann[release.DiskSeedAnnotation] = testInstallerISO(t), "10500", strconv.Itoa(testSeedRoom)
 		}
 		b := registry.Blob{MediaType: release.DiskMediaType(f), Data: data, Annotations: map[string]string{registry.TitleAnnotation: "notes-1.0.0." + f}}
 		h, err := c.PutManifest(context.Background(), repo, registry.Manifest{ArtifactType: release.DiskArtifactType,
@@ -302,9 +305,10 @@ func TestVMCreateListsNoMACForOneNIC(t *testing.T) {
 	}
 }
 
-// Bare metal: the installer ISO and a seed whose install block names the disk, which the machine
-// is powered off after; the installer's copy of the cloud-config kept as the first boot's, and
-// every other stage skipped by the installer's live system. The disk must be named, and only
+// Bare metal: one file, the installer ISO with the machine's seed as its /config.yaml, whose
+// install block names the disk, sizes the state partition and puts the console on the screen, the
+// machine powered off after; the installer's copy of the cloud-config kept as the first boot's,
+// and every other stage skipped by the installer's live system. The disk must be named, and only
 // there.
 func TestVMCreateOnMetalWritesTheInstallerAndItsDisk(t *testing.T) {
 	t.Parallel()
@@ -315,13 +319,26 @@ func TestVMCreateOnMetalWritesTheInstallerAndItsDisk(t *testing.T) {
 	if err := v.create(VMCreate{Platform: "metal", Hostname: "notes-1", User: "ops", Device: "/dev/disk/by-id/nvme-Samsung_SSD_990_S7"}, set); err != nil {
 		t.Fatalf("%v\n%s", err, v.log)
 	}
-	if disk, _ := os.ReadFile(filepath.Join(v.out, "notes-1.0.0.iso")); !bytes.Equal(disk, v.disks["iso"]) {
-		t.Errorf("installer %q", disk)
+	iso := filepath.Join(v.out, "notes-1-installer.iso")
+	if fi, err := os.Stat(iso); err != nil || fi.Mode().Perm() != 0o644 || fi.Size() != int64(len(v.disks["iso"])) {
+		t.Fatalf("installer: %v, %v", fi, err)
 	}
-	ud, _, _ := readSeed(t, filepath.Join(v.out, "notes-1-seed.iso"))
+	if left, _ := os.ReadDir(v.out); len(left) != 1 {
+		t.Errorf("%s holds %v, want the installer alone", v.out, left)
+	}
+	config := isoFile(t, iso, "/config.yaml")
+	ud := strings.TrimRight(string(config), "#\n") + "\n"
+	if !bytes.Equal(config, kairos.PadSeed([]byte(ud), testSeedRoom)) {
+		t.Fatalf("/config.yaml is not a cloud-config padded to the ISO's room: %q", config[:200])
+	}
 	_, cc := cloudSettings(t, ud)
-	if cc.Install == nil || *cc.Install != (cloudInstall{Auto: true, Device: "/dev/disk/by-id/nvme-Samsung_SSD_990_S7", Poweroff: true}) {
-		t.Errorf("install block %+v", cc.Install)
+	want := cloudInstall{Auto: true, Device: "/dev/disk/by-id/nvme-Samsung_SSD_990_S7", Poweroff: true, Partitions: &installPartitions{}, GrubOptions: &grubOptions{ExtraCmdline: "console=tty1"}}
+	want.Partitions.State.Size = 10500
+	if cc.Install == nil || cc.Install.Partitions == nil || cc.Install.GrubOptions == nil || *cc.Install.Partitions != *want.Partitions || *cc.Install.GrubOptions != *want.GrubOptions {
+		t.Fatalf("install block %+v", cc.Install)
+	}
+	if got := *cc.Install; got.Auto != want.Auto || got.Device != want.Device || got.Poweroff != want.Poweroff || got.Reboot {
+		t.Errorf("install block %+v", got)
 	}
 	if ai := cc.Stages["after-install-chroot"]; len(ai) != 1 || ai[0].If != "" || !slices.Equal(ai[0].Commands, []string{afterInstallMove}) {
 		t.Errorf("after-install %+v", ai)
@@ -333,7 +350,7 @@ func TestVMCreateOnMetalWritesTheInstallerAndItsDisk(t *testing.T) {
 			}
 		}
 	}
-	for _, s := range []string{"On Bare metal (amd64):", "1. Write " + filepath.Join(v.out, "notes-1.0.0.iso"), "the installer wipes the --device disk", "Take both sticks out"} {
+	for _, s := range []string{"Wrote " + iso + ", the installer with this machine's cloud-config.", "On Bare metal (amd64):", "1. Write " + iso + " to a USB stick", "the installer wipes the --device disk", "Take the stick out"} {
 		if !strings.Contains(v.out2(), s) {
 			t.Errorf("no %q in:\n%s", s, v.out2())
 		}
