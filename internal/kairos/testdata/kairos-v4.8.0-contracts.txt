@@ -1,4 +1,4 @@
-# Kairos v4.6.0 (github.com/kairos-io/kairos, tag v4.6.0, commit e907b16445b7fd1021fc250b50518c508132cf2a), yip v1.27.0 and auroraboot v0.29.0: what the OS bundle and the VM's host daemon rely on, verbatim.
+# Kairos v4.8.0 (github.com/kairos-io/kairos, tag v4.8.0, commit 2fe1623404ed9f7e1292be9de438e92ba50d8a6e; auroraboot is in it), yip v1.27.1 and auroraboot v4.8.0: what the OS bundle and the VM's host daemon rely on, verbatim.
 
 ## immucore/internal/utils/mounts.go (the persistent state paths filled at every boot)
 	// This has the --update flag to avoid overwriting newer files in dst.
@@ -71,7 +71,16 @@ const staleUnitDir = "etc/systemd/kairos-stale-units"
 func (e *Elemental) CopyCloudConfig(cloudInit []string) (err error) {
 	e.config.Logger.Infof("List of cloud inits to copy: %+v\n", cloudInit)
 
-## agent/pkg/action/upgrade.go (the upgrade's order: transition image, gate, finalize handoff, moves)
+## agent/pkg/action/upgrade.go (the upgrade's order: room on the state partition, transition image, gate, finalize handoff, moves)
+	// Nothing has been downloaded and no hook has run yet, so this is the last
+	// point where stopping costs nothing. A recovery upgrade writes to the
+	// recovery partition instead.
+	if !u.spec.RecoveryUpgrade() {
+		if err = u.checkStateSpace(); err != nil {
+			u.Error("%s", err)
+			return err
+		}
+	}
 	u.Info("deploying image %s to %s", upgradeImg.Source.Value(), upgradeImg.File)
 	_, err = e.DeployImage(&upgradeImg, true, u.spec.ExcludedPaths...)
 	if err != nil {
@@ -109,6 +118,15 @@ func (u *UpgradeAction) runFinalizeStep(upgradeImg *sdkImages.Image) error {
 		u.Info("Handing off upgrade finalize to target kairos-agent (%s)", constants.TargetKairosAgentPath)
 		out, err := u.config.Runner.Run(constants.TargetKairosAgentPath, "upgrade-finalize", "--context-file", ctxPathInsideTarget)
 
+## agent/pkg/action/upgrade_space.go (the state partition's room for the new image)
+	msg := fmt.Sprintf("not enough free space on the state partition (%s) for the upgrade image: %d MiB free, about %d MiB needed. Free some space and run the upgrade again.",
+		stateDir, free/bytesPerMiB, needed/bytesPerMiB)
+	if IsSingleImageNode(u.spec.Partitions.Recovery) {
+		msg = fmt.Sprintf("not enough free space on the state partition (%s) for the upgrade image: %d MiB free, about %d MiB needed. %s",
+			stateDir, free/bytesPerMiB, needed/bytesPerMiB, noRoomSingleImageReason)
+	}
+	return errors.New(msg)
+
 ## kairos-init/pkg/stages/steps_init.go
 			Name: "Link grub-editenv to grub2-editenv",
 			//OnlyIfOs: "Ubuntu.*|Alpine.*", // Maybe not needed and just checking if the file exists is enough
@@ -118,7 +136,7 @@ func (u *UpgradeAction) runFinalizeStep(upgradeImg *sdkImages.Image) error {
 				"ln -s /usr/bin/grub-editenv /usr/bin/grub2-editenv",
 			},
 
-## yip v1.27.0 pkg/plugins/layout.go (Kairos v4.6.0's go.mod: github.com/mudler/yip v1.27.0)
+## yip v1.27.1 pkg/plugins/layout.go (Kairos v4.8.0's go.mod: github.com/mudler/yip v1.27.1)
 	l.Debugf("Checking for layout expansion on device %s", dev.Device)
 	if s.Layout.Expand != nil {
 		// Expansion always grows the last partition of the disk. When the device
@@ -133,7 +151,7 @@ func (u *UpgradeAction) runFinalizeStep(upgradeImg *sdkImages.Image) error {
 				return nil
 			}
 
-## auroraboot v0.29.0 pkg/ops/rawDiskGeneration.go (commit 1781716c4353e8cdf558b6e18120ce5dc8708d43; the recovery partition's sizing)
+## auroraboot v4.8.0 pkg/ops/rawDiskGeneration.go (the monorepo's auroraboot/; the recovery partition's sizing)
 func recoveryImageSize(sourceSize uint64, configuredSize int64) (uint, error) {
 	if configuredSize > 0 {
 		if uint64(configuredSize) < sourceSize {
@@ -179,25 +197,29 @@ func recoveryPartitionSize(recoveryImageSize uint) uint {
 				"(this tracks build tooling, not the image's KAIROS_VERSION or base image, "+
 
 ## kairos-init/pkg/stages/steps_install.go (the cloud-configs and GRUB's files written as kairos-init embeds them, whatever the base)
+	return writeOemCloudConfigs(l, "/system/oem")
+
 	for _, file := range files {
 		if !file.IsDir() {
 			data, err := bundled.EmbeddedConfigs.ReadFile(filepath.Join("cloudconfigs", file.Name()))
 			if err != nil {
 				l.Logger.Error().Err(err).Str("file", file.Name()).Msg("Failed to read embedded file")
-				continue
+				return fmt.Errorf("reading embedded cloud config %s: %w", file.Name(), err)
 			}
 
-			// check if /system/oem exists and create it if not
-			if _, err = os.Stat("/system/oem"); os.IsNotExist(err) {
-				err = os.MkdirAll("/system/oem", 0755)
+			// check if the destination dir exists and create it if not
+			if _, err = os.Stat(dir); os.IsNotExist(err) {
+				err = os.MkdirAll(dir, 0755)
 				if err != nil {
-					l.Logger.Error().Err(err).Str("dir", "/system/oem").Msg("Failed to create directory")
-					continue
+					l.Logger.Error().Err(err).Str("dir", dir).Msg("Failed to create directory")
+					return fmt.Errorf("creating %s: %w", dir, err)
 				}
 			}
-			outputPath := filepath.Join("/system/oem/", file.Name())
+			outputPath := filepath.Join(dir, file.Name())
 			err = os.WriteFile(outputPath, data, 0644)
 			if err != nil {
+				l.Logger.Error().Err(err).Str("file", outputPath).Msg("Failed to write cloud config")
+				return fmt.Errorf("writing %s: %w", outputPath, err)
 				{
 					Path:        "/etc/cos/grub.cfg",
 					Permissions: 0644,

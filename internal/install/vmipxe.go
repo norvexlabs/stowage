@@ -114,7 +114,7 @@ func ipxeScript(name, ctl, base string, n netbootNames, m Machine, ca bool) stri
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "#!ipxe\n# %s's machine %s, written by `%s vm create`: it installs the OS on its disk, then reboots into it.\n", name, m.Hostname, ctl)
-	fmt.Fprintf(&b, "kernel %s/%s rd.live.overlay.overlayfs rd.neednet=1 %s rd.cos.disable root=live:%s/%s netboot install-mode kairos.config_url=%s/%s console=tty1\n",
+	fmt.Fprintf(&b, "kernel %s/%s rd.overlay rd.live.overlay.overlayfs rd.neednet=1 %s rd.cos.disable root=live:%s/%s netboot install-mode kairos.config_url=%s/%s console=tty1\n",
 		base, n.Kernel, ip, base, n.Rootfs, base, n.Seed)
 	fmt.Fprintf(&b, "initrd %s/%s\n", base, n.Initrd)
 	if ca {

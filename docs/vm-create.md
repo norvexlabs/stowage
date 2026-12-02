@@ -353,7 +353,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   secret inputs, `--tls byo`'s material) holds secrets. The seed is written 0600 whatever it holds
   (it is served to the machine): make it readable by the server's user alone. Each run downloads the `netboot` disk again (into a directory of its own,
   removed after), as another run may be writing the same release's files. The boot script loads the kernel and the initrd from `--base-url` with
-  `rd.live.overlay.overlayfs rd.neednet=1 <network> rd.cos.disable root=live:<base>/<name>-<release>.squashfs
+  `rd.overlay rd.live.overlay.overlayfs rd.neednet=1 <network> rd.cos.disable root=live:<base>/<name>-<release>.squashfs
   netboot install-mode kairos.config_url=<base>/<hostname>-<token>-user-data.yaml console=tty1`. Its
   certificate is a public CA's, or with `--registry-ca` that CA's (the installer's initrd then
   trusts that CA alone, so a public CA's certificate fails there): the machine's iPXE must trust it (an

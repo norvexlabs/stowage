@@ -313,10 +313,15 @@ if [[ -n ${cloud_why:-} && -z ${STOWAGE_CLOUD_ENV:-} ]]; then
 	echo "gate: e2e-kairos registers the clouds' images ($cloud_why): give STOWAGE_CLOUD_ENV=<file>" >&2
 	exit 1
 fi
-# A gate runs every step of the VM suites: E2E_VM_STEPS runs part of e2e-vm, and E2E_KEEP_VM
-# leaves out a suite's destroy.
+# A gate runs every step of the VM suites on this tree: E2E_VM_STEPS runs part of e2e-vm,
+# E2E_VM_FROM boots its VM on an earlier Stowage's release, and E2E_KEEP_VM leaves out a suite's
+# destroy.
 if [[ -n ${why[e2e-vm]:-} && -n ${E2E_VM_STEPS:-} ]]; then
 	echo "gate: e2e-vm runs every step in a gate: unset E2E_VM_STEPS" >&2
+	exit 1
+fi
+if [[ -n ${why[e2e-vm]:-} && -n ${E2E_VM_FROM:-} ]]; then
+	echo "gate: e2e-vm boots this tree's release in a gate: unset E2E_VM_FROM (run make e2e-vm with it beside the gate)" >&2
 	exit 1
 fi
 if [[ -n ${why[e2e-vm]:-}${why[e2e-full-vm]:-} && -n ${E2E_KEEP_VM:-} ]]; then

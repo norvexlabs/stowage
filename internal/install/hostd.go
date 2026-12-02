@@ -2567,12 +2567,13 @@ func (h *Hostd) osJob(j *job, in *Installer, tag, prefix, src string, reboot boo
 	if err == nil {
 		var early bool
 		early, err = h.writeOS(in, j, prefix, src)
-		// kairos-agent writes the new system to a transition image, refuses one built by an older
-		// kairos-init, then hands the finalize to the new system (labels, GRUB, hooks) and moves
-		// the systems last (active to passive, the new one to active): one that said it failed
-		// writing the image or refused it, never handing the finalize over, both images as they
-		// were, changed nothing of the slots, and the system running stays the active one. Without
-		// that word from the agent, the mark stays.
+		// kairos-agent checks the state partition has room for the new system, writes it to a
+		// transition image, refuses one built by an older kairos-init, then hands the finalize to
+		// the new system (labels, GRUB, hooks) and moves the systems last (active to passive, the
+		// new one to active): one that said it had no room, failed writing the image or refused
+		// it, never handing the finalize over, both images as they were, changed nothing of the
+		// slots, and the system running stays the active one. Without that word from the agent,
+		// the mark stays.
 		if err != nil && early && sameSlots(slots, h.slots()) {
 			h.undoOSJob(j, staged, serr, "kairos-agent moved no system")
 		}
@@ -2671,9 +2672,10 @@ func sameSlots(was, now []os.FileInfo) bool {
 }
 
 // writeOS runs kairos-agent upgrade from src, with a private Docker config holding the pull
-// account (none when the registry is public); early: the agent said it failed writing the new
-// system's image or refused it (agentDeployFailed, agentRefused), and never that it handed the
-// upgrade's finalize to it (agentFinalizes).
+// account (none when the registry is public); early: the agent said the state partition had no
+// room for the new system's image, it failed writing it or refused it (agentNoRoom,
+// agentDeployFailed, agentRefused), and never that it handed the upgrade's finalize to it
+// (agentFinalizes).
 func (h *Hostd) writeOS(in *Installer, j *job, prefix, src string) (early bool, err error) {
 	ctx, cancel := context.WithTimeout(h.ctx, 30*time.Minute)
 	defer cancel()
@@ -2682,15 +2684,23 @@ func (h *Hostd) writeOS(in *Installer, j *job, prefix, src string) (early bool, 
 	fin := &lineSeen{w: jw, line: agentFinalizes}
 	refused := &lineSeen{w: fin, line: agentRefused}
 	deploy := &lineSeen{w: refused, line: agentDeployFailed}
-	err = writeOSBundle(ctx, in, h.Host, h.Run, prefix, src, deploy)
+	noRoom := &lineSeen{w: deploy, line: agentNoRoom}
+	err = writeOSBundle(ctx, in, h.Host, h.Run, prefix, src, noRoom)
 	jw.flush()
-	return (deploy.seen || refused.seen) && !fin.seen, err
+	// Kairos's own hint (free some space) does not apply: the state partition holds the system
+	// images alone.
+	if noRoom.seen {
+		h.logf(j, "the new system does not fit the state partition this machine was installed with, which holds the system images alone (nothing there can be freed): back it up to a file (backup run --output FILE), install the machine again from this release's disk, installer or netboot files, and give that backup to the new install (restore --input FILE --identity FILE)")
+	}
+	return (noRoom.seen || deploy.seen || refused.seen) && !fin.seen, err
 }
 
-// What kairos-agent upgrade says (Kairos 4.6.0's UpgradeAction.Run, runFinalizeStep and
-// RefuseIfTargetIsDowngrade; internal/kairos/testdata): it failed writing the new system's image,
-// it refused that system (built by an older kairos-init), it hands the finalize to that system.
+// What kairos-agent upgrade says (Kairos 4.8.0's UpgradeAction.Run, checkStateSpace,
+// runFinalizeStep and RefuseIfTargetIsDowngrade; internal/kairos/testdata): the state partition has
+// no room for the new system's image (before it writes anything), it failed writing that image, it
+// refused that system (built by an older kairos-init), it hands the finalize to that system.
 const (
+	agentNoRoom       = "not enough free space on the state partition"
 	agentDeployFailed = "Failed deploying image to file"
 	agentRefused      = "refusing to upgrade: target KAIROS_INIT_VERSION"
 	agentFinalizes    = "Handing off upgrade finalize to target kairos-agent"

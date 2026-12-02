@@ -1455,7 +1455,10 @@ func TestAFailedUpgradeThatMovedNoSystemNeedsNoReboot(t *testing.T) {
 	}{
 		"refused":                  {out: "deploying image\nrefusing to upgrade: target KAIROS_INIT_VERSION \"v4.4.0\" is older\n"},
 		"not written":              {out: "ERROR Failed deploying image to file '/run/cos/transition.img': pull: unauthorized\n"},
+		"no room":                  {out: "ERROR not enough free space on the state partition (/run/initramfs/cos-state) for the upgrade image: 900 MiB free, about 2400 MiB needed. Free some space and run the upgrade again.\n"},
 		"said nothing":             {kept: true},
+		"no room, moved one":       {moved: true, out: "not enough free space on the state partition\n", kept: true},
+		"no room, then finalize":   {out: "not enough free space on the state partition\nHanding off upgrade finalize to target kairos-agent\n", kept: true},
 		"moved one":                {moved: true, out: "refusing to upgrade: target KAIROS_INIT_VERSION\n", kept: true},
 		"failed in the finalize":   {out: "refusing to upgrade: target KAIROS_INIT_VERSION\nINFO Handing off upgrade finalize to target kairos-agent (/usr/bin/kairos-agent)\n", kept: true},
 		"finalize said in a split": {out: "Failed deploying image to file\n" + strings.Repeat("x", 100) + "Handing off upgrade fina", kept: true},
@@ -1498,6 +1501,9 @@ func TestAFailedUpgradeThatMovedNoSystemNeedsNoReboot(t *testing.T) {
 			t.Errorf("%s: %+v", name, j)
 		}
 		said := strings.Contains(strings.Join(j.Log, "\n"), "kairos-agent moved no system: this system stays the active one, and the next upgrade or rollback needs no reboot")
+		if hint := strings.Contains(strings.Join(j.Log, "\n"), "does not fit the state partition this machine was installed with"); hint != strings.Contains(c.out, "not enough free space") {
+			t.Errorf("%s: the no-room hint logged: %v", name, hint)
+		}
 		// What the job staged for the boot into 2.0.0 is put back as it was: the running
 		// release's own pending crossing stays, no inputs are left staged.
 		if raw, err := os.ReadFile(newBaselineFile(d.O.Dir)); c.kept == (err == nil && string(raw) == "notes 1.0.0 (revision 1)\n") {

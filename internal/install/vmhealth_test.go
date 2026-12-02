@@ -990,9 +990,10 @@ func TestTheAssessmentRefusesAStateThatIsNoMount(t *testing.T) {
 
 // What the host daemon and the seed rely on in Kairos's source (internal/kairos/testdata): COS_STATE
 // mounted at cosState, the sentinels bootMode reads (a kairos.ram boot marked active), the
-// installer's cloud-configs' names (afterInstallMove), and an upgrade that says it failed writing
-// the image or refused an older kairos-init's system (agentDeployFailed, agentRefused) before it
-// hands the finalize to it (agentFinalizes) and moves the systems last (osJob).
+// installer's cloud-configs' names (afterInstallMove), and an upgrade that says it has no room for
+// the image (before writing it), failed writing it or refused an older kairos-init's system
+// (agentNoRoom, agentDeployFailed, agentRefused) before it hands the finalize to it
+// (agentFinalizes) and moves the systems last (osJob).
 func TestTheDaemonMatchesKairossContracts(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("../kairos/testdata/kairos-" + kairos.KairosInitRelease + "-contracts.txt")
@@ -1003,6 +1004,7 @@ func TestTheDaemonMatchesKairossContracts(t *testing.T) {
 	for _, want := range []string{
 		`s.path("` + cosState + `"),`,
 		`SentinelDir = "/run/cos"`, "above is already active_mode (kairos-sdk forces BootState=Active\n\t\t\t// when kairos.ram is present)",
+		"\tif !u.spec.RecoveryUpgrade() {\n\t\tif err = u.checkStateSpace(); err != nil {", `msg := fmt.Sprintf("` + agentNoRoom + ` (%s) for the upgrade image:`,
 		`u.Error("` + agentDeployFailed + ` '%s': %s", upgradeImg.File, err)`, `"` + agentRefused + ` %q is older than current %q "+`,
 		"Files are named 9<index>_custom.yaml with the index zero-padded to the width\n// of the highest one, so they sort in list order",
 		`u.Info("` + agentFinalizes + ` (%s)", constants.TargetKairosAgentPath)`,

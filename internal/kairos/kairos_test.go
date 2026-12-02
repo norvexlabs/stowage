@@ -34,7 +34,7 @@ import (
 )
 
 var params = Params{Name: "notes", Ctl: "notes-stow", Base: "ubuntu:26.04@sha256:" + strings.Repeat("a", 64),
-	KairosInit: "quay.io/kairos/kairos-init:v4.6.0@sha256:" + strings.Repeat("b", 64), OSVersion: "1.2.0-r2"}
+	KairosInit: "quay.io/kairos/kairos-init:v4.8.0@sha256:" + strings.Repeat("b", 64), OSVersion: "1.2.0-r2"}
 
 func TestDockerfileRendersTheParams(t *testing.T) {
 	t.Parallel()
@@ -44,7 +44,7 @@ func TestDockerfileRendersTheParams(t *testing.T) {
 	}
 	s := string(df)
 	for _, want := range []string{"FROM " + params.KairosInit + " AS kairos-init", "FROM " + params.Base + " AS image\n",
-		"-s install -v 0.0.0\n", `-s init --skip-step cisHardening -v "1.2.0-r2"`, "nftables open-vm-tools qemu-guest-agent tzdata", "apt-cache show tzdata-legacy", "/usr/share/notes-preload/", "/etc/notes/os-version",
+		"-s install -v 0.0.0\n", `-s init --skip-check --skip-step cisHardening -v "1.2.0-r2"`, "nftables open-vm-tools qemu-guest-agent tzdata", "apt-cache show tzdata-legacy", "/usr/share/notes-preload/", "/etc/notes/os-version",
 		"notes-preload.service", "chmod 0440 /etc/sudoers.d/10-notes", "notes-health.service", "notes-network.service", "notes-tune.service", "notes-tune-online.service", "notes-route6.service", "notes-tables.service", "notes-ssh.service", "ethtool",
 		"mv /usr/share/notes/08_grub.yaml \"$f\"", "sha256sum -c -", "shapes.kairos.kairos_init: its", "grep -qx 'AllowTcpForwarding no' /etc/ssh/sshd_config.d/05-kairos-hardening.conf",
 		"mv /etc/ssh/sshd_config.d/05-kairos-hardening.conf /usr/lib/notes/sshd_config.d/",
@@ -893,6 +893,60 @@ func TestTheProjectsModulesAreInTheBundle(t *testing.T) {
 		p.Modules = bad
 		if _, err := Dockerfile(p); err == nil {
 			t.Errorf("rendered %v", bad)
+		}
+	}
+}
+
+// kairos-init's own check runs before its init stage, which then skips it: the build accepts the
+// one finding the purge makes on purpose (mount.nfs), and fails on any other or on the check's error.
+func TestTheInitStageIsCheckedFirst(t *testing.T) {
+	t.Parallel()
+	raw, err := Dockerfile(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	from := strings.Index(s, `RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \`+"\n"+`    rc=0; out="$(/kairos-init check`)
+	init := `/kairos-init -s init --skip-check --skip-step cisHardening -v "1.2.0-r2";`
+	to := strings.Index(s, init)
+	if from < 0 || to < from || strings.Count(s, "/kairos-init -s init") != 1 {
+		t.Fatal("kairos-init's init stage, which skips its check, does not follow the check alone")
+	}
+	snippet := strings.TrimPrefix(s[from:to+len(init)], "RUN ")
+	snippet = strings.ReplaceAll(snippet, "\\\n", "\n")
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "kairos-init")
+	// The fake prints $OUT and exits $RC for the check, and records the init stage it is asked for.
+	if err := testutil.WriteExecutable(fake, []byte("#!/bin/sh\nif [ \"$1\" = check ]; then printf '%b' \"$OUT\"; exit \"$RC\"; fi\necho \"$*\" > \"$INIT\"\n")); err != nil {
+		t.Fatal(err)
+	}
+	snippet = strings.ReplaceAll(snippet, "/kairos-init", fake)
+	nfs := "  fail  mount.nfs is missing (NFS)\\n"
+	for _, c := range []struct {
+		name, out, rc string
+		ok            bool
+	}{
+		{"clean", "  ok    systemd\\n", "0", true},
+		{"nfs alone", "  ok    systemd\\n" + nfs, "1", true},
+		{"nfs and another", nfs + "  fail  grub is missing\\n", "1", false},
+		{"another alone", "  fail  grub is missing\\n", "1", false},
+		{"exit 1 without a finding", "  ok    systemd\\n", "1", false},
+		{"nfs, exit 2", nfs, "2", false},
+		{"a finding, exit 0", nfs, "0", false},
+	} {
+		marker := filepath.Join(dir, strings.ReplaceAll(c.name, " ", "-"))
+		cmd := exec.Command("sh", "-c", snippet)
+		cmd.Env = append(os.Environ(), "OUT="+c.out, "RC="+c.rc, "INIT="+marker)
+		out, err := cmd.CombinedOutput()
+		_, ran := os.Stat(marker)
+		switch {
+		case c.ok && (err != nil || ran != nil):
+			t.Errorf("%s: refused (%v): %s", c.name, err, out)
+		case !c.ok && (err == nil || ran == nil):
+			t.Errorf("%s: the init stage ran", c.name)
+		case !c.ok && !strings.Contains(string(out), "os bundle: shapes.kairos.kairos_init: its check refuses this system (exit "+c.rc+")") ||
+			!c.ok && !strings.Contains(string(out), ": use kairos-init v4.8.0"):
+			t.Errorf("%s: the refusal does not name the key and its fix: %s", c.name, out)
 		}
 	}
 }
@@ -2110,7 +2164,7 @@ func TestTheBundleMatchesItsReleasesContracts(t *testing.T) {
 		"const staleUnitDir = \"etc/systemd/kairos-stale-units\"\n\tfor _, entry := range entries {\n\t\tname := entry.Name()\n\t\tif entry.Type()&os.ModeSymlink == 0 {\n\t\t\tcontinue",
 		`If: "test -f /usr/bin/grub-editenv && ! test -e /usr/bin/grub2-editenv",`,
 		"\"ln -s /usr/bin/grub-editenv /usr/bin/grub2-editenv\",",
-		"## yip v1.27.0 pkg/plugins/layout.go", "} else if !isLast {", "skipping expansion: it would grow the last partition instead\", label, dev.Device)\n\t\t\t\treturn nil",
+		"## yip v1.27.1 pkg/plugins/layout.go", "} else if !isLast {", "skipping expansion: it would grow the last partition instead\", label, dev.Device)\n\t\t\t\treturn nil",
 		"## auroraboot " + tag + " pkg/ops/rawDiskGeneration.go", "return uint(sourceSize + 200), nil", "return recoveryImageSize*2 + 150",
 		"s.QuarantineStaleUnitsDagStep(g, herd.WithWeakDeps(cnst.OpMountBind))",
 		"herd.WithWeakDeps(cnst.OpMountBaseOverlay, cnst.OpKcryptUnlock, cnst.OpMountOEM, cnst.OpMountBind, cnst.OpMountBind, cnst.OpCustomMounts, cnst.OpOverlayMount, cnst.OpQuarantineStaleUnits),",

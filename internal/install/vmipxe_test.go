@@ -78,7 +78,7 @@ func TestVMCreateMetalIPXEWritesTheFilesToServe(t *testing.T) {
 	script, _ := os.ReadFile(filepath.Join(v.out, "notes-1-"+tok+".ipxe"))
 	for _, s := range []string{
 		"#!ipxe\n",
-		"kernel https://boot.example.org/notes/notes-1.0.0-1-kernel rd.live.overlay.overlayfs rd.neednet=1 ip=${netX/ip}::${netX/gateway}:${netX/netmask}:${hostname}:boot:none ifname=boot:${netX/mac} nameserver=${dns} rd.cos.disable root=live:https://boot.example.org/notes/notes-1.0.0-1.squashfs netboot install-mode kairos.config_url=https://boot.example.org/notes/notes-1-" + tok + "-user-data.yaml console=tty1\n",
+		"kernel https://boot.example.org/notes/notes-1.0.0-1-kernel rd.overlay rd.live.overlay.overlayfs rd.neednet=1 ip=${netX/ip}::${netX/gateway}:${netX/netmask}:${hostname}:boot:none ifname=boot:${netX/mac} nameserver=${dns} rd.cos.disable root=live:https://boot.example.org/notes/notes-1.0.0-1.squashfs netboot install-mode kairos.config_url=https://boot.example.org/notes/notes-1-" + tok + "-user-data.yaml console=tty1\n",
 		"initrd https://boot.example.org/notes/notes-1.0.0-1-initrd\n",
 		"initrd https://boot.example.org/notes/notes-1-ca.pem /etc/ssl/certs/ca-certificates.crt mode=644\nboot\n",
 	} {

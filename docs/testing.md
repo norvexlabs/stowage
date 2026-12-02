@@ -78,7 +78,16 @@ ran. The steps, in order: `docker-k8s`, `kit-vm` (needs `docker-k8s`), `vm`, `in
 (`rollback`), `barrier` (`fallback`), `cross` (`barrier`), `network`, `recovery`, `destroy`. The run prints the steps it
 takes first, and ends on `PASS` only when it took them all — `PASS (the VM kept)` when `E2E_KEEP_VM`
 left `destroy` out of a run of every other step — else on `PARTIAL:`, naming them;
-`make gate` refuses `E2E_VM_STEPS` when it runs e2e-vm, and `E2E_KEEP_VM` when it runs a VM suite.
+`make gate` refuses `E2E_VM_STEPS` and `E2E_VM_FROM` when it runs e2e-vm, and `E2E_KEEP_VM` when it runs a VM suite.
+`E2E_VM_FROM=<an earlier Stowage's binary>` (a release's `stowage-linux-amd64`) ships 1.0.0, its
+disk the VM's first system, with that binary, the project pinning the `kairos_init` that release's
+`examples/minimal` pins (read at the tag `v<its --version>`, which the clone must hold), and every
+later release with this tree's: the upgrade, the rollback and the fallback then cross between the
+two Stowages' OS bundles, both ways — the proof of a Kairos release's crossing. The earlier binary pins
+itself in the project's lock (`lock --update`) and its `lint` reads the project first: one it cannot
+read (a key added since) is refused, naming its version; this tree's pins come back after its ship.
+The VM's host daemon is then the earlier Stowage's: the upgrade's dry runs pass, naming what its rules
+would refuse and leaving the release's inputs to the boot into it, where the suite expects refusals.
 `make e2e-full-vm` needs the same, reads the same `STOWAGE_VM_ENV` file and honours `E2E_KEEP_VM`
 (its copy is `at-stow`) and `E2E_VM_WAIT`; it shortens the example's `health_gate` to
 `deadline_s: 300` and its `disk_formats` to `[iso, netboot]` (default `E2E_VM_WAIT` `60m`); about 45 minutes.

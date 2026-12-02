@@ -358,8 +358,13 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   before `kairos-agent` runs, and keeps it when the job fails (`kairos-agent` may have moved the
   running system to the passive slot already): until a reboot, another `upgrade` and `rollback`
   are refused (another upgrade would replace the running system's copy in the passive slot), and
-  so are they when the mark cannot be read. A job whose `kairos-agent` said it failed writing the
-  new system's image (`Failed deploying image to file`: a pull that failed) or refused that system
+  so are they when the mark cannot be read. A job whose `kairos-agent` said the state partition
+  has no room for the new system's image (`not enough free space on the state partition`, before
+  it writes anything; the job then logs `the new system does not fit the state partition this
+  machine was installed with`, which holds the system images alone: back the machine up to a
+  file (`backup run --output FILE`), install it again from this release's disk, installer or netboot
+  files, and give the new install that backup (`restore --input FILE --identity FILE`)), it failed writing that image (`Failed
+  deploying image to file`: a pull that failed) or refused that system
   (`refusing to upgrade: target KAIROS_INIT_VERSION`: built by an older kairos-init), never that it
   handed the upgrade's finalize to it (`Handing off upgrade finalize to target kairos-agent`), with
   both system images (`cOS/active.img`, `cOS/passive.img` on COS_STATE) as they were, removes the

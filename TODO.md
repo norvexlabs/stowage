@@ -27,9 +27,11 @@ Cloud alone proven.
      Caddy 2.11.9 carries chi 5.4.0, rclone 1.76.0 x/net, chi, compress, brotli and grpc 1.84.0
      (past GO-2026-6443, which hit the 1.84.0-dev snapshot 1.75.1 shipped), grype 0.121.3 x/net,
      compress and brotli — those raises are gone.
-   - Alpine packages raised over a pinned base: `zlib>=1.4` (CVE-2026-4738), `libssl3>=3.5.9-r1`
-     and `libcrypto3>=3.5.9-r1` (OpenSSL, CVE-2026-107496, -88823, -95691, -95692; checked
-     2026-11-19: alpine 3.24.4 and caddy 2.11.9-alpine still ship 3.5.9-r0) in
+   - Alpine packages raised over a pinned base: `zlib>=1.4` (CVE-2026-4738), `libssl3>=3.5.10-r0`
+     and `libcrypto3>=3.5.10-r0` (OpenSSL, CVE-2026-107496, -88823, -95691, -95692, -107493,
+     -107494, -121482, -124709, -84786), `busybox`, `busybox-binsh` and `ssl_client>=1.37.0-r32`
+     (BusyBox, CVE-2026-140044; checked 2026-12-02: alpine 3.24.4, caddy 2.11.9-alpine and
+     python 3.13-alpine ship neither) in
      `internal/front/Dockerfile`, `internal/backup/Dockerfile` and the examples' Python images
      (`examples/minimal/api`, `examples/full/docker/api`, `ingest`, `provision`); `apk upgrade`
      with su-exec in place of gosu in `examples/full/postgres`. These make the image depend on what
@@ -47,14 +49,14 @@ Cloud alone proven.
      links beside v4, GHSA-mgcc-cww5-fp2q high (v3's last release is affected; v4 4.1.6 is
      fixed); golang.org/x/crypto 0.58.0 in the front, the scanner and the backup runner,
      GO-2026-5932 (its `openpgp` package), fixed in 0.59.0, which Stowage's own binaries carry
-     (checked 2026-11-25) — take each upstream's release that requires it.
+     (checked 2026-12-02: Caddy 2.11.9 is still the latest) — take each upstream's release that requires it.
    - The audit allowances in `examples/full/audit-allow.yaml` (the OS bundle's containerd,
      containerd-shim-runc-v2, ctr and runc, until 2027-01-31, each narrowed to its package and
      binary; every project with the kairos shape and `audit` needs the same): removed once Docker
      ships fixed builds. Those builds do not link x/net's HTTP/2 server, where GO-2026-6612's bug
      is, but the scanner matches on the module's version. Checked
-     2026-11-11: Docker's containerd.io 2.4.2-3 is containerd v2.4.2 (x/net 0.58.0) with runc v1.5.2
-     (x/net 0.55.0), upstream's latest: no fix yet.
+     2026-12-02: Docker's containerd.io 2.4.2-4 (a Go 1.27.4 rebuild) is containerd v2.4.2 (x/net
+     0.58.0) with runc v1.5.2 (x/net 0.55.0), upstream's latest: no fix yet.
 
    How: `make self-audit` fails on a stale stopgap: an override the release the recipe builds
    already requires at that version or past it, a raise (the recipes' and the examples'

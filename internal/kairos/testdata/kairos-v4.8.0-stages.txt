@@ -1,4 +1,4 @@
-# Kairos v4.6.0 (github.com/kairos-io/kairos, tag v4.6.0, commit e907b16445b7fd1021fc250b50518c508132cf2a): what a stage's run order and a reset's end are, verbatim.
+# Kairos v4.8.0 (github.com/kairos-io/kairos, tag v4.8.0, commit 2fe1623404ed9f7e1292be9de438e92ba50d8a6e): what a stage's run order and a reset's end are, verbatim.
 
 ## agent/pkg/constants/constants.go
 func GetCloudInitPaths() []string {
@@ -74,7 +74,7 @@ func Reboot() {
 	SH("reboot") //nolint:errcheck
 }
 
-## yip v1.27.0 pkg/executor/default.go (go.mod: github.com/mudler/yip v1.27.0)
+## yip v1.27.1 pkg/executor/default.go (go.mod: github.com/mudler/yip v1.27.1)
 func (e *DefaultExecutor) Run(stage string, fs vfs.FS, console plugins.Console, args ...string) error {
 	var errs error
 	e.logger.Infof("Running stage: %s\n", stage)

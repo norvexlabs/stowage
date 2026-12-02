@@ -3,6 +3,29 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.54.0]
+
+### Changed
+
+- The OS bundle is built on Kairos 4.8.0 (kairos-init
+  `quay.io/kairos/kairos-init:v4.8.0@sha256:c2c46efef57e043e4573d9028f745989ea40fa1ab2b7c0925d244d231d7fb3fb`,
+  was v4.6.0) and its disks by auroraboot v4.8.0 (was v0.29.0); a project pinning another
+  kairos-init is warned by `lint`. An upgrade made from a 4.8 system refuses before it downloads
+  anything when the state partition lacks room for the new image (`not enough free space on the
+  state partition`: the VM's next upgrade or rollback then needs no reboot), and puts the active
+  system back when it fails after moving it; the recovery system resolves its own name. The OS
+  bundle's build runs kairos-init's own check of the base first and fails on what it finds
+  missing, but NFS, which the bundle removes on purpose. A VM on a 4.6 bundle
+  upgrades to a 4.8 one, and rolls back to it.
+- A machine booted from the network (`vm create --platform metal-ipxe`) is given `rd.overlay`
+  beside `rd.live.overlay.overlayfs`, the name newer dracut reads.
+
+### Fixed
+
+- The front and the VM's backup runner carry OpenSSL 3.5.10 and BusyBox 1.37.0-r32 (past
+  CVE-2026-107493, -107494, -121482, -124709, -84786 and CVE-2026-140044), which their Alpine bases
+  do not yet: a release's audit no longer refuses them.
+
 ## [0.53.0] - 2026-12-02
 
 ### Added

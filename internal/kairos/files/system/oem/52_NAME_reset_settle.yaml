@@ -10,8 +10,8 @@ stages:
   # reboot. A reset that fails leaves that file's own step to try once more, and its output in
   # /oem/.{{.Name}}-first-reset.log. No other step of the stage runs after this one on that boot
   # (Kairos's own network steps, in /system/oem's 00_ files, run before it; the seed has none), so
-  # none races the reboot. Kairos 4.6.0 (kairos-agent's GetCloudInitPaths, runstage and
-  # reset) and auroraboot 0.29.0 (rawDiskFirstBoot.go) do so: internal/kairos/testdata holds
+  # none races the reboot. Kairos 4.8.0 (kairos-agent's GetCloudInitPaths, runstage and
+  # reset) and auroraboot 4.8.0 (rawDiskFirstBoot.go) do so: internal/kairos/testdata holds
   # them, and a test refuses another release of either until it is read again.
   network:
     - name: "Reset the recovery system's first boot once udev's queue is drained"

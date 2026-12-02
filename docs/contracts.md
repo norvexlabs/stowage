@@ -165,12 +165,16 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   installed, or one of the masked timers below is not masked, or `grub2-editenv` (kairos-init's
   link to GRUB's, which the health gate writes the boot assessment with) is not there, or when the
   tmpfiles rules of `/etc/resolv.conf` are not the bundle's alone or systemd-resolved is not
-  enabled. Right after kairos-init's stages, before any step edits one, the build checks the
+  enabled. Before kairos-init's init stage, the build runs `kairos-init check` for it and fails on
+  any finding but `mount.nfs is missing (NFS)` (the purge removes NFS on purpose), printing the
+  check's report (`os bundle: kairos-init's check refuses this system (exit <n>): <its fail
+  lines>`): a base missing a tool Kairos needs fails there, not at boot. Right after kairos-init's
+  stages, before any step edits one, the build checks the
   sha256 of each kairos-init file it edits or relies on — `/etc/cos/grub.cfg`,
   `/etc/cos/bootargs.cfg`, and `/system/oem/`'s `00_datasource.yaml`, `00_rootfs.yaml`,
-  `05_network.yaml`, `08_grub.yaml` and `09_systemd_services.yaml` — against kairos-init v4.6.0's,
+  `05_network.yaml`, `08_grub.yaml` and `09_systemd_services.yaml` — against kairos-init v4.8.0's,
   and fails naming the file, `shapes.kairos.kairos_init` and the release to use (`its <file> is
-  not the one this stowage relies on: use kairos-init v4.6.0`). Nothing of the bundle's own is in
+  not the one this stowage relies on: use kairos-init v4.8.0`). Nothing of the bundle's own is in
   Kairos's persistent state paths (kairos-init's `PERSISTENT_STATE_PATHS`, `/etc/systemd` and
   `/etc/ssh` among them), which every boot fills from its image without deleting a file or
   overwriting a newer one, so a file there would outlive its release and reach an older one on a
@@ -336,7 +340,7 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   published by an earlier Stowage`, or `records … "<value>", not a size in MiB (1 to 16777216): not
   as Stowage publishes it`).
   Made from the bundle by the pinned auroraboot
-  (v0.28.0, run privileged on the host network). auroraboot holds no registry account: it reads the
+  (v4.8.0, run privileged on the host network). auroraboot holds no registry account: it reads the
   bundle by digest from a read-only proxy `ship` serves on a loopback port for the disks' build
   alone (`127.0.0.1:<port>/<repository>@<digest>`), with the proxy's own account — user
   `stowage-proxy` and a random password, new for each proxy, given to auroraboot in a private

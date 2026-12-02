@@ -37,12 +37,28 @@
 #   STOWAGE_VM_ENV=<file> make e2e-vm        (builds ./bin/stowage first)
 #
 # The file is read by test/vm.sh's vm_env, never copied or printed.
+#
+# E2E_VM_FROM=<an earlier Stowage's binary> ships 1.0.0 (its disk, the VM's first system) with that
+# binary, the project pinning the kairos-init its release's examples/minimal pins (the tag
+# v<its --version>), and every later release with this tree's: the upgrade, the rollback and the
+# fallback then cross between the two Stowages' OS bundles, both ways.
 set -euo pipefail
 
 PG=postgres:18-alpine@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395
 . "$(dirname "$0")/vm.sh"
 vm_env
 . "$(dirname "$0")/lib.sh"
+
+FROM_INIT=
+if [[ -n ${E2E_VM_FROM:-} ]]; then
+	from_ver=$("$E2E_VM_FROM" --version) || fail "E2E_VM_FROM: $E2E_VM_FROM --version failed"
+	from_ver=${from_ver#stowage version }
+	FROM_INIT=$(git -C "$REPO" show "v$from_ver:examples/minimal/stowage.yaml" | grep -m1 '^    kairos_init: ') ||
+		fail "E2E_VM_FROM: no kairos_init in examples/minimal at tag v$from_ver (git fetch --tags)"
+	this_ver=$("$STOWAGE" --version) || fail "$STOWAGE --version failed"
+	this_ver=${this_ver#stowage version }
+	echo "1.0.0 shipped by Stowage $from_ver,$FROM_INIT"
+fi
 
 # The steps after the mirror, in order, each a function step_<id> below. E2E_VM_STEPS=<id>,… runs
 # those, the steps they need (NEEDS, the state they leave) and the ones every run needs (the
@@ -247,8 +263,46 @@ PY
 vm_names
 
 step "ship beta with its disk (--disks): images, the OS bundle, its disk"
-"${S[@]}" ship --channel beta --disks 2>"$WORK/ship.log" || { tail -50 "$WORK/ship.log"; fail "ship"; }
-grep -q 'disk qcow2: tag .* → beta-1.0.0-qcow2' "$WORK/ship.log" && grep -q 'disk raw: tag .* → beta-1.0.0-raw' "$WORK/ship.log" || fail "the disks were not tagged"
+if [[ -n $FROM_INIT ]]; then
+	# swap_init <from> <to>: the project's kairos_init line, matched whole and literally, once.
+	swap_init() {
+		python3 - "$P/stowage.yaml" "$1" "$2" <<'PY' || fail "the project's kairos_init was not swapped"
+import sys
+path, old, new = sys.argv[1:]
+lines = open(path).read().split("\n")
+assert lines.count(old) == 1, (old, lines.count(old))
+lines[lines.index(old)] = new
+open(path, "w").write("\n".join(lines))
+PY
+	}
+	init=$(grep -m1 '^    kairos_init: ' "$P/stowage.yaml") || fail "no kairos_init in the project"
+	# The earlier Stowage ships with its own kairos-init and its own version pinned in the lock (a
+	# publisher refuses a lock pinning another Stowage), on this tree's base, which must be its
+	# release's too; this tree's pins come back after it, even when it fails or is interrupted (the
+	# work directory is then left as this tree has it).
+	from_base=$(git -C "$REPO" show "v$from_ver:examples/minimal/stowage.yaml" | grep -m1 '^    base: ')
+	[[ $from_base == "$(grep -m1 '^    base: ' "$P/stowage.yaml")" ]] ||
+		fail "E2E_VM_FROM: Stowage $from_ver's examples/minimal pins another base than this tree's: the crossing would build its kairos-init on a base it never shipped"
+	swap_init "$init" "$FROM_INIT"
+	trap 'swap_init "$FROM_INIT" "$init"; "${S[@]}" lock --update >/dev/null; exit 130' INT TERM
+	rc=0
+	"$E2E_VM_FROM" -C "$P" lock --update >"$WORK/lock-from.log" 2>&1 || rc=1
+	((rc)) || "$E2E_VM_FROM" -C "$P" lint >"$WORK/lint-from.log" 2>&1 || rc=2
+	((rc)) || "$E2E_VM_FROM" -C "$P" ship --channel beta --disks 2>"$WORK/ship.log" || rc=3
+	trap - INT TERM
+	swap_init "$FROM_INIT" "$init"
+	"${S[@]}" lock --update >/dev/null || fail "this tree's lock --update after the earlier ship"
+	case $rc in
+	1) tail -20 "$WORK/lock-from.log"; fail "E2E_VM_FROM: Stowage $from_ver's lock --update failed on this tree's project" ;;
+	2) tail -20 "$WORK/lint-from.log"; fail "E2E_VM_FROM: Stowage $from_ver's lint does not read this tree's project" ;;
+	3) tail -50 "$WORK/ship.log"; fail "ship by $E2E_VM_FROM" ;;
+	esac
+	# Its disks are checked by what reads them next (the mirror's export of the qcow2 disk, vm
+	# seed), not by the earlier Stowage's wording; its raw disk goes unchecked.
+else
+	"${S[@]}" ship --channel beta --disks 2>"$WORK/ship.log" || { tail -50 "$WORK/ship.log"; fail "ship"; }
+	grep -q 'disk qcow2: tag .* → beta-1.0.0-qcow2' "$WORK/ship.log" && grep -q 'disk raw: tag .* → beta-1.0.0-raw' "$WORK/ship.log" || fail "the disks were not tagged"
+fi
 
 step "the published notes-stow; the site's mirror, TLS of its own CA, on the address the VM reaches this host at"
 vm_ctl beta-1.0.0
@@ -772,13 +826,18 @@ step_upgrade() {
 	grep -q '1.0.1 (revision 1) on beta' "$WORK/updates.txt" || { cat "$WORK/updates.txt"; fail "updates does not offer 1.0.1 from the mirror"; }
 	# Without the input 1.0.1 adds, the host daemon refuses the upgrade as the boot into it would,
 	# naming the flag that gives it; with an input 1.0.1 does not add, too.
-	local code=0
+	# A host daemon of an earlier Stowage (E2E_VM_FROM) leaves that judgement to the boot into the
+	# release, naming what its own rules would refuse, and its dry run passes.
+	local code=0 refuse=3
+	[[ -z ${E2E_VM_FROM:-} ]] || refuse=0
 	on_vm sudo notes-stow upgrade --dry-run >"$WORK/upgrade-dry.txt" 2>&1 || code=$?
-	[[ $code == 3 ]] && grep -q 'missing required input(s) the release adds, which the upgrade did not give: RELAY_TOKEN' "$WORK/upgrade-dry.txt" && grep -q 'sudo notes-stow upgrade --version 1.0.1 --set KEY=VALUE' "$WORK/upgrade-dry.txt" ||
+	[[ $code == "$refuse" ]] && grep -q 'missing required input(s) the release adds, which the upgrade did not give: RELAY_TOKEN' "$WORK/upgrade-dry.txt" && grep -q 'sudo notes-stow upgrade --version 1.0.1 --set KEY=VALUE' "$WORK/upgrade-dry.txt" ||
 		{ cat "$WORK/upgrade-dry.txt"; fail "a dry run without the input 1.0.1 adds is not refused (exit $code), naming upgrade --set"; }
+	[[ -z ${E2E_VM_FROM:-} ]] || grep -q "not checked here: beta-1.0.1 was published by Stowage $this_ver, and the host daemon is Stowage $from_ver's" "$WORK/upgrade-dry.txt" ||
+		{ cat "$WORK/upgrade-dry.txt"; fail "Stowage $from_ver's host daemon does not leave 1.0.1's inputs to the boot into it"; }
 	code=0
 	on_vm sudo notes-stow upgrade --dry-run --set RELAY_TOKEN=x --set NOT_AN_INPUT=x >"$WORK/upgrade-dry.txt" 2>&1 || code=$?
-	[[ $code == 3 ]] && grep -qE 'no input this release adds is named NOT_AN_INPUT \(it adds: ([A-Z_]+, )*RELAY_TOKEN[,)]' "$WORK/upgrade-dry.txt" ||
+	[[ $code == "$refuse" ]] && grep -qE 'no input this release adds is named NOT_AN_INPUT \(it adds: ([A-Z_]+, )*RELAY_TOKEN[,)]' "$WORK/upgrade-dry.txt" ||
 		{ cat "$WORK/upgrade-dry.txt"; fail "a dry run giving an input 1.0.1 does not add is not refused (exit $code)"; }
 	# The backup first is kept on the host (no destination), as a tool pulling backups over SSH has it.
 	on_vm sudo notes-stow backup config --keep-local 2 >"$WORK/keep-config.txt" 2>&1 || { cat "$WORK/keep-config.txt"; fail "backup config --keep-local"; }

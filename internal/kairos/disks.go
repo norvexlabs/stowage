@@ -30,7 +30,7 @@ import (
 
 // Auroraboot is the image that makes the raw disk from the bundle; the other formats are made
 // from that disk.
-const Auroraboot = "quay.io/kairos/auroraboot:v0.29.0@sha256:8d88e63907a1c01e1bae431fe7d0edd846750ff8a09358e3fad493a329894dea"
+const Auroraboot = "quay.io/kairos/auroraboot:v4.8.0@sha256:b3f593b36d5dee9b4492a6c7c2535045b818b49ded500eb439c01a1b2c63a686"
 
 //go:embed disktools.Dockerfile
 var disktools string
