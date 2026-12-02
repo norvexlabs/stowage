@@ -41,6 +41,8 @@ follow [SemVer](https://semver.org/).
 ### Fixed
 
 - `vm create --platform metal`'s last step no longer ends in `%!(EXTRA …)`.
+- A failed SBOM or scan (`ship`, `audit`) names syft's or grype's reason, such as a registry
+  refusing the pull, from its `ERROR` line, where it said only `exit status 1`.
 
 ## [0.52.0] - 2026-11-30
 

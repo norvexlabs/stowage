@@ -18,6 +18,7 @@ import (
 
 	"github.com/norvexlabs/stowage/internal/release"
 	"github.com/norvexlabs/stowage/internal/spec"
+	"github.com/norvexlabs/stowage/internal/testutil"
 )
 
 const grypeOut = `{"matches":[
@@ -282,9 +283,27 @@ func TestGenerate(t *testing.T) {
 	if args := strings.Join(f.runs[0], " "); strings.Contains(args, "INSECURE") || strings.Contains(args, "DOCKER_CONFIG") {
 		t.Errorf("HTTPS, no config: %s", args)
 	}
+	// syft's -q hides its error too: never passed, so its stderr names the cause.
+	if slices.Contains(f.runs[0], "-q") {
+		t.Errorf("-q hides the error: %v", f.runs[0])
+	}
 	f = &fakeDocker{err: errors.New("boom")}
 	if _, err := Generate(context.Background(), f.run, Source{Ref: "r"}); err == nil {
 		t.Error("a failed syft passed")
+	}
+}
+
+// A tool's failure ends with its stderr's excerpt, from its ERROR line.
+func TestDockerCLINamesTheError(t *testing.T) {
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho 'warn: something' >&2\necho '[0000] ERROR could not determine source' >&2\necho '  - registry: UNAUTHORIZED' >&2\necho 'trailing' >&2\nexit 1\n"
+	if err := testutil.WriteExecutable(filepath.Join(bin, "docker"), []byte(script)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	err := DockerCLI(context.Background(), io.Discard, "run")
+	if err == nil || !strings.HasSuffix(err.Error(), "exit status 1: [0000] ERROR could not determine source / - registry: UNAUTHORIZED / trailing") {
+		t.Errorf("%v", err)
 	}
 }
 
@@ -436,6 +455,9 @@ func TestScanner(t *testing.T) {
 			t.Errorf("lacks %q: %s", want, args)
 		}
 	}
+	if slices.Contains(f.runs[0], "-q") {
+		t.Errorf("-q hides grype's error: %s", args)
+	}
 	if !strings.Contains(args, "GRYPE_DB_AUTO_UPDATE=false") {
 		t.Errorf("a scan checks for a newer database: %s", args)
 	}
@@ -518,10 +540,21 @@ func TestTheScannersKeyIsReserved(t *testing.T) {
 func TestTailKeepsTheEnd(t *testing.T) {
 	t.Parallel()
 	var w tail
-	w.Write([]byte(strings.Repeat("x", 20<<10)))
+	w.Write([]byte("first\n" + strings.Repeat("x", 20<<10)))
 	w.Write([]byte("\nError: the last line\n"))
-	if s := w.String(); len(s) != 16<<10 || !strings.HasSuffix(s, "Error: the last line\n") {
-		t.Errorf("%d bytes, ends %q", len(s), s[len(s)-30:])
+	// The line the limit cut is left out whole.
+	if s := w.String(); s != "Error: the last line\n" {
+		t.Errorf("%d bytes, ends %q", len(s), s[max(len(s)-30, 0):])
+	}
+	var one tail
+	one.Write([]byte(strings.Repeat("y", 20<<10)))
+	if s := one.String(); len(s) != 16<<10 {
+		t.Errorf("a cut line alone: %d bytes", len(s))
+	}
+	var short tail
+	short.Write([]byte("a\nb\n"))
+	if s := short.String(); s != "a\nb\n" {
+		t.Errorf("uncut: %q", s)
 	}
 }
 
@@ -542,6 +575,18 @@ func TestLastLines(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 	if got := lastLines("", 5); got != "" {
+		t.Errorf("%q", got)
+	}
+	// The last line logged at ERROR, then the last n-1 after it: an earlier ERROR is not the
+	// failure, and the run's end is kept.
+	if got := lastLines("[0001] ERROR old\nx\n[0002] ERROR now:\n - a\n - b\n - why\n", 3); got != "[0002] ERROR now: / - b / - why" {
+		t.Errorf("%q", got)
+	}
+	if got := lastLines("a\nb\n[0000] ERROR end\n", 5); got != "[0000] ERROR end" {
+		t.Errorf("%q", got)
+	}
+	// ERROR elsewhere in a line is not the log level.
+	if got := lastLines("a ERROR-ish name\nb\nc\n", 2); got != "b / c" {
 		t.Errorf("%q", got)
 	}
 }

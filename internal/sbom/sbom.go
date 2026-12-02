@@ -71,7 +71,9 @@ func DockerCLI(ctx context.Context, stdout io.Writer, args ...string) error {
 	return nil
 }
 
-// lastLines are the last n lines of s that hold something, joined by " / ".
+// lastLines are at most n lines of s that hold something, joined by " / ": the last line logged
+// at syft's and grype's ERROR level (the cause; a line holding "] ERROR ") and the last n-1 after
+// it (its detail, and how the run ended), else the last n.
 func lastLines(s string, n int) string {
 	var keep []string
 	for _, l := range strings.Split(s, "\n") {
@@ -79,21 +81,39 @@ func lastLines(s string, n int) string {
 			keep = append(keep, l)
 		}
 	}
+	for i := len(keep) - 1; i >= 0 && n > 1; i-- {
+		if strings.Contains(keep[i], "] ERROR ") {
+			after := keep[i+1:]
+			return strings.Join(append([]string{keep[i]}, after[max(len(after)-(n-1), 0):]...), " / ")
+		}
+	}
 	return strings.Join(keep[max(len(keep)-n, 0):], " / ")
 }
 
-// tail keeps the last 16 KiB written to it: a tool's stderr ends with its error.
-type tail struct{ b []byte }
+// tail keeps the last 16 KiB written to it: a tool's stderr ends with its error. A line the
+// limit cut is left out, unless it is all there is.
+type tail struct {
+	b   []byte
+	cut bool
+}
 
 func (t *tail) Write(p []byte) (int, error) {
 	t.b = append(t.b, p...)
 	if over := len(t.b) - 16<<10; over > 0 {
 		t.b = append(t.b[:0:0], t.b[over:]...)
+		t.cut = true
 	}
 	return len(p), nil
 }
 
-func (t *tail) String() string { return string(t.b) }
+func (t *tail) String() string {
+	if t.cut {
+		if i := bytes.IndexByte(t.b, '\n'); i >= 0 {
+			return string(t.b[i+1:])
+		}
+	}
+	return string(t.b)
+}
 
 // Source is where syft reads an image: a reference by digest, its image for Platform (os/arch;
 // "" is the platform a release runs on), over plain HTTP for a loopback registry, with the Docker
@@ -123,7 +143,7 @@ func Generate(ctx context.Context, docker Docker, src Source) ([]byte, error) {
 	// The kernel cataloger is left out: it lists a kernel by upstream's version, which a scanner
 	// matches against fixes a distribution backports, and each module without one; the OS
 	// bundle's kernel is its distribution's packages, which the package catalogers read.
-	args = append(args, Syft, "registry:"+src.Ref, "--platform", cmp.Or(src.Platform, Platform), "--select-catalogers", "+sbom-cataloger,-linux-kernel-cataloger", "-o", "spdx-json", "-q")
+	args = append(args, Syft, "registry:"+src.Ref, "--platform", cmp.Or(src.Platform, Platform), "--select-catalogers", "+sbom-cataloger,-linux-kernel-cataloger", "-o", "spdx-json")
 	out := &capped{max: MaxDocument}
 	if err := docker(ctx, out, args...); err != nil {
 		return nil, fmt.Errorf("syft %s: %w", src.Ref, err)
@@ -271,7 +291,7 @@ func (s Scanner) Scan(ctx context.Context, doc []byte) ([]Finding, string, error
 		return nil, "", err
 	}
 	out := &capped{max: MaxReport}
-	if err := s.run(ctx, out, []mount{{dir, "/in", true}}, "sbom:/in/sbom.json", "-o", "json", "-q"); err != nil {
+	if err := s.run(ctx, out, []mount{{dir, "/in", true}}, "sbom:/in/sbom.json", "-o", "json"); err != nil {
 		return nil, "", fmt.Errorf("grype: %w", err)
 	}
 	if out.over {

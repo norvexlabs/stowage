@@ -106,7 +106,7 @@ func run(ctx context.Context, bin, allowFile, db, cache, examples string) (err e
 		var out bytes.Buffer
 		if err := docker(ctx, nil, &out, "run", "--rm", "-e", "SYFT_CHECK_FOR_APP_UPDATE=false",
 			"--mount", "type=bind,src="+work+",dst=/in,readonly", sbom.Syft, s.source,
-			"--select-catalogers", "-linux-kernel-cataloger", "-o", "spdx-json", "-q"); err != nil {
+			"--select-catalogers", "-linux-kernel-cataloger", "-o", "spdx-json"); err != nil {
 			return fmt.Errorf("syft %s: %w", s.name, err)
 		}
 		// A target is named by the document's own digest: nothing here is in a registry.
