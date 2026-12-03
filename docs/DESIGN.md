@@ -1394,6 +1394,18 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
 
 ## 12. Decisions
 
+- **Cryptography is raised by adding, never by removing** — CNSA 1.0 (P-384) and post-quantum
+  hybrids come in beside what each surface offers, and nothing a client, a pin or an archive
+  relies on goes, each choice probed against the pinned versions before it is taken. The front
+  adds `secp384r1` to Caddy's default key exchanges and keeps its P-256 certificate: a P-384 leaf
+  refuses a TLS 1.2 client offering P-256 alone (in TLS 1.2 its curves bound the certificate's),
+  TLS 1.2 stays for the clients that have nothing newer, and Go picks the post-quantum hybrid
+  first whatever the list's order, so the list only says what is allowed. Caddy names
+  `x25519mlkem768` alone of the hybrids (an unknown name keeps the front from starting).
+  Backups and the secrets export take post-quantum age keys as age does, refusing a list mixing
+  them with classic ones (age would refuse it too, at the run: the file would be open to a
+  quantum computer through the classic key); the old identity keeps reading the archives written
+  before.
 - **Nothing of the OS bundle in Kairos's persistent state; every reliance on Kairos pinned** —
   Kairos keeps `/etc/systemd` and `/etc/ssh` (its `PERSISTENT_STATE_PATHS`) on the persistent
   partition and fills them from the booted image at every boot with `rsync -u` and no `--delete`:

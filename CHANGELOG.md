@@ -3,6 +3,29 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.56.0]
+
+### Added
+
+- On Docker and the VM, the front offers the P-384 key exchange (`secp384r1`) beside the post-quantum hybrid
+  `x25519mlkem768`, `x25519` and `secp256r1`, on every site and every L4 route it terminates TLS
+  on, so a client held to CNSA's curve connects; it was refused before. Nothing is removed: the
+  certificate stays ECDSA P-256, and TLS 1.2 and its cipher suites are unchanged, so every client
+  served before is still served.
+- `secrets export` and `backup config` take post-quantum age keys (`age1pq1…`, from
+  `age-keygen -pq`). A list mixing them with classic keys is refused when given, naming the
+  classic keys to replace; `restore` given the old identity and the new one in one file reads the
+  archives of both kinds.
+
+### Fixed
+
+- An age identity given where a recipient is expected (`--recipient`, `recipients`) was refused
+  with the whole identity in the message, which reaches the terminal, the logs and the host's
+  journal: a refused recipient now shows only when it starts `age1`, by its first 16 bytes, and
+  anything else is named by its place and length alone. A recipient is at most 2048 bytes, and
+  `backup config`, `backup verify`, `backup run` and `secrets export` take sixteen post-quantum
+  keys (beside an rclone config at its limit), where a request over 64 KiB was refused.
+
 ## [0.55.0] - 2026-12-02
 
 ### Added

@@ -48,9 +48,9 @@ func TestL4TLSCaddyfile(t *testing.T) {
 	global, sites, _ := strings.Cut(cf, "\n}\n")
 	for _, want := range []string{
 		"\tlocal_certs\n\tskip_install_trust\n\tlayer4 {\n",
-		"\t\t# db, host port 7443\n\t\t:20001 {\n\t\t\troute {\n\t\t\t\ttls {\n\t\t\t\t\tconnection_policy {\n\t\t\t\t\t\tdefault_sni db.example.test\n\t\t\t\t\t\talpn stowage-no-alpn\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tproxy db:5432\n\t\t\t}\n\t\t}\n",
+		"\t\t# db, host port 7443\n\t\t:20001 {\n\t\t\troute {\n\t\t\t\ttls {\n\t\t\t\t\tconnection_policy {\n\t\t\t\t\t\tdefault_sni db.example.test\n\t\t\t\t\t\talpn stowage-no-alpn\n\t\t\t\t\t\tcurves " + frontCurves + "\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tproxy db:5432\n\t\t\t}\n\t\t}\n",
 		"\t\t:20002 {\n\t\t\t@stowage_allowed remote_ip 10.0.0.0/8 192.0.2.7\n\t\t\troute @stowage_allowed {\n\t\t\t\ttls {\n\t\t\t\t\tconnection_policy {\n\t\t\t\t\t\tdefault_sni app.example.test\n",
-		"\t\t\t\t\t\tdefault_sni admin.example.test\n\t\t\t\t\t\talpn stowage-no-alpn\n\t\t\t\t\t\tclient_auth {\n\t\t\t\t\t\t\tmode require_and_verify\n\t\t\t\t\t\t\ttrust_pool file " + clientCAPath + "\n",
+		"\t\t\t\t\t\tdefault_sni admin.example.test\n\t\t\t\t\t\talpn stowage-no-alpn\n\t\t\t\t\t\tcurves " + frontCurves + "\n\t\t\t\t\t\tclient_auth {\n\t\t\t\t\t\t\tmode require_and_verify\n\t\t\t\t\t\t\ttrust_pool file " + clientCAPath + "\n",
 		"\t\t:20004 {\n\t\t\troute {\n\t\t\t\tclose\n\t\t\t}\n\t\t}\n",
 	} {
 		if !strings.Contains(global, want) {
@@ -61,7 +61,7 @@ func TestL4TLSCaddyfile(t *testing.T) {
 		t.Error("a pass-through route reaches the front")
 	}
 	// One site per domain no HTTP route serves, once; the app's domain is the app route's site.
-	for d, n := range map[string]int{"\ndb.example.test {\n\trespond 404\n}\n": 1, "\nadmin.example.test {\n": 1, "\napp.example.test {\n": 1} {
+	for d, n := range map[string]int{"\ndb.example.test {\n" + curvesTLS + "\trespond 404\n}\n": 1, "\nadmin.example.test {\n": 1, "\napp.example.test {\n": 1} {
 		if c := strings.Count(sites, d); c != n {
 			t.Errorf("%q %d times, want %d:\n%s", d, c, n, sites)
 		}
@@ -72,7 +72,7 @@ func TestL4TLSCaddyfile(t *testing.T) {
 	if !strings.Contains(cf, "\t\t# admin, host port 9443\n\t\t:20003 {\n\t\t\troute {\n\t\t\t\tclose\n") || strings.Contains(cf, "trust_pool") {
 		t.Errorf("admin without a client CA:\n%s", cf)
 	}
-	if !strings.Contains(cf, "\ndb.example.test {\n\ttls "+frontTLS+"/cert.pem "+frontTLS+"/key.pem\n\trespond 404\n}\n") {
+	if !strings.Contains(cf, "\ndb.example.test {\n\ttls "+frontTLS+"/cert.pem "+frontTLS+"/key.pem {\n\t\tcurves "+frontCurves+"\n\t}\n\trespond 404\n}\n") {
 		t.Errorf("byo's site:\n%s", cf)
 	}
 	// No route the front terminates TLS on: no layer4 app.
@@ -90,10 +90,10 @@ func TestL4TLSFrontWithoutRoutes(t *testing.T) {
 	routes := []spec.L4Route{{Name: "db", Protocol: "tcp", Port: 7443, Upstream: "db:5432", TLS: &spec.L4TLS{DomainInput: "DB_DOMAIN"}}}
 	domains := map[string]string{"db": "db.example.test"}
 	for mode, want := range map[string][]string{
-		"acme":           {"\tcert_issuer acme {\n\t\tdisable_tlsalpn_challenge\n\t}\n\temail ops@example.test\n", "\ndb.example.test {\n\trespond 404\n}\n"},
-		"dns-cloudflare": {"\tdns cloudflare {env.CLOUDFLARE_API_TOKEN}\n", "\ndb.example.test {\n\trespond 404\n}\n"},
-		"byo":            {"\ndb.example.test {\n\ttls " + frontTLS + "/cert.pem " + frontTLS + "/key.pem\n\trespond 404\n}\n"},
-		"internal":       {"\tlocal_certs\n", "\ndb.example.test {\n\trespond 404\n}\n"},
+		"acme":           {"\tcert_issuer acme {\n\t\tdisable_tlsalpn_challenge\n\t}\n\temail ops@example.test\n", "\ndb.example.test {\n" + curvesTLS + "\trespond 404\n}\n"},
+		"dns-cloudflare": {"\tdns cloudflare {env.CLOUDFLARE_API_TOKEN}\n", "\ndb.example.test {\n" + curvesTLS + "\trespond 404\n}\n"},
+		"byo":            {"\ndb.example.test {\n\ttls " + frontTLS + "/cert.pem " + frontTLS + "/key.pem {\n\t\tcurves " + frontCurves + "\n\t}\n\trespond 404\n}\n"},
+		"internal":       {"\tlocal_certs\n", "\ndb.example.test {\n" + curvesTLS + "\trespond 404\n}\n"},
 	} {
 		cf := tlsCaddyfile(f, routes, mode, domains, acmeIssuer{Email: "ops@example.test"}, "443", false, func(string) string { return "" }, nil)
 		for _, w := range append(want, "\t\t\t\t\t\tdefault_sni db.example.test\n") {
@@ -101,7 +101,7 @@ func TestL4TLSFrontWithoutRoutes(t *testing.T) {
 				t.Errorf("%s: lacks %q:\n%s", mode, w, cf)
 			}
 		}
-		if _, sites, _ := strings.Cut(cf, "\n}\n"); strings.Count(sites, " {\n") != 1 {
+		if _, sites, _ := strings.Cut(cf, "\n}\n"); httpsSites(sites) != 1 {
 			t.Errorf("%s: want the L4 domain's site alone:\n%s", mode, sites)
 		}
 	}
@@ -579,7 +579,7 @@ func TestL4TLSClientAuthTakesTheClientCA(t *testing.T) {
 		t.Fatalf("%v\n%s", err, e.log)
 	}
 	cf, fc := e.file(Caddyfile), e.file(FrontCompose)
-	if !strings.Contains(cf, "default_sni db.example.com\n\t\t\t\t\t\talpn stowage-no-alpn\n\t\t\t\t\t\tclient_auth {") || strings.Contains(cf, "\t\t\t\tclose\n") {
+	if !strings.Contains(cf, "default_sni db.example.com\n\t\t\t\t\t\talpn stowage-no-alpn\n\t\t\t\t\t\tcurves "+frontCurves+"\n\t\t\t\t\t\tclient_auth {") || strings.Contains(cf, "\t\t\t\tclose\n") {
 		t.Errorf("Caddyfile:\n%s", cf)
 	}
 	if !strings.Contains(fc, "./"+ClientCADir+":"+clientCADir+":ro") {

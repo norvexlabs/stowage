@@ -1054,7 +1054,7 @@ func secretsCommand(name string, cmdFor func(args string) string, stdout io.Writ
 			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
 				if len(recipients) == 0 {
-					return refuse("", "--recipient is required: an age public key (age1…) the file is encrypted to; its private key stays off this machine")
+					return refuse("", "--recipient is required: an age public key (age1…, or post-quantum age1pq1…, never both kinds) the file is encrypted to; its private key stays off this machine")
 				}
 				raw, err := export(cmd, recipients)
 				if err != nil {
@@ -1079,7 +1079,7 @@ func secretsCommand(name string, cmdFor func(args string) string, stdout io.Writ
 				return nil
 			},
 		}
-		e.Flags().StringArrayVar(&recipients, "recipient", nil, "an age public key (age1…) the file is encrypted to (repeatable)")
+		e.Flags().StringArrayVar(&recipients, "recipient", nil, "an age public key (age1…, or post-quantum age1pq1…) the file is encrypted to (repeatable; never both kinds)")
 		e.Flags().StringVarP(&output, "output", "o", name+"-secrets.age", "the file written, never over another; - for standard output")
 		flags(e)
 		s.AddCommand(e)

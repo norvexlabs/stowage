@@ -66,6 +66,127 @@ Cloud alone proven.
    build carrying the package: repin it, then drop the raise), the `apk upgrade` and any module the
    release does not require it leaves to judge, base repins, and the findings with no fix yet.
 
+### Networking
+
+1. **The front's IPv6 apart from the VM link's IPv6**: `vm seed --ipv6` (and the provider's
+   `stowage_vm_seed.ipv6`) turns on two different things at once: IPv6 on the VM's primary link
+   (router advertisements, DHCPv6 solicit, the boot's wait for an IPv6 default route, `route6Watch`)
+   and `install --ipv6` (`seedSettings`: `st.IPv6 = c.IPv6`, IPv6 on the stack's default network).
+   The second needs no IPv6 on the link: the network's unique local subnet and Docker's ip6tables
+   DNAT serve an IPv6 client that reaches the VM over an overlay interface (a mesh VPN giving every
+   node an IPv6 address) with its own address. A VM on a cloud with no IPv6 on its NIC cannot
+   have it without the first: every boot holds the services up to `route6Bound` (60 s) for a route
+   that never comes, `status` warns for good, and the link solicits a router hourly. Without the
+   second, Docker's userland proxy hands every IPv6 client to the front from the bridge's IPv4
+   gateway, which a route's `allow_input` cannot name (found as a 403 to an overlay IPv6 client on a
+   Scaleway VM; the root's allow list is held to the overlay's ranges, rightly).
+   How: a seed setting for the stack's IPv6 of its own (`--front-ipv6`, or `--ipv6=link|stack|both`),
+   carried into `Settings.IPv6` without the link's; the provider's seed (or `stowage_vm_install`)
+   given the same attribute; `vm create` on a cloud with no IPv6 offered defaulting it on. Test: a VM
+   without link IPv6 whose front serves an IPv6 client of an overlay interface, the client's own
+   address the source the front's allow list judges, and no boot wait.
+
+### Cryptography — CNSA 1.0, post-quantum for what is stored
+
+The goal is to offer CNSA 1.0 (P-384, RSA ≥ 3072, SHA-384, AES-256; RFC 9151 for TLS) beside what
+Stowage does today, and post-quantum hybrids for what it stores encrypted.
+
+Sources:
+- CNSA 2.0, NSA, 2022;
+- the joint CISA/NIST/NSA post-quantum guidance, August 2023;
+- the NSA advisory PP-26-4956 and Executive Order 14412, which were not found publicly on
+  2026-12-03: link them before citing them.
+
+**Rule: additive only.** Every choice below adds an algorithm or a key beside today's and removes
+none. No client that connects today is refused, and no existing pin, archive, root or key changes.
+Ruled out, each by a probe below:
+- a P-384 leaf: a TLS 1.2 client offering only P-256 is refused, as its curve list also limits the
+  certificate's curve;
+- TLS 1.3 only;
+- dropping `sntrup761x25519` from SSH: an OpenSSH 9.0–9.8 client would fall from post-quantum to
+  classic;
+- `secp384r1mlkem1024`: Caddy 2.11.9's `curves` refuses the name, so the front would not start;
+- a forced ACME re-issue at upgrade: it runs into Let's Encrypt's duplicate-certificate limit.
+
+Each item's probe was run on 2026-12-03 against the pinned versions. The scripts are in the plan
+notes; each item's test turns the probe into a gate.
+
+1. **P-384 release signing and a key rotation.**
+   - **Evidence:**
+     - cosign v3.0.2 (`test/pins.sh`) signs with a P-384 key imported by `cosign import-key-pair`
+       (`generate-key-pair` makes P-256 only).
+     - Its bundle says `SHA2_384`, and the signature verifies with `openssl dgst -sha384` and fails
+       with `-sha256` (probed). That is the hash `signature.LoadDefaultVerifier` expects.
+     - `sigverify` already verifies P-384 and P-521 (`sigverify_test.go`).
+     - On Kubernetes, `k8sTrust` trusts only keys both the installer and the deployed release
+       list, so a rotation needs an overlap release.
+   - **How:**
+     - The signing docs: make a P-384 key (`openssl ecparam -name secp384r1 -genkey …`, then
+       `cosign import-key-pair`), and the four-step rotation:
+       1. a release listing the old and the new key, signed by the old;
+       2. every install upgrades to it;
+       3. the next release is signed by the new key;
+       4. a later release drops the old key.
+     - The refusal of an install that skipped step 1 names the release to upgrade to first.
+     - `testutil.NewKeySigner` defaults to P-384, keeping a P-256 case.
+     - P-256 keys stay supported; nothing is re-signed.
+   - **Test:**
+     - `make e2e` and the lifecycle suites with a P-384 key, signed by the real cosign (the
+       image path `cosign sign`, not only `sign-blob`);
+     - the rotation's steps on each shape;
+     - the skip refused with the named fix.
+2. **A P-384 root for the local CA (`--tls internal`) of a new install.**
+   - **Evidence:**
+     - Caddy makes its root and its intermediate with `keyutil.GenerateDefaultSigner` (P-256),
+       and re-makes the intermediate at each renewal.
+     - A root placed in `pki/authorities/local` is used as is (`frontCAWriteShell` relies on it).
+     - Probed: a P-384 root made with openssl, `cert_issuer internal { sign_with_root }` and the
+       default leaf give root (P-384, SHA-384) → leaf (P-256, signed with SHA-384), and every
+       client row of the front's key-exchange probe unchanged (`secp384r1` offered since 0.56.0).
+     - The root key already lives in the front's volume, so signing with it adds no exposure.
+   - **How:**
+     - A new install's root is P-384, made by Stowage and placed before the front's first start.
+     - `sign_with_root` is set only when the root is P-384.
+     - An existing root (installed, or restored from an export) is kept as it is and chains as
+       today. No rotation is forced; a rotation verb, if one is wanted, is a separate Could.
+     - Check every reader of the chain (`publish_ca`, the renewal note in `reconfig.go`, the
+       restore's intermediate removal) against an intermediate-less chain.
+   - **Test:**
+     - a new install's root is P-384 and its leaf chains to it with no intermediate;
+     - an install with a P-256 root, upgraded, keeps its root and chain;
+     - the export and the restore carry a P-384 root.
+3. **VM SSH: a P-384 host key beside ed25519.**
+   - **Evidence:**
+     - Kairos 4.8.0 sets its own sshd crypto, not OpenSSH's defaults
+       (`internal/kairos/testdata/kairos-init-v4.8.0-sshd.conf`):
+       - `KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,…,ecdh-sha2-nistp384,…`;
+       - `HostKeyAlgorithms` including `ecdsa-sha2-nistp384`.
+     - Probed with that config on OpenSSH 10.3:
+       - an ed25519-pinned default client uses ML-KEM;
+       - an OpenSSH 9.6-like client (no ML-KEM) uses `sntrup761x25519`;
+       - a CNSA-only client (`ecdh-sha2-nistp384`, `ecdsa-sha2-nistp384`) connects once a P-384
+         host key is served;
+       - `group1-sha1` is refused.
+     - `ssh-keygen -A` makes a P-256 ECDSA key, so today no P-384 host key exists.
+     - The provider refuses a `host-key --json` `public_key` that is not `ssh-ed25519`
+       (`terraform-provider-stowage/internal/installer/vm.go`, `RetireHostKey`), and it ignores
+       unknown fields.
+   - **How:**
+     - The OS bundle makes `/etc/ssh/ssh_host_ecdsa384_key` (`ssh-keygen -t ecdsa -b 384`),
+       persisted like the other host keys, and adds `HostKey` lines for it after ed25519 in
+       Stowage's drop-in.
+     - The kex list stays Kairos's. The one-time seed key stays ed25519: it is short-lived, and
+       `vm seed --json` and the provider read it.
+     - `host-key --json` keeps `public_key` (ed25519) and adds `public_key_p384`, so a P-384 pin
+       is the operator's choice.
+     - The provider's TODO gets the optional P-384 pin.
+   - **Test:**
+     - on a VM: an existing ed25519 pin still connects after the upgrade that adds the key;
+     - a P-384 pin connects;
+     - one probe per kex shows ML-KEM, sntrup761 and `ecdh-sha2-nistp384` accepted and
+       `group1-sha1` refused;
+     - `host-key --json` decoded by the provider unchanged.
+
 ### Blocked — upstream or accounts
 
 1. **Cloud images on AWS and Azure**: `ship` registers the `cloud_publish` images through

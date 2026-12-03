@@ -636,22 +636,10 @@ func tlsCaddyfile(f spec.Front, l4 []spec.L4Route, mode string, domains map[stri
 			addrs += ", " + d + ":" + public
 		}
 		fmt.Fprintf(&b, "\n# %s\n%s {\n", strings.Join(names, ", "), addrs)
-		tls := ""
-		if mode == "byo" {
-			tls = frontTLS + "/cert.pem " + frontTLS + "/key.pem"
-		}
 		// A client certificate is asked for a whole site: a route asking for one has its domain
 		// alone (routeDomains).
 		auth := len(routes) == 1 && routes[0].r.ClientAuth
-		switch {
-		case auth && clientCA:
-			if tls != "" {
-				tls += " "
-			}
-			fmt.Fprintf(&b, "\ttls %s{\n%s\t}\n", tls, clientAuth)
-		case tls != "":
-			fmt.Fprintf(&b, "\ttls %s\n", tls)
-		}
+		siteTLS(&b, mode, auth && clientCA)
 		if mode != "internal" {
 			fmt.Fprintf(&b, "\t%s\n", hsts)
 		}
@@ -688,12 +676,33 @@ func tlsCaddyfile(f spec.Front, l4 []spec.L4Route, mode string, domains map[stri
 	}
 	for _, d := range l4Order {
 		fmt.Fprintf(&b, "\n# the L4 routes %s' certificate\n%s {\n", strings.Join(l4Names[d], ", "), d)
-		if mode == "byo" {
-			fmt.Fprintf(&b, "\ttls %[1]s/cert.pem %[1]s/key.pem\n", frontTLS)
-		}
+		siteTLS(&b, mode, false)
 		b.WriteString("\trespond 404\n}\n")
 	}
 	return b.String()
+}
+
+// frontCurves are the key exchanges the front's TLS offers: Caddy's default three (the X25519 +
+// ML-KEM-768 hybrid, X25519, P-256), which must all stay (a client offering only one of them is
+// refused without it), and P-384 for a client held to CNSA's curve. Go picks among them in its
+// own order (post-quantum first), whatever the order here. Each is a name Caddy's curves
+// accepts: it refuses one it does not know, and the front then does not start.
+const frontCurves = "x25519mlkem768 x25519 secp256r1 secp384r1"
+
+// siteTLS writes a site's tls directive: byo's certificate files, the key exchanges, and the
+// client certificate when auth. The site's certificate keeps its source (the global issuer, or
+// byo's files) and Caddy's key type: a P-384 leaf would refuse a TLS 1.2 client offering P-256
+// alone, whose curves bound the certificate's too.
+func siteTLS(b *strings.Builder, mode string, auth bool) {
+	b.WriteString("\ttls ")
+	if mode == "byo" {
+		fmt.Fprintf(b, "%[1]s/cert.pem %[1]s/key.pem ", frontTLS)
+	}
+	fmt.Fprintf(b, "{\n\t\tcurves %s\n", frontCurves)
+	if auth {
+		b.WriteString(clientAuth)
+	}
+	b.WriteString("\t}\n")
 }
 
 // l4Closed is why the front closes an L4 route it terminates TLS on to every source, "" when it
@@ -757,7 +766,7 @@ func layer4(b *strings.Builder, l4 []spec.L4Route, get func(string) string, doma
 			if len(alpn) == 0 {
 				alpn = []string{noALPNMark}
 			}
-			fmt.Fprintf(b, "\t\t\t\t\t\talpn %s\n", strings.Join(alpn, " "))
+			fmt.Fprintf(b, "\t\t\t\t\t\talpn %s\n\t\t\t\t\t\tcurves %s\n", strings.Join(alpn, " "), frontCurves)
 			if r.TLS.ClientAuth {
 				fmt.Fprintf(b, "\t\t\t\t\t\tclient_auth {\n\t\t\t\t\t\t\tmode require_and_verify\n\t\t\t\t\t\t\ttrust_pool file %s\n\t\t\t\t\t\t}\n", clientCAPath)
 			}

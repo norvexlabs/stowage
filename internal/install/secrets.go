@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"filippo.io/age"
 	"filippo.io/age/armor"
@@ -86,24 +87,64 @@ func (in *Installer) exportSecrets(ctx context.Context, env *EnvFile) (*SecretsF
 	return f, nil
 }
 
-// parseRecipients reads age public keys, one each, that can encrypt one file together.
+// pqRecipientPrefix starts a post-quantum (ML-KEM-768 + X25519) age public key; a classic X25519
+// key starts age1 and not this.
+const pqRecipientPrefix = "age1pq1"
+
+// maxRecipientLen bounds one recipient, in bytes: a post-quantum key is 1959, a classic one 62.
+const maxRecipientLen = 2048
+
+// maxRecipientsBody is what the recipients take of a request at most: each at its longest,
+// JSON-escaped at its worst (6 bytes a byte: \u00XX). A request carrying them is sized from it,
+// so one within every field's limit is never refused for its size.
+const maxRecipientsBody = 6 * maxRecipients * maxRecipientLen
+
+// shownRecipient is a refused recipient, the i-th given (from 0), as a message names it. Only one
+// starting age1, a public key's form, shows, by its first 16 bytes; anything else may be an
+// identity pasted by mistake, whole or in part, and is named by its place and length alone.
+func shownRecipient(i int, s string) string {
+	switch {
+	case !strings.HasPrefix(s, "age1"):
+		return fmt.Sprintf("%d (%d bytes, not shown: it does not start age1)", i+1, len(s))
+	case len(s) <= 16:
+		return fmt.Sprintf("%q", s)
+	}
+	n := 16
+	for n > 0 && !utf8.RuneStart(s[n]) { // a character is shown whole or not at all
+		n--
+	}
+	return fmt.Sprintf("%q…", s[:n])
+}
+
+// parseRecipients reads age public keys, one each, that can encrypt one file together: classic
+// (age1…) or post-quantum (age1pq1…) keys, never both, as age refuses.
 func parseRecipients(list []string, max int) ([]age.Recipient, error) {
 	if len(list) == 0 || len(list) > max {
-		return nil, fmt.Errorf("recipients: 1 to %d age public keys (age1…)", max)
+		return nil, fmt.Errorf("recipients: 1 to %d age public keys (age1…, or post-quantum age1pq1…)", max)
 	}
 	var recips []age.Recipient
-	for _, s := range list {
+	var classic []string
+	for i, s := range list {
+		if len(s) > maxRecipientLen {
+			return nil, fmt.Errorf("recipient %s is over the %d bytes an age public key has at most", shownRecipient(i, s), maxRecipientLen)
+		}
 		if strings.ContainsAny(s, "\r\n#") {
-			return nil, fmt.Errorf("recipient %q: one age public key (age1…)", s)
+			return nil, fmt.Errorf("recipient %s: one age public key (age1…, or post-quantum age1pq1…)", shownRecipient(i, s))
 		}
 		r, err := age.ParseRecipients(strings.NewReader(s))
 		if err != nil || len(r) != 1 {
-			return nil, fmt.Errorf("recipient %q is not an age public key (age1…): an identity's (age-keygen -y prints it)", s)
+			return nil, fmt.Errorf("recipient %s is not an age public key (age1…, or post-quantum age1pq1…): an identity's (age-keygen -y prints it)", shownRecipient(i, s))
 		}
 		recips = append(recips, r[0])
+		if !strings.HasPrefix(s, pqRecipientPrefix) {
+			classic = append(classic, s)
+		}
 	}
 	// Some recipient types do not mix: a header for them all is what a file needs.
 	if _, err := age.Encrypt(io.Discard, recips...); err != nil {
+		if len(classic) > 0 && len(classic) < len(list) {
+			return nil, fmt.Errorf("recipients: post-quantum keys (age1pq1…) and classic ones cannot encrypt one file together, or it would be open to a quantum computer: replace %s with post-quantum keys (age-keygen -pq makes one), or give classic keys alone", strings.Join(classic, ", "))
+		}
 		return nil, fmt.Errorf("recipients: %w", err)
 	}
 	return recips, nil

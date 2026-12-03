@@ -77,7 +77,7 @@ func TestDomainsServeHTTPSFromLetsEncryptWithTheSafeDefaults(t *testing.T) {
 	if strings.Contains(cf, "redir") {
 		t.Errorf("a redirect of its own on port 443:\n%s", cf)
 	}
-	for _, want := range []string{"\thttp_port 80\n\thttps_port 443\n\tservers {\n\t\tprotocols h1 h2\n\t}\n\tcert_issuer acme\n\temail ops@example.com\n", "notes.example.com {\n\t" + hsts + "\n\treverse_proxy web:8080 {\n\t\tlb_try_duration 5s\n\t}\n}", "api.example.com {\n\t" + hsts + "\n"} {
+	for _, want := range []string{"\thttp_port 80\n\thttps_port 443\n\tservers {\n\t\tprotocols h1 h2\n\t}\n\tcert_issuer acme\n\temail ops@example.com\n", "notes.example.com {\n" + curvesTLS + "\t" + hsts + "\n\treverse_proxy web:8080 {\n\t\tlb_try_duration 5s\n\t}\n}", "api.example.com {\n" + curvesTLS + "\t" + hsts + "\n"} {
 		if !strings.Contains(cf, want) {
 			t.Errorf("Caddyfile lacks %q:\n%s", want, cf)
 		}
@@ -127,7 +127,7 @@ func TestCloudflareDNSGivesTheTokenToTheFrontNotTheStack(t *testing.T) {
 		}
 	}
 	caddy := e.file(Caddyfile)
-	for _, want := range []string{"\tcert_issuer acme {\n\t\tdns cloudflare {env.CLOUDFLARE_API_TOKEN}\n\t}\n\temail ops@example.com\n", "notes.example.com {\n\t" + hsts + "\n"} {
+	for _, want := range []string{"\tcert_issuer acme {\n\t\tdns cloudflare {env.CLOUDFLARE_API_TOKEN}\n\t}\n\temail ops@example.com\n", "notes.example.com {\n" + curvesTLS + "\t" + hsts + "\n"} {
 		if !strings.Contains(caddy, want) {
 			t.Errorf("Caddyfile lacks %q:\n%s", want, caddy)
 		}
@@ -315,7 +315,7 @@ func TestOwnCertificateIsCheckedAndCopiedIntoTheInstall(t *testing.T) {
 			t.Fatalf("%s: %v %v", name, st, err)
 		}
 	}
-	if cf := e.file(Caddyfile); !strings.Contains(cf, "notes.example.com {\n\ttls /data/stowage-tls/cert.pem /data/stowage-tls/key.pem\n\t"+hsts) {
+	if cf := e.file(Caddyfile); !strings.Contains(cf, "notes.example.com {\n\ttls /data/stowage-tls/cert.pem /data/stowage-tls/key.pem {\n\t\tcurves "+frontCurves+"\n\t}\n\t"+hsts) {
 		t.Errorf("Caddyfile:\n%s", cf)
 	}
 	// The front reads its copy in its own volume, which each start makes from the install's.
@@ -531,12 +531,12 @@ func TestRoutesOfOneDomainAreToldApartByTheirPaths(t *testing.T) {
 		}
 	}
 	cf := e.file(Caddyfile)
-	site := "\n# app, idp, admin\nnotes.example.com, notes.example.com:8443 {\n" +
+	site := "\n# app, idp, admin\nnotes.example.com, notes.example.com:8443 {\n" + curvesTLS +
 		"\t@stowage_path_2 path /idp/admin /idp/admin/*\n\thandle @stowage_path_2 {\n" +
 		"\t\troute {\n\t\t\trespond 403\n\t\t\treverse_proxy idp:5557 {\n\t\t\t\tlb_try_duration 5s\n\t\t\t}\n\t\t}\n\t}\n" +
 		"\t@stowage_path_1 path /idp /idp/*\n\thandle @stowage_path_1 {\n\t\treverse_proxy idp:5556 {\n\t\t\tlb_try_duration 5s\n\t\t}\n\t}\n" +
 		"\thandle {\n\t\treverse_proxy web:8080 {\n\t\t\tlb_try_duration 5s\n\t\t}\n\t}\n}\n"
-	api := "\n# api\napi.example.com, api.example.com:8443 {\n" +
+	api := "\n# api\napi.example.com, api.example.com:8443 {\n" + curvesTLS +
 		"\t@stowage_path_3 path /v2 /v2/*\n\thandle @stowage_path_3 {\n\t\treverse_proxy api:8000 {\n\t\t\tlb_try_duration 5s\n\t\t}\n\t}\n" +
 		"\thandle {\n\t\trespond 404\n\t}\n}\n"
 	if !strings.Contains(cf, site) || !strings.Contains(cf, api) || strings.Count(cf, "redir https://notes.example.com:8443{uri}") != 1 {
@@ -1272,7 +1272,7 @@ func TestARouteAskingForAClientCertificate(t *testing.T) {
 		b, _, _ := strings.Cut(after, "\n}\n")
 		return b
 	}
-	required := "\ttls {\n\t\tclient_auth {\n\t\t\tmode require_and_verify\n\t\t\ttrust_pool file /etc/caddy/client-ca/ca.pem\n\t\t}\n\t}\n"
+	required := "\ttls {\n\t\tcurves " + frontCurves + "\n\t\tclient_auth {\n\t\t\tmode require_and_verify\n\t\t\ttrust_pool file /etc/caddy/client-ca/ca.pem\n\t\t}\n\t}\n"
 	mounted := func(e *env) bool {
 		return strings.Contains(e.file(FrontCompose), "./"+ClientCADir+":/etc/caddy/client-ca:ro")
 	}
@@ -1301,7 +1301,7 @@ func TestARouteAskingForAClientCertificate(t *testing.T) {
 	if !strings.Contains(e.log.String(), "api refuse(s) everyone until --client-ca FILE") {
 		t.Errorf("log:\n%s", e.log)
 	}
-	if b := block(e, "notes.example.com"); !strings.Contains(b, "reverse_proxy") || strings.Contains(b, "tls") {
+	if b := block(e, "notes.example.com"); !strings.Contains(b, "reverse_proxy") || strings.Contains(b, "client_auth") || !strings.HasPrefix(b, curvesTLS) {
 		t.Errorf("app:\n%s", b)
 	}
 	// What is not a CA, PEM, alone is refused, and nothing is written.
@@ -1344,10 +1344,10 @@ func TestARouteAskingForAClientCertificate(t *testing.T) {
 	if err := e.install(func(o *Options) { o.TLS, o.Cert, o.Key = "byo", leaf, key }); err != nil {
 		t.Fatal(err)
 	}
-	if b := block(e, "api.example.com"); !strings.HasPrefix(b, "\ttls /data/stowage-tls/cert.pem /data/stowage-tls/key.pem {\n\t\tclient_auth {") || !mounted(e) {
+	if b := block(e, "api.example.com"); !strings.HasPrefix(b, "\ttls /data/stowage-tls/cert.pem /data/stowage-tls/key.pem {\n\t\tcurves "+frontCurves+"\n\t\tclient_auth {") || !mounted(e) {
 		t.Errorf("byo:\n%s", b)
 	}
-	if b := block(e, "notes.example.com"); !strings.HasPrefix(b, "\ttls /data/stowage-tls/cert.pem /data/stowage-tls/key.pem\n") {
+	if b := block(e, "notes.example.com"); !strings.HasPrefix(b, "\ttls /data/stowage-tls/cert.pem /data/stowage-tls/key.pem {\n\t\tcurves "+frontCurves+"\n\t}\n") {
 		t.Errorf("byo app:\n%s", b)
 	}
 	// A client CA emptied since is none: the route refuses everyone, the front serves the others.
@@ -1669,5 +1669,58 @@ func TestByoChecksTheDomainBeforeTheCertificate(t *testing.T) {
 	// A valid one: the certificate's error.
 	if err := e.install(func(o *Options) { tlsDomains(o); o.TLS, o.Cert, o.Key = "byo", missing, missing }); err == nil || strings.Contains(err.Error(), "is not a domain name") {
 		t.Errorf("%v", err)
+	}
+}
+
+// curvesTLS is a site's tls directive in a mode other than byo, without a client certificate.
+const curvesTLS = "\ttls {\n\t\tcurves " + frontCurves + "\n\t}\n"
+
+// httpsSites counts the Caddyfile sites served over HTTPS: a line opening a block at the top
+// level, but an http:// redirect site, which has no TLS.
+func httpsSites(cf string) int {
+	n := 0
+	for _, l := range strings.Split(cf, "\n") {
+		if strings.HasSuffix(l, " {") && !strings.HasPrefix(l, "\t") && !strings.HasPrefix(l, "#") && !strings.HasPrefix(l, "http://") {
+			n++
+		}
+	}
+	return n
+}
+
+// The front's key exchanges add P-384 to Caddy's default three and remove none. Each is among the
+// names Caddy 2.11.9's curves accepts (caddytls.SupportedCurves, copied here); that the front's
+// Caddy starts with them is the lifecycle suites' proof.
+func TestFrontCurvesAddP384ToCaddysDefaults(t *testing.T) {
+	t.Parallel()
+	caddyDefaults := []string{"x25519mlkem768", "x25519", "secp256r1"}
+	caddyNames := []string{"x25519mlkem768", "x25519", "secp256r1", "secp384r1", "secp521r1"}
+	got := strings.Fields(frontCurves)
+	for _, c := range append(caddyDefaults, "secp384r1") {
+		if !slices.Contains(got, c) {
+			t.Errorf("frontCurves %q lacks %s", frontCurves, c)
+		}
+	}
+	for _, c := range got {
+		if !slices.Contains(caddyNames, c) {
+			t.Errorf("frontCurves: %s is not a name Caddy's curves accepts", c)
+		}
+	}
+	// Every site, and every L4 route the front terminates TLS on, offers them; the byo files and
+	// a client certificate keep their place in the same directive.
+	domains := map[string]string{"app": "app.example.test", "db": "db.example.test", "mq": "app.example.test", "admin": "admin.example.test", "shut": "db.example.test"}
+	get := func(k string) string { return l4TLSValues[k] }
+	for _, c := range []struct{ mode, port string }{{"acme", "443"}, {"dns-cloudflare", "8443"}, {"byo", "8443"}, {"internal", "443"}} {
+		mode := c.mode
+		cf := tlsCaddyfile(l4TLSFront(), l4TLSRoutes(), mode, domains, acmeIssuer{}, c.port, true, get, nil)
+		global, sites, _ := strings.Cut(cf, "\n}\n")
+		if n, want := strings.Count(sites, "\t\tcurves "+frontCurves+"\n"), httpsSites(sites); n != want || n == 0 {
+			t.Errorf("%s: %d sites offer the curves, want all %d:\n%s", mode, n, want, sites)
+		}
+		if c.port != "443" && !strings.Contains(sites, "\nhttp://app.example.test {\n\tredir ") {
+			t.Errorf("%s on %s: no redirect site to tell apart:\n%s", mode, c.port, sites)
+		}
+		if n := strings.Count(global, "\t\t\t\t\t\tcurves "+frontCurves+"\n"); n != strings.Count(global, "default_sni ") || n == 0 {
+			t.Errorf("%s: %d L4 TLS routes offer the curves:\n%s", mode, n, global)
+		}
 	}
 }

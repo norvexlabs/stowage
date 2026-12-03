@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1250,5 +1252,66 @@ func TestTheDaemonRefusesAResetOfAnotherProject(t *testing.T) {
 	}
 	if n := len(e.docker.ran("compose")) + resetVolumeCalls(e); n != 0 {
 		t.Errorf("%d docker calls", n)
+	}
+}
+
+// Backups move to a post-quantum key without losing the archives written before: a restore given
+// the old identity and the new one, together, reads an archive of each kind; the new archive does
+// not open with the old identity alone.
+func TestBackupsMoveToAPostQuantumKeyAndBothKindsRestore(t *testing.T) {
+	t.Parallel()
+	e, d, _, old := backupVM(t)
+	pq, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.docker.answer = func(a string) ([]byte, bool, error) {
+		return []byte("api\nweb\npostgres\n"), strings.HasSuffix(a, "config --services"), nil
+	}
+	h := d.Handler()
+	var objs []string
+	for _, r := range []string{old.Recipient().String(), pq.Recipient().String()} {
+		req := validConfig(old)
+		req.Recipients = []string{r}
+		configure(t, d, req)
+		call(t, h, "POST", "/v1/backup", BackupRequest{}, nil)
+		if j := waitJob(t, h); j.State != "done" {
+			t.Fatalf("backup to %.10s…: %+v", r, j)
+		} else {
+			objs = append(objs, j.Target)
+		}
+	}
+	both := old.String() + "\n" + pq.String() + "\n"
+	for _, obj := range objs {
+		call(t, h, "POST", "/v1/restore", RestoreRequest{Object: obj, Identity: both, Confirm: &Version{"1.0.0", 1}}, nil)
+		if j := waitJob(t, h); j.State != "done" {
+			t.Errorf("%s with both identities: %+v", obj, j)
+		}
+	}
+	call(t, h, "POST", "/v1/restore", RestoreRequest{Object: objs[1], Identity: old.String(), Confirm: &Version{"1.0.0", 1}}, nil)
+	if j := waitJob(t, h); j.State != "failed" {
+		t.Errorf("the post-quantum archive opened with the old identity alone: %+v", j)
+	}
+}
+
+// The secrets export's request is sized from its recipients: sixteen at their longest, of a byte
+// JSON escapes as six, are read and refused for what they are; a body past the limit for its size.
+func TestTheSecretsExportsRequestFitsItsRecipients(t *testing.T) {
+	t.Parallel()
+	_, d, _, _ := backupVM(t)
+	h := d.Handler()
+	req := SecretsExportRequest{Recipients: slices.Repeat([]string{strings.Repeat("\x01", maxRecipientLen)}, maxRecipients)}
+	if raw, _ := json.Marshal(req); len(raw) <= 64<<10 || len(raw) > maxRecipientsBody+64<<10 {
+		t.Fatalf("the request is %d bytes: it proves nothing", len(raw))
+	}
+	var e errOf
+	if code := call(t, h, "POST", "/v1/secrets/export", req, &e); code != 400 || !strings.Contains(e.Error, "is not an age public key") {
+		t.Errorf("recipients at their worst: %d %s", code, e.Error)
+	}
+	over := strings.NewReader(`{"recipients":["` + strings.Repeat("a", maxRecipientsBody+64<<10) + `"]}`)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("POST", "http://host/v1/secrets/export", over))
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("a body past the limit: %d %s", w.Code, w.Body)
 	}
 }

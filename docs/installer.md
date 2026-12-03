@@ -698,7 +698,11 @@ refusal is the verb's Result.
   failed hook's message names `provision --set KEY=VALUE` and the keys it returned or declares.
   Any other input is changed by a re-run with `--set`, which brings the stack up again; the
   refusal names that command.
-- `secrets export --recipient age1…` (repeatable, 1 to 16 keys) writes the install's secrets for a
+- `secrets export --recipient age1…` (repeatable, 1 to 16 keys: classic `age1…` or post-quantum
+  `age1pq1…` keys, from `age-keygen` or `age-keygen -pq`, at most 2048 bytes each, never both
+  in one list: refused, naming the classic keys to replace; a refused key shows only when it
+  starts `age1`, by its first 16 bytes, and anything else, an identity pasted by mistake among
+  them, by its place and length alone) writes the install's secrets for a
   disaster recovery: the generated ones (a rotated secret's `KEY_NEXT` and `KEY_PREVIOUS` with
   them), the secret inputs (the Cloudflare token among them), what the provision hook returned
   (`provision.env`) and, for an install in the `internal` TLS mode, the front's local CA (its
@@ -1324,6 +1328,14 @@ refusal is the verb's Result.
   and given to the front's container as `CLOUDFLARE_API_TOKEN`; the project's services and the
   provision hook are not given it, though a stack that reads `.env` itself — an `env_file` or a
   mount of the install directory — sees it like every recorded value). HSTS is sent except with `internal`.
+  **Key exchanges**: in every TLS mode, each site and each L4 route the front terminates TLS on
+  offers `x25519mlkem768` (the X25519 + ML-KEM-768 post-quantum hybrid, chosen first by any
+  client offering it), `x25519`, `secp256r1` and `secp384r1` (for a client held to CNSA's P-384).
+  The certificate keeps Caddy's key type (ECDSA P-256), and TLS 1.2 and 1.3 and their cipher suites
+  keep Caddy's defaults, so a client the front served before is still served. A TLS 1.2 client
+  that accepts P-384 alone is not served: in TLS 1.2 its curves bound the certificate's too.
+  A client sending no server name, or one the front has no site for, is answered with Caddy's
+  defaults (without `secp384r1`).
   **Another ACME CA** (`acme` and `dns-cloudflare` alone): `--acme-ca URL` gives the ACME
   directory the front's certificates come from instead of Let's Encrypt's — a private CA's
   (step-ca, Pebble), another public one's — and `--acme-ca-root FILE` the root, PEM CA

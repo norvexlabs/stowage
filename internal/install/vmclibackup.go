@@ -148,7 +148,7 @@ func backupCommand(c *hostClient, name string, stdout, stderr io.Writer) *cobra.
 	cf := config.Flags()
 	cf.StringVar(&dest, "destination", "", "where backups go: a remote of the rclone config and a path, remote:path")
 	cf.StringVar(&rcloneFile, "rclone-config", "", "the rclone config defining the destination's remote and credentials: a file, or - for standard input")
-	cf.StringArrayVar(&recipients, "recipient", nil, "an age public key (age1…) backups are encrypted to (repeatable; replaces the list)")
+	cf.StringArrayVar(&recipients, "recipient", nil, "an age public key (age1…, or post-quantum age1pq1…) backups are encrypted to (repeatable, never both kinds; replaces the list)")
 	cf.IntVar(&retention, "retention-days", defaultRetentionDays, fmt.Sprintf("delete a profile's backups older than this after each backup; 0 keeps them all (at most %d)", maxRetentionDays))
 	cf.StringVar(&schedule, "schedule", defaultBackupSchedule, "when the scheduled backup runs: a systemd calendar event")
 	cf.StringVar(&profile, "profile", "", "the profile a scheduled backup takes (default: the release's default profile)")
@@ -213,7 +213,7 @@ func backupCommand(c *hostClient, name string, stdout, stderr io.Writer) *cobra.
 	rf.StringVar(&run.Profile, "profile", "", "the profile to take (default: the settings', else the release's default)")
 	rf.BoolVar(&run.IfConfigured, "if-configured", false, "without backup settings, do nothing rather than fail (the timer's run)")
 	rf.StringVar(&output, "output", "", "stream the backup out as one archive, to this file or - for standard output, rather than to the destination or the host's directory; no settings needed, and none kept")
-	rf.StringArrayVar(&run.Recipients, "recipient", nil, "with --output: an age public key (age1…) to encrypt the backup to (repeatable; default: the settings' recipients)")
+	rf.StringArrayVar(&run.Recipients, "recipient", nil, "with --output: an age public key (age1…, or post-quantum age1pq1…) to encrypt the backup to (repeatable, never both kinds; default: the settings' recipients)")
 	rf.BoolVar(&asJSON, "json", false, "with --output: print, on standard error, one JSON line naming the backup: its object, the archive's sha256 and bytes, and its release")
 
 	var exportTo string

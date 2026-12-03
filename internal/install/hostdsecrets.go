@@ -50,7 +50,7 @@ type SecretsExport struct {
 
 func (h *Hostd) exportSecrets(w http.ResponseWriter, r *http.Request) {
 	var req SecretsExportRequest
-	if err := decodeBody(r, &req); err != nil {
+	if err := decodeBodyUpTo(w, r, &req, maxRecipientsBody+64<<10); err != nil {
 		replyErr(w, err)
 		return
 	}

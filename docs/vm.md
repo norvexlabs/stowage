@@ -1398,7 +1398,12 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   read of the settings), `rclone_config` (the rclone config file's text,
   at most 32 KiB: the destination's credentials; `-` reads it from standard input; never shown —
   `backup config` and its JSON say only that it is set), `recipients` (1 to 16 age public keys,
-  `age1…`, X25519 or post-quantum, one per flag; given, they replace the list), `retention_days`
+  `age1…`, X25519 or post-quantum `age1pq1…`, at most 2048 bytes each, one per flag, never
+  both in one list: refused when
+  given, naming the classic keys to replace; given, they replace the list. To move to
+  post-quantum keys: `age-keygen -pq`, then `backup config --recipient age1pq1…`; the archives
+  written before stay readable with the old identity, so keep it, and give `restore` both
+  identities in one file, which reads an archive of either kind), `retention_days`
   (default 30; 0 keeps every backup; at most 3650), `schedule` (a systemd calendar event, checked
   with `systemd-analyze calendar`, without `%` or `\`; default `*-*-* 03:00:00 UTC`), `profile`
   (one of the release's, default its `default_profile`) and `keep_local` (`--keep-local N`, 1 to

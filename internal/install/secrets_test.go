@@ -141,6 +141,8 @@ func TestSecretsExportRefusals(t *testing.T) {
 	if err := e.install(nil); err != nil {
 		t.Fatal(err)
 	}
+	pq, _ := age.GenerateHybridIdentity()
+	classic, _ := age.GenerateX25519Identity()
 	for _, c := range []struct {
 		list []string
 		want string
@@ -149,6 +151,16 @@ func TestSecretsExportRefusals(t *testing.T) {
 		{[]string{"age1nope"}, `recipient "age1nope" is not an age public key`},
 		{[]string{"a\nb"}, "one age public key"},
 		{strings.Fields(strings.Repeat("x ", 17)), "recipients: 1 to 16"},
+		{[]string{pq.Recipient().String(), classic.Recipient().String()}, "replace " + classic.Recipient().String() + " with post-quantum keys"},
+		{[]string{"age1pq1" + strings.Repeat("q", maxRecipientLen-6)}, `recipient "age1pq1qqqqqqqqq"… is over the 2048 bytes an age public key has at most`},
+		{[]string{strings.Repeat("x", maxRecipientLen+1)}, "recipient 1 (2049 bytes, not shown: it does not start age1) is over the 2048 bytes"},
+		// A character past the 16th byte's boundary is left out whole.
+		{[]string{"age1x" + strings.Repeat("é", 7)}, `recipient "age1xééééé"… is not an age public key`},
+		// Shown whole up to 16 bytes, cut past them.
+		{[]string{"age1" + strings.Repeat("x", 12)}, `recipient "age1xxxxxxxxxxxx" is not an age public key`},
+		{[]string{"age1" + strings.Repeat("x", 13)}, `recipient "age1xxxxxxxxxxxx"… is not an age public key`},
+		// At the cap the key is read, and refused for what it is, not for its length.
+		{[]string{"age1pq1" + strings.Repeat("q", maxRecipientLen-7)}, "is not an age public key"},
 	} {
 		if _, err := e.installer(nil).ExportSecrets(c.list); err == nil || !strings.Contains(err.Error(), c.want) || !isRefused(err) {
 			t.Errorf("%q: %v", c.list, err)
@@ -451,6 +463,52 @@ func TestAFailedFirstWriteRemovesItsRecords(t *testing.T) {
 	for _, f := range []string{madeAgainFile, restoreAwaitedFile} {
 		if fileExists(filepath.Join(e.dir, f)) {
 			t.Errorf("%v: %s is left", err, f)
+		}
+	}
+}
+
+// The secrets export takes post-quantum keys (age1pq1…), alone or several together, and the
+// identity of each opens it.
+func TestTheSecretsExportTakesPostQuantumKeys(t *testing.T) {
+	t.Parallel()
+	a, _ := age.GenerateHybridIdentity()
+	b, _ := age.GenerateHybridIdentity()
+	enc, err := encryptSecrets(&SecretsFile{Project: "notes", Secrets: map[string]string{"SESSION_SECRET": "x"}}, "notes-stow", []string{a.Recipient().String(), b.Recipient().String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []age.Identity{a, b} {
+		r, err := age.Decrypt(armor.NewReader(bytes.NewReader(enc)), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plain, _ := io.ReadAll(r); !bytes.Contains(plain, []byte("SESSION_SECRET: x")) {
+			t.Errorf("decrypted %q", plain)
+		}
+	}
+}
+
+// An identity given as a recipient by mistake, whole or in part, is refused without any of it in
+// the message: the message reaches the terminal, the logs and the host's journal.
+func TestAnIdentityGivenAsARecipientIsNotEchoed(t *testing.T) {
+	t.Parallel()
+	classic, _ := age.GenerateX25519Identity()
+	pq, _ := age.GenerateHybridIdentity()
+	for _, id := range []string{classic.String(), pq.String()} {
+		body := id[strings.LastIndex(id, "-")+1:] // "1" and the key
+		for _, given := range []string{id, id + "\n", body, "KEY-" + body, body[1:], id + id} {
+			_, err := parseRecipients([]string{classic.Recipient().String(), given}, maxRecipients)
+			if err == nil {
+				t.Fatalf("%.6s… taken as a recipient", given)
+			}
+			if !strings.Contains(err.Error(), "recipient 2 (") || !strings.Contains(err.Error(), "not shown") {
+				t.Errorf("not named by its place: %v", err)
+			}
+			for i := 1; i+6 <= len(body); i++ {
+				if strings.Contains(err.Error(), body[i:i+6]) {
+					t.Fatalf("the message carries the key's %q: %v", body[i:i+6], err)
+				}
+			}
 		}
 	}
 }

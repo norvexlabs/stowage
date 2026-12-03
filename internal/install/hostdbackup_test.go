@@ -333,6 +333,11 @@ func TestBackupConfigIsValidatedKeptAndMasked(t *testing.T) {
 		"two keys in one": {func(r *BackupConfigRequest) {
 			r.Recipients = []string{key.Recipient().String() + "\n" + other.Recipient().String()}
 		}, "one age public key"},
+		// Refused when the settings are given, not at the scheduled run; the classic key is named.
+		"classic beside post-quantum": {func(r *BackupConfigRequest) {
+			pq, _ := age.GenerateHybridIdentity()
+			r.Recipients = []string{pq.Recipient().String(), key.Recipient().String()}
+		}, "replace " + key.Recipient().String() + " with post-quantum keys (age-keygen -pq makes one)"},
 		"a negative retention": {func(r *BackupConfigRequest) { r.RetentionDays = ptr(-1) }, "retention_days -1"},
 		"a retention too long": {func(r *BackupConfigRequest) { r.RetentionDays = ptr(maxRetentionDays + 1) }, "retention_days 3651"},
 		"a percent schedule":   {func(r *BackupConfigRequest) { r.Schedule = ptr("daily %H") }, "without %"},
@@ -1807,5 +1812,53 @@ func TestVMStatusSaysMadeAgain(t *testing.T) {
 	var st Status
 	if code := call(t, daemon(e, &fakeHost{}).Handler(), "GET", "/v1/status", nil, &st); code != 200 || !st.MadeAgain || !st.RestoreAwaited {
 		t.Errorf("%d %+v", code, st)
+	}
+}
+
+// Settings within every field's limit are never refused for the request's size: sixteen
+// post-quantum keys and an rclone config at its limit, of a byte JSON escapes as six, are taken;
+// a body past the limit is refused for its size.
+func TestBackupSettingsAtEveryLimitFitTheirRequest(t *testing.T) {
+	t.Parallel()
+	_, d, _, key := backupVM(t)
+	req := validConfig(key)
+	req.Recipients = nil
+	for range maxRecipients {
+		pq, err := age.GenerateHybridIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Recipients = append(req.Recipients, pq.Recipient().String())
+	}
+	conf := rcloneConf + "#" + strings.Repeat("\x01", maxRcloneConfig-len(rcloneConf)-1) // one comment line
+	req.RcloneConfig = ptr(conf)
+	if raw, _ := json.Marshal(req); len(raw) < 6*maxRcloneConfig-4<<10 {
+		t.Fatalf("the request is %d bytes: short of the rclone config's worst escaping, it proves nothing", len(raw))
+	}
+	configure(t, d, req)
+	h := d.Handler()
+	var started JobStarted
+	if code := call(t, h, "POST", "/v1/backup/verify", req, &started); code != 202 {
+		t.Fatalf("verify: %d", code)
+	}
+	waitJob(t, h) // the job ends before the test's directory goes
+	// Recipients at their longest, of a byte JSON escapes as six, beside that config: the body
+	// is read, and each is refused for what it is.
+	req.Recipients = slices.Repeat([]string{strings.Repeat("\x01", maxRecipientLen)}, maxRecipients)
+	if raw, _ := json.Marshal(req); len(raw) < maxBackupRequest-65<<10 {
+		t.Fatalf("the request is %d bytes: short of the worst escaping, it proves nothing", len(raw))
+	}
+	var e errOf
+	if code := call(t, h, "POST", "/v1/backup/config", req, &e); code != 400 || !strings.Contains(e.Error, "recipient 1 (2048 bytes, not shown: it does not start age1) is not an age public key") {
+		t.Errorf("recipients at their worst: %d %s", code, e.Error)
+	}
+	for _, path := range []string{"/v1/backup/config", "/v1/backup/verify", "/v1/backup"} {
+		over := strings.NewReader(`{"rclone_config":"` + strings.Repeat("#", maxBackupRequest) + `"}`)
+		r := httptest.NewRequest("POST", "http://host"+path, over)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("%s with a body past %d bytes: %d %s", path, maxBackupRequest, w.Code, w.Body)
+		}
 	}
 }

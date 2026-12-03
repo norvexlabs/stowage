@@ -59,7 +59,12 @@ const (
 	defaultRetentionDays  = 30
 	maxRetentionDays      = 3650
 	maxRecipients         = 16
-	maxRcloneConfig       = 32 << 10 // within a request body's 64 KiB
+	maxRcloneConfig       = 32 << 10
+	// maxBackupRequest bounds a request carrying backup settings or recipients: the rclone config
+	// at its longest, JSON-escaped at its worst (6 bytes a byte: \u00XX), the recipients
+	// (maxRecipientsBody), and the other fields' 64 KiB. A request within every field's limit is
+	// never refused for its size; one past it is refused before it is read whole.
+	maxBackupRequest = 6*maxRcloneConfig + maxRecipientsBody + 64<<10
 	// backupTimeout bounds a backup (dump, upload, check and pruning); rcloneTimeout one of the
 	// runner's short calls (list, verify).
 	backupTimeout = time.Hour
@@ -566,7 +571,7 @@ func (h *Hostd) backupConfig(w http.ResponseWriter, r *http.Request) {
 
 func (h *Hostd) setBackupConfig(w http.ResponseWriter, r *http.Request) {
 	var req BackupConfigRequest
-	if err := decodeBody(r, &req); err != nil {
+	if err := decodeBodyUpTo(w, r, &req, maxBackupRequest); err != nil {
 		replyErr(w, err)
 		return
 	}
@@ -1030,7 +1035,7 @@ func within(dest, name string) string {
 
 func (h *Hostd) startBackup(w http.ResponseWriter, r *http.Request) {
 	var req BackupRequest
-	if err := decodeBody(r, &req); err != nil {
+	if err := decodeBodyUpTo(w, r, &req, maxBackupRequest); err != nil {
 		replyErr(w, err)
 		return
 	}
@@ -1857,7 +1862,7 @@ func verifyProbe(name string) string { return name + "-verify.txt" }
 // and writable (the job's result says so); failed, its error says why.
 func (h *Hostd) verifyBackup(w http.ResponseWriter, r *http.Request) {
 	var req BackupConfigRequest
-	if err := decodeBody(r, &req); err != nil {
+	if err := decodeBodyUpTo(w, r, &req, maxBackupRequest); err != nil {
 		replyErr(w, err)
 		return
 	}
