@@ -85,6 +85,24 @@ Cloud alone proven.
    given the same attribute; `vm create` on a cloud with no IPv6 offered defaulting it on. Test: a VM
    without link IPv6 whose front serves an IPv6 client of an overlay interface, the client's own
    address the source the front's allow list judges, and no boot wait.
+2. **A local CA named for its install (0.57.0)**: Windows' chain engine refuses a leaf
+   (`TRUST_E_CERT_SIGNATURE`) when it trusts another root of the same name, even with the
+   install's own root handed to it as an anchor and every key identifier right; Linux, macOS and
+   FreeBSD clients are not affected. Such a root is common: anyone who ran `caddy trust`, or trusts
+   another install's CA. `--tls internal`'s names are not unique per install: a root Caddy made
+   (P-256, before 0.56.0) and its intermediate carry Caddy's defaults ("Caddy Local Authority - <year>
+   ECC Root", "… ECC Intermediate"); a root Stowage makes (P-384, 0.56.0) is "<name> Local
+   Authority - <year> ECC P-384 Root", the same for every install of the project that year.
+   - How: a new root's name carries something unique to it and stable for its life (e.g. its key
+     identifier's first bytes); Caddy's `pki { ca local { root_cn … intermediate_cn … } }` names
+     an intermediate it makes (probe: is a kept P-256 root's intermediate, which Caddy renews on
+     its own, renamed at its next renewal, and does the chain still verify everywhere). A kept
+     root keeps its name: renaming it is a new root, which every client trusting it would have to
+     trust again — decide whether an opt-in rotation is offered, and how `status` names a root
+     still on Caddy's default name.
+   - Test: two installs' roots differ in name; a Windows client trusting another root of the
+     default name connects (the reporter's smoke: rustls-platform-verifier on Windows 11, the
+     install's root an extra anchor); a kept root and its clients unchanged across the upgrade.
 
 ### Cryptography — CNSA 1.0, post-quantum for what is stored
 
@@ -115,6 +133,37 @@ notes; each item's test turns the probe into a gate.
    install to cross the overlap release, which an install that skipped it is refused toward, named
    (0.56.0). Signing each release with both keys for a window (`signing.key` taking a list) lets
    any install take it directly; the verifier already accepts any trusted key's signature.
+
+### Operator tooling — a deploy tool over the OpenTofu provider
+
+An operator's deploy tool (or a CI job) pins releases in OpenTofu roots that use the provider. It
+needs from Stowage, without a project's checkout or a running install, what the provider would
+otherwise learn too late (at plan time).
+
+1. **`stowage resolve`: a version to its installer's digest, its signature checked.**
+   `stowage resolve <prefix>/<name>-installer <version> --key FILE [--key FILE]… [--channel C]
+   [--revision N] [--registry-ca FILE] [--allow-yanked] --json`: no `-C`, no install.
+   - Looks up the release of that version on the channel (latest revision, or `--revision`),
+     checks its signature against the given keys only (`internal/sigverify`, as the installer and
+     the provider do) and that its manifest names this installer.
+   - Authenticates as the other registry verbs do (the docker config, their environment); never a
+     secret on the command line.
+   - Prints one object: `{format, name, release: {version, revision}, channel, installer
+     (<prefix>/<name>-installer@sha256:…), stowage_version, signed_by, yanked}`; `signed_by` is
+     `sha256:<hex>` of the matching key's DER public key (`openssl pkey -pubin -outform DER |
+     sha256sum` reproduces it).
+   - Exit `0` resolved and verified; `1` failed (network, registry, malformed release); `3`
+     refused, the reason named: no signature from a given key, no such version or not on the
+     channel, a version the scheme refuses, yanked without `--allow-yanked`.
+   - Docs: a row and a section in machine-interface.md, README's command table. Tests: e2e of a
+     signed release resolving, one signed by another key refused (3), a yanked one refused.
+   - Today `releases` checks no signature and `verify` needs the project; `updates --json` needs
+     an install. Tools copy a registry client and pin a digest nothing has checked.
+2. **`stowage_version` in `vm seed --json`**: the Stowage that built the OS the seed's VM runs
+   once its first boot has installed, as `describe --json` gives it. A root then gates a verb by
+   version (`ssh-allow` needs an OS built by 0.50.0 or later) from the provider's `stowage_vm_seed`
+   instead of an input the operator could set wrong. Docs: the seed object in vm-create.md. Test:
+   a release's seed prints its builder's version.
 
 ### Blocked — upstream or accounts
 
