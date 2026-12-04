@@ -127,7 +127,7 @@ func TestTheCloudConfigServesTheSeedHostKeyUntilTheInstall(t *testing.T) {
 	if files.If != before || len(files.Files) != 2 ||
 		files.Files[0] != (cloudFile{Path: "/run/notes-seed-host-key", Permissions: 0o600, Content: string(m.HostKey)}) ||
 		files.Files[1].Path != "/etc/ssh/sshd_config.d/01-notes-seed-host-key.conf" ||
-		!strings.Contains(files.Files[1].Content, "\nHostKey /run/notes-seed-host-key\nHostKey /etc/ssh/ssh_host_ed25519_key\n") {
+		!strings.HasSuffix(files.Files[1].Content, "pins, served until the install.\nHostKey /run/notes-seed-host-key\n") || strings.Count(files.Files[1].Content, "HostKey") != 1 {
 		t.Errorf("the key's step: %+v", files)
 	}
 	if r := st["notes: sshd with the one-time host key"]; r.If != before || len(r.Commands) != 1 || r.Commands[0] != sshdReload {

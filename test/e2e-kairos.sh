@@ -123,8 +123,8 @@ docker cp "$ctr:/usr/lib/systemd/system/notes-tune.service" "$WORK/tune.service"
 	fail "the bundle does not tune the network at boot"
 [[ $(docker cp "$ctr:/usr/lib/systemd/system/multi-user.target.wants/notes-tune.service" - | tar -tvf - 2>/dev/null) == *"-> /usr/lib/systemd/system/notes-tune.service"* ]] ||
 	fail "the tuning unit is not enabled"
-# Nothing of the bundle's own in Kairos's persistent /etc/systemd and /etc/ssh but the SSH Include.
-own=$(docker export "$ctr" | tar -t | grep -E '^etc/(systemd|ssh)/.*notes' | grep -vx 'etc/ssh/sshd_config.d/00-notes-hardening.conf' || true)
+# Nothing of the bundle's own in Kairos's persistent /etc/systemd and /etc/ssh but the SSH Includes.
+own=$(docker export "$ctr" | tar -t | grep -E '^etc/(systemd|ssh)/.*notes' | grep -vxE 'etc/ssh/sshd_config\.d/(00-notes-hardening|90-notes-hostkeys)\.conf' || true)
 [[ -z $own ]] || fail "the bundle ships files of its own in Kairos's persistent /etc: $own"
 docker cp "$ctr:/usr/sbin/ethtool" "$WORK/ethtool" || fail "the bundle has no ethtool"
 docker cp "$ctr:/usr/share/notes-preload" "$WORK/preload"

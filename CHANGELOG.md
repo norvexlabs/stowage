@@ -27,9 +27,17 @@ follow [SemVer](https://semver.org/).
   P-256, so a TLS 1.2 client offering P-256 alone still connects, and OpenSSL verifies the
   chain even when offering P-256 and SHA-256 signatures alone. An install in the `internal` mode
   restarts its front once at the upgrade: its configuration changes form, not what it does.
+- The VM serves a P-384 SSH host key beside its ed25519 one, made at its first boot on this
+  release and kept from then on, so a client held to CNSA's algorithms connects. `vm host-key
+  --json` and `host-key --json` give it as `public_key_p384`, `known_hosts_line_p384` and
+  `fingerprint_p384`: a P-384 pin is the operator's choice. Every key the VM served before is
+  still served, an ed25519 pin is unchanged, and the seed's one-time key stays ed25519.
 
 ### Fixed
 
+- `vm host-key` and `host-key` on a VM whose own ed25519 public key file holds no key are refused
+  before anything changes, naming the command that writes it again; they retired the one-time key
+  first, then failed, leaving no key to reach the VM by.
 - The installer check `ship` and `promote` print did not work for a P-384 or P-521 key: cosign's
   `verify` checks SHA-256 unless told, and refused the signature. It now names the key's hash
   (`--signature-digest-algorithm sha384`, `sha512`), and the docs' hand checks do too.

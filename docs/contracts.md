@@ -189,7 +189,8 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   `ssh.service.d` and `ssh.socket.d`'s `10-<name>-live.conf`), the links enabling them
   (`/usr/lib/systemd/system/multi-user.target.wants`, `getty.target.wants`), its networkd file and
   its SSH settings are in `/usr/lib`, which leaves with the image; only the alias
-  `vmtoolsd.service`, the masks below and the SSH `Include` are in `/etc`, each the same in every
+  `vmtoolsd.service`, the masks below and the two SSH `Include`s (`00-<name>-hardening.conf`,
+  `90-<name>-hostkeys.conf`) are in `/etc`, each the same in every
   release. `/system/oem/02_<name>_retire.yaml` parks (moves) what earlier bundles shipped there —
   the units by name, the links enabling them, the `ssh` units' drop-ins, Docker's
   `after-nftables.conf` when it is theirs (its content), `/etc/systemd/network/00-<name>-sriov.network`
@@ -230,8 +231,9 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
     services' nftables tables the last start loaded, at each boot before Docker: `<short>-stow
     tables-boot`; see "A service's nftables table" ([host](host.md)) under the installer),
     `<name>-ssh.service` (once `ssh-allow set` recorded SSH's sources, at each boot after the
-    cloud-config's stage: `<short>-stow ssh-boot`; see `ssh-allow` ([vm](vm.md))) and
-    `<name>-backup.timer` (not enabled: the host daemon starts it) with `<name>-backup.service` (the
+    cloud-config's stage: `<short>-stow ssh-boot`; see `ssh-allow` ([vm](vm.md))),
+    `<name>-sshd-hostkeys.service` (the SSH host keys, at each boot before sshd: see the SSH
+    bullet below) and `<name>-backup.timer` (not enabled: the host daemon starts it) with `<name>-backup.service` (the
     scheduled backup); see "The installer
     on the Kairos VM" below;
   - Kairos's `/system/oem/08_grub.yaml` (its GRUB boot assessment) without the step that marks
@@ -281,7 +283,23 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
     it by key: a cloud's datasource writes its metadata's SSH keys for root); the build fails when
     that drop-in no longer sets `AllowTcpForwarding no`, and when sshd's effective settings
     (`sshd -T`) are not `PermitRootLogin no`, `AllowTcpForwarding no`, `MaxAuthTries 4`,
-    `PasswordAuthentication no`, `KbdInteractiveAuthentication no` and `PubkeyAuthentication yes`, naming the setting and the value it found; kairos-init's CIS hardening step is not run (its shell umask,
+    `PasswordAuthentication no`, `KbdInteractiveAuthentication no` and `PubkeyAuthentication yes`, naming the setting and the value it found;
+    the SSH host keys: the system's own, which Kairos makes at the first boot (ed25519 and RSA; a
+    P-256 key a VM holds is kept), and a P-384 key
+    (`/etc/ssh/ssh_host_ecdsa384_key`) that `<name>-sshd-hostkeys.service` makes beside them once,
+    kept from then on, so a client held to CNSA's algorithms connects (a key never replaced: one
+    whose public half is lost gets it back from the private key); at each boot before sshd it
+    lists the key files there in `/run/<name>-sshd-hostkeys.conf`, which
+    `/etc/ssh/sshd_config.d/90-<name>-hostkeys.conf` includes, read after the seed's one-time
+    key's drop-in so that key is served first while it is there (a key file absent, or one
+    `ssh-keygen -y` cannot read, is left out, so sshd logs no error; a P-384 key it cannot read is
+    not replaced; its public half, absent or of another key, is written again from the private
+    key, the key left out when it cannot be; a release without
+    the list, after a rollback, leaves sshd its default keys); a P-384 key it cannot make or read
+    fails the unit, the others listed; the system's own keys are made by Kairos's
+    `/system/oem/08_ssh.yaml` in its `initramfs` stage, before this unit, the build checking that
+    file by its sha256; the build fails when sshd does
+    not offer `ecdsa-sha2-nistp384` host keys and the `ecdh-sha2-nistp384` key exchange; kairos-init's CIS hardening step is not run (its shell umask,
     password ageing and lockout would reach the install's files and the operator's account), the
     build failing when its module blocklist (`/etc/modprobe.d/cis-blocklist.conf`) or a umask of
     027 (`/etc/profile`, `/etc/profile.d`, `/etc/bash.bashrc`, `/etc/login.defs`) is there; an

@@ -107,6 +107,11 @@ func TestTheImagesSSHSettingsHoldOverKairosInits(t *testing.T) {
 	if !strings.Contains(string(df), "printf '"+include+"\\n' > /etc/ssh/sshd_config.d/00-notes-hardening.conf") {
 		t.Fatal("the image no longer includes its /usr drop-ins first: this test reads them in an order sshd does not")
 	}
+	// The host keys' list, read last: after the seed's one-time key's drop-in (01-), which names
+	// that key first so sshd serves it while it is there.
+	if !strings.Contains(string(df), "printf 'Include /run/notes-sshd-hostkeys.conf\\n' > /etc/ssh/sshd_config.d/90-notes-hostkeys.conf") {
+		t.Error("the image does not include the host keys' list after the seed's drop-in")
+	}
 	effective := map[string]string{}
 	var read func(map[string][]byte)
 	read = func(d map[string][]byte) {
@@ -138,6 +143,39 @@ func TestTheImagesSSHSettingsHoldOverKairosInits(t *testing.T) {
 		kw, want, _ := strings.Cut(string(a[1]), " ")
 		if got := effective[kw]; got != want {
 			t.Errorf("the build asserts sshd's %s is %q, the drop-ins give %q", kw, want, got)
+		}
+	}
+	// The build's check that sshd offers P-384 host keys and key exchange, run by a shell: it takes
+	// the drop-ins' values and refuses a list without them.
+	loop := regexp.MustCompile(`(?s)    for a in 'hostkeyalgorithms .*?done;`).Find(df)
+	if loop == nil {
+		t.Fatal("the build no longer asserts sshd offers P-384 host keys and key exchange")
+	}
+	check := func(hostKeys, kex string) string {
+		k := t.TempDir()
+		if err := os.WriteFile(filepath.Join(k, "effective"), []byte("hostkeyalgorithms "+hostKeys+"\nkexalgorithms "+kex+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command("sh", "-c", `fail() { echo "$*"; exit 1; }; k=`+k+"; "+string(loop)+" echo ok").CombinedOutput()
+		if err != nil && !strings.Contains(string(out), "sshd does not offer") {
+			t.Fatalf("%q %v", out, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if out := check(effective["hostkeyalgorithms"], effective["kexalgorithms"]); out != "ok" {
+		t.Errorf("the build's check refuses the drop-ins' values: %s", out)
+	}
+	const hk, kx = "ssh-ed25519,ecdsa-sha2-nistp384,rsa-sha2-512", "mlkem768x25519-sha256,ecdh-sha2-nistp384"
+	for _, c := range []struct{ hostKeys, kex, want string }{
+		{"ecdsa-sha2-nistp384", "ecdh-sha2-nistp384", "ok"},
+		{hk, kx, "ok"},
+		{"ssh-ed25519,ecdsa-sha2-nistp256", kx, "sshd does not offer ecdsa-sha2-nistp384, which a CNSA client needs: its effective setting is 'hostkeyalgorithms ssh-ed25519,ecdsa-sha2-nistp256'"},
+		{"ecdsa-sha2-nistp384-cert-v01@openssh.com", kx, "sshd does not offer ecdsa-sha2-nistp384"},
+		{"xecdsa-sha2-nistp384", kx, "sshd does not offer ecdsa-sha2-nistp384"},
+		{hk, "mlkem768x25519-sha256,ecdh-sha2-nistp256", "sshd does not offer ecdh-sha2-nistp384, which a CNSA client needs: its effective setting is 'kexalgorithms mlkem768x25519-sha256,ecdh-sha2-nistp256'"},
+	} {
+		if out := check(c.hostKeys, c.kex); !strings.HasPrefix(out, c.want) {
+			t.Errorf("%s / %s: %s", c.hostKeys, c.kex, out)
 		}
 	}
 }
@@ -1226,7 +1264,7 @@ func persistentPaths(t *testing.T) []string {
 
 // Nothing the bundle ships is under Kairos's persistent state paths, where it would outlive its
 // release (rollback included): its files tree holds none, and its Dockerfile writes there only
-// the alias, the masks and the SSH Include, the same in every release.
+// the alias, the masks and the two SSH Includes, the same in every release.
 func TestTheBundlePutsNothingInKairossPersistentState(t *testing.T) {
 	t.Parallel()
 	paths := persistentPaths(t)
@@ -1257,14 +1295,14 @@ func TestTheBundlePutsNothingInKairossPersistentState(t *testing.T) {
 	}
 	allowed := []string{"/etc/systemd/system/vmtoolsd.service", "/etc/systemd/system/multipathd.service", "/etc/systemd/system/$u",
 		"/etc/ssh/sshd_config.d/05-kairos-hardening.conf", "/etc/ssh/sshd_config.d/00-notes-hardening.conf",
-		"/etc/systemd/system/\"$u\"", "/etc/systemd/system.control/\"$u\"", "/etc/ssh", "/etc/systemd", "/etc/modprobe.d/cis-blocklist.conf"}
+		"/etc/ssh/sshd_config.d/90-notes-hostkeys.conf", "/etc/systemd/system/\"$u\"", "/etc/systemd/system.control/\"$u\"", "/etc/ssh", "/etc/systemd", "/etc/modprobe.d/cis-blocklist.conf"}
 	for _, m := range regexp.MustCompile(`/(?:etc|home|opt|root|var)/[^\s;'|)]*`).FindAll(df, -1) {
 		p := strings.TrimRight(string(m), ",.:")
 		if under(p) && !slices.Contains(allowed, p) {
 			t.Errorf("the Dockerfile names %s, under Kairos's persistent state", p)
 		}
 	}
-	if !strings.Contains(string(df), "for u in notes-expand.service notes-health.service notes-hostd.service notes-network.service notes-preload.service notes-route6.service notes-ssh.service notes-tables.service notes-tune-online.service notes-tune.service notes.service docker.service nftables.service; do \\\n           ln -sf /usr/lib/systemd/system/$u $w/$u; done") {
+	if !strings.Contains(string(df), "for u in notes-expand.service notes-health.service notes-hostd.service notes-network.service notes-preload.service notes-route6.service notes-ssh.service notes-sshd-hostkeys.service notes-tables.service notes-tune-online.service notes-tune.service notes.service docker.service nftables.service; do \\\n           ln -sf /usr/lib/systemd/system/$u $w/$u; done") {
 		t.Errorf("the Dockerfile does not enable the bundle's units from /usr/lib:\n%s", df)
 	}
 }
@@ -1273,11 +1311,11 @@ func TestTheBundlePutsNothingInKairossPersistentState(t *testing.T) {
 func TestTheBundlesUnitsAreItsTreesUnits(t *testing.T) {
 	t.Parallel()
 	units := params.Units()
-	if len(units) != 13 || !slices.Contains(units, "notes.service") || !slices.Contains(units, "notes-backup.timer") {
+	if len(units) != 14 || !slices.Contains(units, "notes.service") || !slices.Contains(units, "notes-backup.timer") {
 		t.Errorf("units: %v", units)
 	}
 	enabled := params.Enabled()
-	if len(enabled) != 11 || slices.Contains(enabled, "notes-backup.timer") || slices.Contains(enabled, "notes-backup.service") || !slices.Contains(enabled, "notes.service") {
+	if len(enabled) != 12 || slices.Contains(enabled, "notes-backup.timer") || slices.Contains(enabled, "notes-backup.service") || !slices.Contains(enabled, "notes.service") {
 		t.Errorf("enabled: %v", enabled)
 	}
 }
@@ -2252,4 +2290,169 @@ func TestISOConfigIsTheSeedsRoom(t *testing.T) {
 	if SeedSlot >= 2<<20 {
 		t.Errorf("SeedSlot %d: Kairos's collector skips a file of 2 MiB", SeedSlot)
 	}
+}
+
+// The host keys' script, run by a shell against a directory standing in for /etc/ssh and /run, with
+// the real ssh-keygen: a P-384 key made once and kept, its public half made again from it when lost;
+// the list names the keys there alone, the system's first; a key that cannot be made fails the
+// script, the list written all the same.
+func TestTheHostKeysScriptMakesAP384KeyOnceAndListsTheKeys(t *testing.T) {
+	t.Parallel()
+	keygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Skip("no ssh-keygen")
+	}
+	ctx := t.TempDir()
+	if err := WriteContext(ctx, params); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(ctx, "files/usr/sbin/notes-sshd-hostkeys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// failing makes no key but reads one (the real ssh-keygen's -y); broken does nothing at all.
+	failing, broken := t.TempDir(), t.TempDir()
+	if err := testutil.WriteExecutable(filepath.Join(failing, "ssh-keygen"), []byte("#!/bin/sh\ncase \" $* \" in *\" -t \"*) exit 1;; esac\nexec "+keygen+" \"$@\"\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := testutil.WriteExecutable(filepath.Join(broken, "ssh-keygen"), []byte("#!/bin/sh\nexit 1\n")); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	etc, run := filepath.Join(root, "etc/ssh"), filepath.Join(root, "run")
+	script := strings.ReplaceAll(strings.ReplaceAll(string(raw), "/etc/ssh", etc), "/run/notes-sshd-hostkeys.conf", filepath.Join(run, "notes-sshd-hostkeys.conf"))
+	key := filepath.Join(etc, "ssh_host_ecdsa384_key")
+	shWith := func(bin string) (string, error) {
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	sh := func(keygenFails bool) (string, error) {
+		if keygenFails {
+			return shWith(failing)
+		}
+		return shWith(filepath.Dir(keygen))
+	}
+	list := func() string {
+		b, err := os.ReadFile(filepath.Join(run, "notes-sshd-hostkeys.conf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys []string
+		for line := range strings.Lines(string(b)) {
+			if !strings.HasPrefix(line, "#") {
+				keys = append(keys, strings.TrimPrefix(strings.TrimSpace(line), "HostKey "+etc+"/"))
+			}
+		}
+		return strings.Join(keys, " ")
+	}
+	leftovers := func() {
+		if m, _ := filepath.Glob(filepath.Join(etc, "*.new*")); len(m) > 0 {
+			t.Errorf("left %v", m)
+		}
+		if m, _ := filepath.Glob(filepath.Join(run, "*.new")); len(m) > 0 {
+			t.Errorf("left %v", m)
+		}
+	}
+	for _, d := range []string{etc, run} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// No key at all, and none can be made: the script fails, the list names none (sshd's defaults).
+	if out, err := sh(true); err == nil || !strings.Contains(out, "could not make the P-384 host key") || list() != "" {
+		t.Errorf("none: %q %v, list %q", out, err, list())
+	}
+	leftovers()
+	// The system's own keys: listed only once ssh-keygen reads them (sshd would log one it cannot
+	// load), so one that holds no key is left out.
+	own := func(name string) {
+		if out, err := exec.Command(keygen, "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(etc, name)).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %s %v", name, out, err)
+		}
+	}
+	own("ssh_host_ed25519_key")
+	own("ssh_host_rsa_key")
+	if err := os.WriteFile(filepath.Join(etc, "ssh_host_ecdsa_key"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A crash's leftovers are no key.
+	for _, k := range []string{"ssh_host_ecdsa384_key.new", "ssh_host_ecdsa384_key.new.pub"} {
+		if err := os.WriteFile(filepath.Join(etc, k), []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := sh(false); err != nil || list() != "ssh_host_ed25519_key ssh_host_rsa_key ssh_host_ecdsa384_key" {
+		t.Fatalf("made: %q %v, list %q", out, err, list())
+	}
+	leftovers()
+	fp, err := exec.Command(keygen, "-l", "-f", key+".pub").Output()
+	if err != nil || !strings.HasPrefix(string(fp), "384 SHA256:") || !strings.HasSuffix(strings.TrimSpace(string(fp)), "(ECDSA)") {
+		t.Fatalf("not a P-384 key: %q %v", fp, err)
+	}
+	if st, err := os.Stat(key); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("the private key: %v %v", st, err)
+	}
+	private, _ := os.ReadFile(key)
+	// Run again, or its public half lost: the same key; a P-256 key there is listed too.
+	if err := os.Remove(key + ".pub"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(etc, "ssh_host_ecdsa_key")); err != nil {
+		t.Fatal(err)
+	}
+	own("ssh_host_ecdsa_key")
+	for range 2 {
+		if out, err := sh(false); err != nil || list() != "ssh_host_ed25519_key ssh_host_ecdsa_key ssh_host_rsa_key ssh_host_ecdsa384_key" {
+			t.Errorf("again: %q %v, list %q", out, err, list())
+		}
+		again, _ := os.ReadFile(key)
+		fp2, err := exec.Command(keygen, "-l", "-f", key+".pub").Output()
+		if !bytes.Equal(again, private) || err != nil || string(fp2) != string(fp) {
+			t.Errorf("the key changed: %q %q %v", fp, fp2, err)
+		}
+	}
+	leftovers()
+	// A public half of another key (a run cut short before) is written again from the key.
+	if err := os.WriteFile(key+".pub", []byte("ecdsa-sha2-nistp384 AAAAother\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := sh(false); err != nil {
+		t.Errorf("stale: %q %v", out, err)
+	}
+	if fp2, err := exec.Command(keygen, "-l", "-f", key+".pub").Output(); err != nil || string(fp2) != string(fp) {
+		t.Errorf("the stale public half stays: %q %v", fp2, err)
+	}
+	// A key that exists is never made again, even when ssh-keygen cannot make one.
+	if out, err := sh(true); err != nil || list() != "ssh_host_ed25519_key ssh_host_ecdsa_key ssh_host_rsa_key ssh_host_ecdsa384_key" {
+		t.Errorf("kept: %q %v, list %q", out, err, list())
+	}
+	// ssh-keygen cannot run at all: no key is read, so none is listed (sshd's defaults), the key
+	// kept, and the script fails.
+	if out, err := shWith(broken); err == nil || !strings.Contains(out, "cannot be read") || list() != "" {
+		t.Errorf("broken: %q %v, list %q", out, err, list())
+	}
+	if again, _ := os.ReadFile(key); !bytes.Equal(again, private) {
+		t.Error("the key changed")
+	}
+	// A key sshd could not load is neither listed nor replaced.
+	if err := os.WriteFile(key, []byte("not a key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := sh(false); err == nil || list() != "ssh_host_ed25519_key ssh_host_ecdsa_key ssh_host_rsa_key" {
+		t.Errorf("unreadable: %q %v, list %q", out, err, list())
+	}
+	if again, _ := os.ReadFile(key); string(again) != "not a key\n" {
+		t.Error("an unreadable key was replaced")
+	}
+	leftovers()
+	// The key gone, and none can be made: the others listed, the script failing.
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := sh(true); err == nil || list() != "ssh_host_ed25519_key ssh_host_ecdsa_key ssh_host_rsa_key" {
+		t.Errorf("not made: %q %v, list %q", out, err, list())
+	}
+	leftovers()
 }

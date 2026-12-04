@@ -111,38 +111,7 @@ Ruled out, each by a probe below:
 Each item's probe was run on 2026-12-03 against the pinned versions. The scripts are in the plan
 notes; each item's test turns the probe into a gate.
 
-1. **VM SSH: a P-384 host key beside ed25519.**
-   - **Evidence:**
-     - Kairos 4.8.0 sets its own sshd crypto, not OpenSSH's defaults
-       (`internal/kairos/testdata/kairos-init-v4.8.0-sshd.conf`):
-       - `KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,…,ecdh-sha2-nistp384,…`;
-       - `HostKeyAlgorithms` including `ecdsa-sha2-nistp384`.
-     - Probed with that config on OpenSSH 10.3:
-       - an ed25519-pinned default client uses ML-KEM;
-       - an OpenSSH 9.6-like client (no ML-KEM) uses `sntrup761x25519`;
-       - a CNSA-only client (`ecdh-sha2-nistp384`, `ecdsa-sha2-nistp384`) connects once a P-384
-         host key is served;
-       - `group1-sha1` is refused.
-     - `ssh-keygen -A` makes a P-256 ECDSA key, so today no P-384 host key exists.
-     - The provider refuses a `host-key --json` `public_key` that is not `ssh-ed25519`
-       (`terraform-provider-stowage/internal/installer/vm.go`, `RetireHostKey`), and it ignores
-       unknown fields.
-   - **How:**
-     - The OS bundle makes `/etc/ssh/ssh_host_ecdsa384_key` (`ssh-keygen -t ecdsa -b 384`),
-       persisted like the other host keys, and adds `HostKey` lines for it after ed25519 in
-       Stowage's drop-in.
-     - The kex list stays Kairos's. The one-time seed key stays ed25519: it is short-lived, and
-       `vm seed --json` and the provider read it.
-     - `host-key --json` keeps `public_key` (ed25519) and adds `public_key_p384`, so a P-384 pin
-       is the operator's choice.
-     - The provider's TODO gets the optional P-384 pin.
-   - **Test:**
-     - on a VM: an existing ed25519 pin still connects after the upgrade that adds the key;
-     - a P-384 pin connects;
-     - one probe per kex shows ML-KEM, sntrup761 and `ecdh-sha2-nistp384` accepted and
-       `group1-sha1` refused;
-     - `host-key --json` decoded by the provider unchanged.
-2. **(Could) Sign with the old and the new key during a rotation.** Today a rotation needs every
+1. **(Could) Sign with the old and the new key during a rotation.** Today a rotation needs every
    install to cross the overlap release, which an install that skipped it is refused toward, named
    (0.56.0). Signing each release with both keys for a window (`signing.key` taking a list) lets
    any install take it directly; the verifier already accepts any trusted key's signature.

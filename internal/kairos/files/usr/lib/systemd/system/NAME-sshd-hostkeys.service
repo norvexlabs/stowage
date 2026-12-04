@@ -1,0 +1,17 @@
+[Unit]
+Description={{.Name}}: a P-384 SSH host key beside the system's own, and sshd's list of them
+# The installer ISO boots this system live, to install it: it serves no SSH.
+ConditionPathExists=!/run/cos/live_mode
+# After the system's own keys are made: Kairos's (its initramfs stage, before the switch to this
+# system) and the distribution's first boot's (sshd-keygen.service, where there is one); before
+# sshd, which reads the list as it starts (a socket's sshd as its first connection does).
+After=sshd-keygen.service
+Before=ssh.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/{{.Name}}-sshd-hostkeys
+
+[Install]
+WantedBy=multi-user.target

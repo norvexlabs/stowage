@@ -1429,7 +1429,18 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   disagree with the volume. Each start keeps that one snippet, holding `sign_with_root` alone, so
   no configuration in the volume outlives the start that rewrites the Caddyfile. The new root's
   record is written before `.env`, as the export's records are: a re-run, which makes none,
-  places it. A P-256 root, Caddy's or restored, chains through the intermediate.
+  places it. A P-256 root, Caddy's or restored, chains through the intermediate. The VM serves a
+  P-384 SSH host key beside its own (kairos-init's hardening already offers `ecdsa-sha2-nistp384`
+  and `ecdh-sha2-nistp384`; Kairos makes ed25519 and RSA keys alone), made once by a unit of the
+  bundle and never replaced, so a pin taken on it holds; the seed's one-time key stays ed25519
+  (short-lived, and what `vm seed --json` and the provider read), and `host-key --json` adds the
+  P-384 key beside `public_key`, leaving the pin's type the operator's choice. sshd's `HostKey`
+  lines are written at each boot from the key files there rather than fixed in the image: any
+  `HostKey` line turns sshd's defaults off, so a fixed list must name every key a VM may hold (a
+  P-256 one, which Kairos does not make but a VM may hold), and sshd logs a named key it cannot load as an error, which a
+  healthy boot does not log. The list is read after the seed's drop-in, which names the one-time
+  key first: sshd serves the first key of a type it loads, so the VM's own ed25519 key listed
+  before it would replace the one-time key the seed pins.
 - **Nothing of the OS bundle in Kairos's persistent state; every reliance on Kairos pinned** —
   Kairos keeps `/etc/systemd` and `/etc/ssh` (its `PERSISTENT_STATE_PATHS`) on the persistent
   partition and fills them from the booted image at every boot with `rsync -u` and no `--delete`:
@@ -1439,7 +1450,7 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   bundles left in `/etc` is parked, not deleted (`/etc/systemd/<name>-retired`), as Kairos parks
   its own stale units, by exact name and before systemd reads its units (the `initramfs` stage):
   a rollback to such a bundle gets its copies back from its own image. What stays in `/etc` is the
-  same in every release (the SSH `Include`, an alias and masks of packages' units, whose names a
+  same in every release (the two SSH `Include`s, an alias and masks of packages' units, whose names a
   `/usr/lib` file would replace). Kairos's website lags its releases, so what Stowage relies on
   is read in the pinned releases' source and pinned twice: the kairos-init files the build edits
   or reads by their sha256 at build time (testdata holds the copies, a test ties the two), and

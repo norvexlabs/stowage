@@ -11,7 +11,8 @@ import (
 )
 
 // VMHostKey is `vm host-key --json`: the VM's own SSH host key, read through the key the run
-// pinned (the one-time key of its seed, or the VM's own), once the one-time key is retired.
+// pinned (the one-time key of its seed, or the VM's own), once the one-time key is retired: its
+// ed25519 key, and its P-384 key when it has one.
 type VMHostKey struct {
 	Format int `json:"format"` // MachineFormat
 	// PublicKey is the VM's own key ("ssh-ed25519 <base64>"), Fingerprint its SHA256 as ssh prints
@@ -21,6 +22,11 @@ type VMHostKey struct {
 	PublicKey      string `json:"public_key"`
 	KnownHostsLine string `json:"known_hosts_line,omitempty"`
 	Fingerprint    string `json:"fingerprint"`
+	// PublicKeyP384, KnownHostsLineP384 and FingerprintP384 are the VM's P-384 host key, which it
+	// serves beside the ed25519 one, alike: absent on a VM that has none (an older bundle's).
+	PublicKeyP384      string `json:"public_key_p384,omitempty"`
+	KnownHostsLineP384 string `json:"known_hosts_line_p384,omitempty"`
+	FingerprintP384    string `json:"fingerprint_p384,omitempty"`
 	// Retired: the one-time key is no longer served (its files gone, sshd reloaded); false, with
 	// Reason, when sshd's reload did not take, the run then failing.
 	Retired bool   `json:"retired"`
@@ -62,20 +68,31 @@ func (in *Installer) HostKey(ctx context.Context, r VMReach) (*VMHostKey, error)
 	return k, nil
 }
 
-// hostKeyFrom is the VMHostKey of what retireSeedKeyCommand printed, the key under alias (none
+// hostKeyFrom is the VMHostKey of what retireSeedKeyCommand printed, the keys under alias (none
 // when alias is "", note saying why); a recovery or live boot's answer is refused (where prefixes
-// the reason), the one-time key kept. Retired is false when the steps said sshd did not reload.
+// the reason), the one-time key kept. Retired is false when the steps said sshd did not reload. A
+// P-384 key file that holds none leaves that key out, the note saying so: the ed25519 key and the
+// retirement stand.
 func hostKeyFrom(out []byte, alias, where, note string) (*VMHostKey, error) {
-	blob, fp, err := ownHostKey(out)
+	ed, p384, badP384, err := ownHostKey(out)
 	if errors.Is(err, errNotActive) {
 		return nil, refuse("run it again once the VM rebooted into its active system", "%s%v", where, err)
+	}
+	if errors.Is(err, errNoOwnKey) {
+		return nil, refuse(fmt.Sprintf("write it from the private key on the VM (`sudo sh -c 'ssh-keygen -y -f %s > %s'`), then run it again", strings.TrimSuffix(ownEd25519Pub, ".pub"), ownEd25519Pub), "%s%v", where, err)
 	}
 	if err != nil {
 		return nil, err
 	}
-	k := &VMHostKey{Format: MachineFormat, PublicKey: "ssh-ed25519 " + blob, Fingerprint: fp, Retired: true, Note: note}
+	if badP384 != nil {
+		note = strings.TrimPrefix(note+"; ", "; ") + fmt.Sprintf("no P-384 key: the VM's %s is not a P-384 public key (%v); check it on the VM's console (`ssh-keygen -lf %s`)", ownP384Pub, badP384, ownP384Pub)
+	}
+	k := &VMHostKey{Format: MachineFormat, PublicKey: ed.Key, Fingerprint: ed.Fingerprint, PublicKeyP384: p384.Key, FingerprintP384: p384.Fingerprint, Retired: true, Note: note}
 	if alias != "" {
-		k.KnownHostsLine = alias + " ssh-ed25519 " + blob
+		k.KnownHostsLine = alias + " " + ed.Key
+		if p384.Key != "" {
+			k.KnownHostsLineP384 = alias + " " + p384.Key
+		}
 	}
 	if strings.Contains(string(out), sshdNotReloaded) {
 		k.Retired, k.Reason = false, "sshd did not reload: it may serve the one-time key until it does"

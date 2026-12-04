@@ -748,7 +748,11 @@ type cloudFile struct {
 // VMRegistryCA and into the VM's trust store, at every boot, before the install reads it. ctl is
 // the installer its comments and console banner name. It carries no secret, but for
 // m.HostKey: written, while the install does not exist and the key was never retired, to a file under /run (gone at the next
-// boot) that a drop-in of sshd names first, then the system's own keys (seedHostKeyFiles).
+// boot) that a drop-in of sshd names (seedHostKeyFiles), read before the bundle's list of the
+// system's own keys (/etc/ssh/sshd_config.d/90-NAME-hostkeys.conf): sshd serves the first key of
+// a type it loads, so the one-time key is served while it is there, and the system's own keys
+// beside it. The drop-in names no key of the system's: sshd logs a named key it cannot load as an
+// error, and which of them a VM holds is the bundle's to know.
 func UserData(name, ctl string, m Machine, st Settings, ca []byte) ([]byte, error) {
 	settings, err := yaml.Marshal(st)
 	if err != nil {
@@ -903,7 +907,7 @@ func UserData(name, ctl string, m Machine, st Settings, ca []byte) ([]byte, erro
 			If:   before,
 			Files: []cloudFile{
 				{Path: key, Permissions: 0o600, Content: string(m.HostKey)},
-				{Path: dropIn, Permissions: 0o644, Content: "# The one-time host key `" + ctl + " vm create` pins, served until the install.\nHostKey " + key + "\nHostKey /etc/ssh/ssh_host_ed25519_key\nHostKey /etc/ssh/ssh_host_ecdsa_key\nHostKey /etc/ssh/ssh_host_rsa_key\n"},
+				{Path: dropIn, Permissions: 0o644, Content: "# The one-time host key `" + ctl + " vm create` pins, served until the install.\nHostKey " + key + "\n"},
 			},
 		}, stage{
 			// A step of its own, after the one that writes the files; an sshd not started yet reads them.

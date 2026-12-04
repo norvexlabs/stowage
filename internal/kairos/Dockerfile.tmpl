@@ -104,7 +104,13 @@ RUN set -e; f=/usr/lib/dracut/modules.d/70crypt/crypt-generator.sh; \
 # named to be read first (sshd keeps a keyword's first value): root's login refused, where the
 # drop-in allows it by key, as a cloud's datasource writes its metadata's SSH keys (on Scaleway,
 # every key of the project) for root; the login by key alone, which the drop-in leaves unset,
-# after it. The build fails, naming the check, when sshd's effective settings are not these.
+# after it. The host keys: a drop-in of its own, 90-NAME-hostkeys.conf, includes the list
+# NAME-sshd-hostkeys.service writes at each boot (/run/NAME-sshd-hostkeys.conf: the keys there, a
+# P-384 one among them), read after the seed's one-time key's drop-in (01-), which names that key
+# first so sshd serves it while it is there; on a system that does not write the list, the
+# Include reads nothing and sshd keeps its default keys. The build fails, naming the check, when
+# sshd's effective settings are not these, or when it does not offer P-384 host keys and key
+# exchange.
 RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \
     rc=0; out="$(/kairos-init check -s init --skip-step cisHardening --quiet 2>&1)" || rc=$?; \
     fails="$(printf '%s\n' "$out" | grep -E '^  fail  ' || true)"; \
@@ -117,10 +123,14 @@ RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \
     install -d -m 0755 /usr/lib/{{.Name}}/sshd_config.d; \
     mv /etc/ssh/sshd_config.d/05-kairos-hardening.conf /usr/lib/{{.Name}}/sshd_config.d/; \
     printf 'Include /usr/lib/{{.Name}}/sshd_config.d/*.conf\n' > /etc/ssh/sshd_config.d/00-{{.Name}}-hardening.conf; \
+    printf 'Include /run/{{.Name}}-sshd-hostkeys.conf\n' > /etc/ssh/sshd_config.d/90-{{.Name}}-hostkeys.conf; \
     k="$(mktemp -d)"; ssh-keygen -q -t ed25519 -N '' -f "$k/key"; mkdir -p /run/sshd; \
     sshd -T -h "$k/key" > "$k/effective" || fail "sshd -T refuses the image's SSH settings"; \
     for s in 'permitrootlogin no' 'allowtcpforwarding no' 'maxauthtries 4' 'passwordauthentication no' 'kbdinteractiveauthentication no' 'pubkeyauthentication yes'; do \
         grep -qx "$s" "$k/effective" || fail "sshd's effective setting is '$(grep "^${s%% *} " "$k/effective" || echo "${s%% *} absent")', not '$s'"; done; \
+    for a in 'hostkeyalgorithms ecdsa-sha2-nistp384' 'kexalgorithms ecdh-sha2-nistp384'; do \
+        grep -qE "^${a%% *} (.*,)?${a#* }(,|\$)" "$k/effective" \
+            || fail "sshd does not offer ${a#* }, which a CNSA client needs: its effective setting is '$(grep "^${a%% *} " "$k/effective" || echo "${a%% *} absent")'"; done; \
     rm -rf "$k"; \
     ! test -e /etc/modprobe.d/cis-blocklist.conf || fail "kairos-init's CIS module blocklist is installed"; \
     ! grep -rqsE '^[[:space:]]*umask[[:space:]]+0*27([^0-7]|$)' /etc/profile /etc/profile.d /etc/bash.bashrc \
@@ -147,6 +157,8 @@ RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \
 #   /system/oem/05_network.yaml: 20-dhcp.network and 20-dhcp-legacy.network, which the VM's seed
 #     extends, and the network files the seed's sort before.
 #   /system/oem/08_grub.yaml: the boot assessment the bundle's copy is derived from.
+#   /system/oem/08_ssh.yaml: the system's own SSH host keys (ed25519, RSA) made in its initramfs
+#     stage, before the switch to the system, so before NAME-sshd-hostkeys.service lists them.
 #   /system/oem/09_systemd_services.yaml: cos-setup-boot and cos-setup-network, which the bundle's
 #     units and its host daemon follow; its receive buffer ceiling and iscsid, edited below.
 RUN set -e; for p in \
@@ -156,6 +168,7 @@ RUN set -e; for p in \
         71a599186fa434cfb514f018d08b39083acb25f54cea427098124f6d49da5d16:/system/oem/00_rootfs.yaml \
         ea498b34897864778ec018a5fb9208dc31f2096e97d8e89f4e3aa36e7e3b2752:/system/oem/05_network.yaml \
         a8d0b7ba11e554651ffaa7ec1cf132b217679be3bc387675ea1ad4ca40d104e5:/system/oem/08_grub.yaml \
+        b64780f4a4bb0f21697de71af998afae73b42756fdfe4deda27b18a091b75e3d:/system/oem/08_ssh.yaml \
         91ba056a617f39e0bb70ffb638bf1004318b413f5d36595eec5d90200c25b321:/system/oem/09_systemd_services.yaml; do \
         echo "${p%%:*}  ${p#*:}" | sha256sum -c --status - || \
             { echo "shapes.kairos.kairos_init: its ${p#*:} is not the one this stowage relies on: use kairos-init v4.8.0" >&2; exit 1; }; done

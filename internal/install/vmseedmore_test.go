@@ -340,15 +340,22 @@ func TestVMHostKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The VM's key under the line's host name: the next run's --known-hosts-line.
-	fp, _ := fingerprint(own)
-	if k.Format != MachineFormat || k.KnownHostsLine != seedHostAlias+" ssh-ed25519 "+own || k.Fingerprint != fp || !k.Retired {
+	fp, _ := parseHostPub("ssh-ed25519", own)
+	if k.Format != MachineFormat || k.KnownHostsLine != seedHostAlias+" ssh-ed25519 "+own || k.Fingerprint != fp.Fingerprint || !k.Retired || k.PublicKeyP384 != "" {
 		t.Errorf("%+v", k)
 	}
 	call := strings.Join(ssh.calls[len(ssh.calls)-1], " ")
-	for _, want := range []string{"cat /etc/ssh/ssh_host_ed25519_key.pub", "sudo rm -f /etc/ssh/sshd_config.d/01-notes-seed-host-key.conf /run/notes-seed-host-key", "sudo touch /oem/notes-seed-host-key.retired", "StrictHostKeyChecking=yes", "HostKeyAlias=" + seedHostAlias, "ops@192.0.2.10"} {
+	for _, want := range []string{"elif ! head -n1 /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null | ssh-keygen -l -f - 2>/dev/null | grep -q '(ED25519)$'; then echo stowage-no-own-host-key; else cat /etc/ssh/ssh_host_ed25519_key.pub && { echo; if grep -qxF 'HostKey /etc/ssh/ssh_host_ecdsa384_key' /run/notes-sshd-hostkeys.conf 2>/dev/null; then grep -s . /etc/ssh/ssh_host_ecdsa384_key.pub || echo stowage-p384-unreadable; fi; } && sudo rm", "sudo rm -f /etc/ssh/sshd_config.d/01-notes-seed-host-key.conf /run/notes-seed-host-key", "sudo touch /oem/notes-seed-host-key.retired", "StrictHostKeyChecking=yes", "HostKeyAlias=" + seedHostAlias, "ops@192.0.2.10"} {
 		if !strings.Contains(call, want) {
 			t.Errorf("no %q in %s", want, call)
 		}
+	}
+	// The VM's P-384 key too, when it has one, under the line's host name.
+	ssh = &kitSSH{stdout: "ssh-ed25519 " + own + " root@notes-1\n\necdsa-sha2-nistp384 " + testP384Blob + "\n"}
+	in, _, _ = vmKitRun(t, ssh, nil)
+	if k, err := in.HostKey(context.Background(), reach); err != nil || k.KnownHostsLine != seedHostAlias+" ssh-ed25519 "+own ||
+		k.KnownHostsLineP384 != seedHostAlias+" ecdsa-sha2-nistp384 "+testP384Blob || k.FingerprintP384 != testP384Fingerprint {
+		t.Errorf("P-384: %+v %v", k, err)
 	}
 	// The line's own file keeps the line, and nothing else is written.
 	files, _ := filepath.Glob(filepath.Join(state, "notes", "*", "*"))
@@ -370,6 +377,11 @@ func TestVMHostKey(t *testing.T) {
 	in, _, _ = vmKitRun(t, &kitSSH{err: exitErr(255)}, nil)
 	if _, err := in.HostKey(context.Background(), reach); !isRefused(err) || !strings.Contains(refusedFix(err), "check it on the VM's console") {
 		t.Errorf("%v (fix %q)", err, refusedFix(err))
+	}
+	// The VM has no ed25519 key to hand back: refused, nothing changed, the fix named.
+	in, _, _ = vmKitRun(t, &kitSSH{stdout: noOwnKeyMark + "\n"}, nil)
+	if _, err := in.HostKey(context.Background(), reach); !isRefused(err) || !strings.Contains(refusedFix(err), "ssh-keygen -y -f /etc/ssh/ssh_host_ed25519_key") {
+		t.Errorf("no own key: %v", err)
 	}
 	// The recovery or live system answers: refused, the one-time key kept.
 	in, _, _ = vmKitRun(t, &kitSSH{stdout: recoveryMark + "\n"}, nil)

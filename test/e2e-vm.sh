@@ -693,6 +693,10 @@ step_kits() {
 	rc=0; "$CTL" vm kit check "$H" second-site site-2 "${VMREACH[@]}" --known-hosts-line "$ADDR $(awk '{print $1, $2}' "$WORK/wrong-host-key.pub")" >"$WORK/kit-wrong.txt" 2>"$WORK/kit-wrong.log" || rc=$?
 	[[ $rc != 0 ]] && ! grep -q 'proven$' "$WORK/kit-wrong.txt" && grep -q 'Host key verification failed' "$WORK/kit-wrong.log" ||
 		{ cat "$WORK/kit-wrong.txt" "$WORK/kit-wrong.log"; fail "vm kit check with another key's --known-hosts-line exited $rc, not refused by ssh's host key check"; }
+	# The VM's P-384 host key, served beside its ed25519 one: a verb pinned to it alone reaches the VM.
+	VMLINE384=$(jq -r '.known_hosts_line_p384 // empty' "$STATE/host-key.json")
+	[[ $VMLINE384 == "$ADDR ecdsa-sha2-nistp384 "* ]] || { cat "$STATE/host-key.json"; fail "vm host-key gave no P-384 host key (known_hosts_line_p384)"; }
+	"$CTL" vm kit check "$H" second-site site-2 "${VMREACH[@]}" --known-hosts-line "$VMLINE384" | drained -q 'proven$' || fail "vm kit check pinned to the VM's P-384 host key"
 	rc=0; "$CTL" vm kit check "$H" second-site site-unknown "${VMKIT[@]}" >/dev/null 2>&1 || rc=$?
 	[[ $rc == 2 ]] || fail "vm kit check of an unknown site exited $rc, not 2"
 	"${DOCKER_CTL[@]}" --dir "$D" --no-input --kit "$OP/vm.kit" --kit-code-file "$OP/vm.code" >"$WORK/kit-vm-docker.log" 2>&1 || { cat "$WORK/kit-vm-docker.log"; stack_logs >&2; fail "--kit of the VM's kit on Docker"; }

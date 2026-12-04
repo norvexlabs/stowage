@@ -1,0 +1,56 @@
+#!/bin/sh
+# sshd's host keys: the system's own are kept as they are (ed25519 and RSA, which Kairos makes at
+# the first boot; a P-256 key, on a VM that holds one), and a P-384 key is made beside them once,
+# kept from then on (/etc/ssh is persistent). sshd reads the list written here, of the key files
+# there, through /etc/ssh/sshd_config.d/90-{{.Name}}-hostkeys.conf, read after the seed's
+# one-time key's drop-in, which names that key first so sshd serves it while it is there. A key
+# file absent, or one ssh-keygen cannot read, is left out: sshd logs a named key it cannot load as
+# an error. A list naming none
+# leaves sshd its default keys. A P-384 key that could not be made or read fails the unit, the
+# list written all the same.
+set -u
+rc=0
+d=/etc/ssh k=/etc/ssh/ssh_host_ecdsa384_key
+# A key is made only while it is absent, so one never replaces a key a client pinned. The private
+# key is moved in first: its public half is written from it below.
+if [ ! -s "$k" ]; then
+    rm -f "$k.new" "$k.new.pub"
+    if ssh-keygen -q -t ecdsa -b 384 -N '' -C '' -f "$k.new" && mv -f "$k.new" "$k"; then
+        echo "made the P-384 host key $k"
+    else
+        echo "could not make the P-384 host key $k: sshd serves the others" >&2
+        rc=1
+    fi
+    rm -f "$k.new" "$k.new.pub"
+fi
+# Its public half is written from it when absent or another key's: what host-key prints is the
+# key sshd serves. A key whose public half could not be written is not listed (sshd would log the
+# mismatch as an error).
+p384=
+if [ -s "$k" ]; then
+    if pub="$(ssh-keygen -y -f "$k" 2>/dev/null | awk 'NR == 1 {print $1, $2}')" && [ -n "$pub" ]; then
+        if [ "$(awk 'NR == 1 {print $1, $2}' "$k.pub" 2>/dev/null)" = "$pub" ]; then
+            p384=1
+        elif printf '%s\n' "$pub" > "$k.pub.new" && mv -f "$k.pub.new" "$k.pub"; then
+            p384=1
+        else
+            rm -f "$k.pub.new"
+            echo "could not write $k.pub from $k: sshd is not given it" >&2
+            rc=1
+        fi
+    else
+        echo "the P-384 host key $k cannot be read: sshd serves the others" >&2
+        rc=1
+    fi
+fi
+l=/run/{{.Name}}-sshd-hostkeys.conf
+{
+    echo "# The host keys /etc/ssh holds, listed by {{.Name}}-sshd-hostkeys.service at each boot."
+    # The system's own keys, each listed only once read: sshd logs one it cannot load as an error.
+    for t in ed25519 ecdsa rsa; do
+        f="$d/ssh_host_${t}_key"
+        if [ -s "$f" ] && ssh-keygen -y -f "$f" >/dev/null 2>&1; then echo "HostKey $f"; fi
+    done
+    if [ -n "$p384" ]; then echo "HostKey $k"; fi
+} > "$l.new" && mv -f "$l.new" "$l" || exit 1
+exit $rc
