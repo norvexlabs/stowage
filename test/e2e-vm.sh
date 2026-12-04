@@ -859,7 +859,7 @@ step_upgrade() {
 		cp /usr/lib/systemd/network/00-notes-sriov.network /etc/systemd/network/; echo /etc/systemd/network/00-notes-sriov.network
 		cp /usr/lib/notes/sshd_config.d/10-notes.conf /etc/ssh/sshd_config.d/; echo /etc/ssh/sshd_config.d/10-notes.conf'" >"$WORK/earlier-bundle.txt" ||
 		fail "planting an earlier bundle's files in /etc"
-	(($(wc -l <"$WORK/earlier-bundle.txt") == 29)) || { cat "$WORK/earlier-bundle.txt"; fail "the earlier bundle's files planted are not its 29"; }
+	(($(wc -l <"$WORK/earlier-bundle.txt") == 31)) || { cat "$WORK/earlier-bundle.txt"; fail "the earlier bundle's files planted are not its 31"; }
 	boot=$(boot_id)
 	# Under --json: its Result alone on standard output, the release installed as its job ends (1.0.0);
 	# its text, the job's log among it, on standard error. The input 1.0.1 adds is staged root-only
