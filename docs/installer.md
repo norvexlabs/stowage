@@ -1345,7 +1345,10 @@ refusal is the verb's Result.
   with a new install made without `--secrets`. The leaf is ECDSA P-256 either way, for the TLS 1.2
   clients that offer P-256 alone; under a P-384 root, a client verifying the chain checks a P-384
   signature with SHA-384, which OpenSSL does even when offering P-256 and SHA-256 signatures
-  alone). `dns-cloudflare`
+  alone. The local CA's chain names no CRL or OCSP responder, so a client that refuses a chain it
+  cannot check for revocation refuses this one: Windows' `curl.exe` (Schannel) fails with
+  `CRYPT_E_NO_REVOCATION_CHECK` (0x80092012) even with the root trusted, unless given
+  `--ssl-no-revoke`; browsers go on). `dns-cloudflare`
   (Let's Encrypt alone, or the CA `--acme-ca` names; DNS-01 through Cloudflare, so no port needs to reach the host for
   issuance; `STOWAGE_ACME_EMAIL` as with `acme`; `STOWAGE_CLOUDFLARE_API_TOKEN`, required and
   secret, a token with Zone DNS Edit on each domain's zone, in the form Cloudflare issues — 35 to
