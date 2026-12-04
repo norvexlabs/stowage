@@ -725,6 +725,17 @@ Off until the project configures a key (`signing: { provider: cosign-key, key: â
   IPv6 on or off) racing the boot's own: every NIC then starts from the system's files, and what
   they say is the whole truth. The initrd asks DHCP under its own client identity and drops that
   lease at switch-root; the system then takes its own, by the seed's DUID, as before.
+- **The system image's check is immucore's alone**: in the initrd, systemd's fstab generator turns
+  `root=LABEL=COS_ACTIVE` into a `/sysroot` mount (which immucore's mount makes moot: its
+  condition skips it) that requires `systemd-fsck-root.service`. Immucore attaches the system
+  image read-only and checks it itself, skipping a read-only device; systemd's check runs anyway,
+  cannot open the device for writing, and logs exit status 8 at err, on every boot (e2e-vm's
+  empty error log refuses it). A mask would leave the generated mount requiring a masked unit, and
+  `fsck.mode=skip` would turn off immucore's checks of the persistent partitions too (immucore
+  reads it): the drop-in's conditions skip systemd's check alone, for the two labels Kairos's
+  entries boot the system image by (`COS_ACTIVE`, `COS_PASSIVE`), in the initrd and on the
+  booted system, whose root is the same read-only image. A condition on immucore's presence
+  would also skip a root immucore never checks.
 - **A NIC no role names carries no address**: once a seed names its NICs by role, a NIC it does
   not name has no address, DHCP or IPv6, by a networkd file sorting before Kairos's DHCP default.
   That default configured it: a NIC the root added before `network attach` named it took DHCP

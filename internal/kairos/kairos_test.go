@@ -2456,3 +2456,122 @@ func TestTheHostKeysScriptMakesAP384KeyOnceAndListsTheKeys(t *testing.T) {
 	}
 	leftovers()
 }
+
+// What the bundle puts in the initrd: every file a dracut drop-in of its tree installs is in the
+// tree, and the build checks the initrd it built carries it. The system image's check is left to
+// immucore, by conditions naming the labels Kairos's entries boot, and the build checks the
+// initrd carries immucore.
+func TestTheBuildChecksWhatTheInitrdCarries(t *testing.T) {
+	t.Parallel()
+	ctx := t.TempDir()
+	if err := WriteContext(ctx, params); err != nil {
+		t.Fatal(err)
+	}
+	confs, err := filepath.Glob(filepath.Join(ctx, "files", "etc", "dracut.conf.d", "*.conf"))
+	if err != nil || len(confs) == 0 {
+		t.Fatalf("no dracut drop-in: %v", err)
+	}
+	var items []string
+	for _, c := range confs {
+		raw, err := os.ReadFile(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.Lines(string(raw)) {
+			if strings.HasPrefix(line, "#") || strings.TrimSpace(line) == "" {
+				continue
+			}
+			m := regexp.MustCompile(`^install_items\+=" ([^"]+) "\n$`).FindStringSubmatch(line)
+			if m == nil {
+				t.Errorf("%s: %q is not an install_items line this test reads", filepath.Base(c), line)
+				continue
+			}
+			for _, f := range strings.Fields(m[1]) {
+				if _, err := os.Stat(filepath.Join(ctx, "files", f)); err != nil {
+					t.Errorf("%s installs %s, which the bundle's tree does not hold", filepath.Base(c), f)
+				}
+				items = append(items, strings.TrimPrefix(f, "/"))
+			}
+		}
+	}
+	const dropIn = "usr/lib/systemd/system/systemd-fsck-root.service.d/50-notes-immucore.conf"
+	if !slices.Contains(items, dropIn) {
+		t.Fatalf("the initrd no longer carries the root check's drop-in: %v", items)
+	}
+	raw, err := os.ReadFile(filepath.Join(ctx, "files", dropIn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(string(raw), "\n[Unit]\nConditionKernelCommandLine=!root=LABEL=COS_ACTIVE\nConditionKernelCommandLine=!root=LABEL=COS_PASSIVE\n") {
+		t.Errorf("the drop-in does not leave the system image's check to immucore:\n%s", raw)
+	}
+	// The labels the drop-in names are those Kairos's boot entries other than the recovery's give
+	// root= (its pinned grub.cfg and bootargs.cfg).
+	grub, err := os.ReadFile("testdata/kairos-init-" + KairosInitRelease + "/grub.cfg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootargs, err := os.ReadFile("testdata/kairos-init-" + KairosInitRelease + "/bootargs.cfg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var labels []string
+	for _, m := range regexp.MustCompile(`(?m)^\s*set label=(\S+)$`).FindAllSubmatch(grub, -1) {
+		if l := string(m[1]); l != "COS_SYSTEM" && !slices.Contains(labels, l) {
+			labels = append(labels, l)
+		}
+	}
+	if !slices.Equal(labels, []string{"COS_ACTIVE", "COS_PASSIVE"}) || !strings.Contains(string(bootargs), `set baseRootCmd="root=LABEL=$label cos-img/filename=$img"`) {
+		t.Errorf("Kairos's entries boot root=LABEL= with %v: the drop-in names COS_ACTIVE and COS_PASSIVE", labels)
+	}
+	const immucore = "usr/bin/immucore"
+
+	// The build's check, run by a shell over a fake lsinitrd listing the initrd's files.
+	df, err := Dockerfile(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := regexp.MustCompile(`(?s)\nRUN (set -e; fail\(\) \{ echo "os bundle: \$\*" >&2; exit 1; \}; \\\n    \[ -f /boot/initrd \].*?rm /tmp/initrd\.lst)\n`).FindSubmatch(df)
+	if run == nil {
+		t.Fatal("the build's check of the initrd is not found")
+	}
+	dir := t.TempDir()
+	initrd, list := filepath.Join(dir, "initrd"), filepath.Join(dir, "list")
+	if err := os.WriteFile(initrd, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := testutil.WriteExecutable(filepath.Join(dir, "lsinitrd"), []byte("#!/bin/sh\n"+
+		"if [ \"$1\" = -f ]; then echo \"ln -s /run/systemd/network/${HOOK:-zzzz-dracut-default}.network\"; exit 0; fi\ncat \""+list+"\"\n")); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer("/boot/initrd", initrd, "/tmp/initrd.lst", filepath.Join(dir, "lst")).Replace(string(run[1]))
+	want := append([]string{"usr/lib/dracut/dracut-default.network", "var/lib/dracut/hooks/cmdline/99-networkd-config.sh", immucore}, items...)
+	check := func(files []string, env ...string) string {
+		var b strings.Builder
+		for _, f := range files {
+			fmt.Fprintf(&b, "-rw-r--r--   1 root     root          100 Dec  4 11:58 %s\n", f)
+		}
+		if err := os.WriteFile(list, []byte(b.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", script+"; echo ok")
+		cmd.Env = append(os.Environ(), append(env, "PATH="+dir+":"+os.Getenv("PATH"))...)
+		out, _ := cmd.CombinedOutput()
+		return strings.TrimSpace(string(out))
+	}
+	if out := check(want); out != "ok" {
+		t.Errorf("the build refuses an initrd carrying everything: %s", out)
+	}
+	for _, f := range want {
+		out := check(slices.DeleteFunc(slices.Clone(want), func(g string) bool { return g == f }))
+		if !strings.HasPrefix(out, "os bundle: the initrd does not carry "+f+":") {
+			t.Errorf("without %s: %s", f, out)
+		}
+	}
+	if out := check(want, "HOOK=10-dracut-default"); !strings.HasPrefix(out, "os bundle: the initrd's network hook no longer installs its default network as zzzz-dracut-default.network") {
+		t.Errorf("a hook installing another network: %s", out)
+	}
+	if out := check(append(slices.DeleteFunc(slices.Clone(want), func(g string) bool { return g == immucore }), immucore+"d -> kairos")); !strings.HasPrefix(out, "os bundle: the initrd does not carry "+immucore+":") {
+		t.Errorf("immucore under another name: %s", out)
+	}
+}

@@ -38,6 +38,9 @@ follow [SemVer](https://semver.org/).
 - `vm host-key` and `host-key` on a VM whose own ed25519 public key file holds no key are refused
   before anything changes, naming the command that writes it again; they retired the one-time key
   first, then failed, leaving no key to reach the VM by.
+- A VM's boot no longer logs an error from a file system check of its read-only system image,
+  which systemd attempted beside Kairos's own check and could not run: the boot's error log is
+  empty again on a healthy VM.
 - The installer check `ship` and `promote` print did not work for a P-384 or P-521 key: cosign's
   `verify` checks SHA-256 unless told, and refused the signature. It now names the key's hash
   (`--signature-digest-algorithm sha384`, `sha512`), and the docs' hand checks do too.

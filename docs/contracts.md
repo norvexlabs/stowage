@@ -262,6 +262,14 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
     secondary NIC, or a primary one with IPv6 off, holds no IPv6 address or route the initrd
     learnt, and the primary's DHCP lease is taken again by the system. The build fails when
     dracut no longer names its default network so, or the initrd lacks the drop-in;
+  - the system image's check left to Kairos's: in the initrd, immucore checks the image before it
+    mounts it and skips a device the kernel reports read-only, as the image always is; a drop-in
+    the initrd and the system carry
+    (`/usr/lib/systemd/system/systemd-fsck-root.service.d/50-<name>-immucore.conf`) skips systemd's own
+    check of `root=` when it is `LABEL=COS_ACTIVE` or `LABEL=COS_PASSIVE` (the active and the
+    fallback entries), which would open the image for writing, fail and log an error at each boot.
+    The recovery's live root keeps systemd's rules. The build fails when the initrd lacks the
+    drop-in or immucore;
   - dracut's crypt generator in the initrd exiting cleanly when no disk is encrypted (its
     `return` outside a function, which `sh` refuses with status 2, becomes `exit`; the build fails
     when the script is no longer that one), and `/etc/default/locale` reading `LANG=C.UTF-8`

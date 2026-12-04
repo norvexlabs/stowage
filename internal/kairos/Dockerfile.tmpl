@@ -149,8 +149,10 @@ RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \
 # the build fails, naming the file, when one differs, before any step below edits it.
 #   /etc/cos/grub.cfg: the entries' ids (cos, fallback, recovery), the fallback's
 #     extra_passive_cmdline, next_entry read once into selected_entry, which the bundle's boot
-#     assessment reads (files/usr/share/NAME/08_grub.yaml).
-#   /etc/cos/bootargs.cfg: its consoles and its last line (setKernelCmd), edited below.
+#     assessment reads (files/usr/share/NAME/08_grub.yaml); the labels its active and fallback
+#     entries boot (COS_ACTIVE, COS_PASSIVE), which the root check's drop-in names.
+#   /etc/cos/bootargs.cfg: its consoles and its last line (setKernelCmd), edited below; root=LABEL=
+#     for an entry other than the recovery's, which the root check's drop-in matches.
 #   /system/oem/00_datasource.yaml: its providers' list, extended below.
 #   /system/oem/00_rootfs.yaml: PERSISTENT_STATE_PATHS, /etc/systemd and /etc/ssh among them,
 #     where the bundle puts nothing of its own (its units are in /usr/lib).
@@ -176,6 +178,9 @@ RUN set -e; for p in \
 # The initrd's network is dropped at switch-root (files/usr/lib/systemd/network): the build fails
 # when the initrd the init stage built does not carry dracut's default network, the hook that
 # installs it as zzzz-dracut-default.network (which the drop-in extends), or the drop-in.
+# The system image's check is immucore's (files/usr/lib/systemd/system/systemd-fsck-root.service.d):
+# the build fails when the initrd does not carry immucore or the drop-in. e2e-vm's empty error log
+# proves the drop-in still names the unit systemd adds.
 RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \
     [ -f /boot/initrd ] || fail "no initrd at /boot/initrd"; \
     lsinitrd /boot/initrd > /tmp/initrd.lst || fail "lsinitrd /boot/initrd"; \
@@ -183,6 +188,8 @@ RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \
         awk -v f="$f" '{sub(/ -> .*$/, "")} $NF == f {found = 1} END {exit !found}' /tmp/initrd.lst || fail "the initrd does not carry $f: the drop-in dropping the initrd's network at switch-root extends nothing"; done; \
     lsinitrd -f var/lib/dracut/hooks/cmdline/99-networkd-config.sh /boot/initrd | grep -q '/run/systemd/network/zzzz-dracut-default\.network' \
         || fail "the initrd's network hook no longer installs its default network as zzzz-dracut-default.network, which the drop-in extends"; \
+    for f in usr/bin/immucore usr/lib/systemd/system/systemd-fsck-root.service.d/50-{{.Name}}-immucore.conf; do \
+        awk -v f="$f" '{sub(/ -> .*$/, "")} $NF == f {found = 1} END {exit !found}' /tmp/initrd.lst || fail "the initrd does not carry $f: the system image's check is no longer immucore's alone"; done; \
     rm /tmp/initrd.lst
 
 # What goes after the init stage: the packages it enables unconditionally, and the timers that
