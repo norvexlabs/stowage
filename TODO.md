@@ -140,26 +140,7 @@ An operator's deploy tool (or a CI job) pins releases in OpenTofu roots that use
 needs from Stowage, without a project's checkout or a running install, what the provider would
 otherwise learn too late (at plan time).
 
-1. **`stowage resolve`: a version to its installer's digest, its signature checked.**
-   `stowage resolve <prefix>/<name>-installer <version> --key FILE [--key FILE]… [--channel C]
-   [--revision N] [--registry-ca FILE] [--allow-yanked] --json`: no `-C`, no install.
-   - Looks up the release of that version on the channel (latest revision, or `--revision`),
-     checks its signature against the given keys only (`internal/sigverify`, as the installer and
-     the provider do) and that its manifest names this installer.
-   - Authenticates as the other registry verbs do (the docker config, their environment); never a
-     secret on the command line.
-   - Prints one object: `{format, name, release: {version, revision}, channel, installer
-     (<prefix>/<name>-installer@sha256:…), stowage_version, signed_by, yanked}`; `signed_by` is
-     `sha256:<hex>` of the matching key's DER public key (`openssl pkey -pubin -outform DER |
-     sha256sum` reproduces it).
-   - Exit `0` resolved and verified; `1` failed (network, registry, malformed release); `3`
-     refused, the reason named: no signature from a given key, no such version or not on the
-     channel, a version the scheme refuses, yanked without `--allow-yanked`.
-   - Docs: a row and a section in machine-interface.md, README's command table. Tests: e2e of a
-     signed release resolving, one signed by another key refused (3), a yanked one refused.
-   - Today `releases` checks no signature and `verify` needs the project; `updates --json` needs
-     an install. Tools copy a registry client and pin a digest nothing has checked.
-2. **`stowage_version` in `vm seed --json`**: the Stowage that built the OS the seed's VM runs
+1. **`stowage_version` in `vm seed --json`**: the Stowage that built the OS the seed's VM runs
    once its first boot has installed, as `describe --json` gives it. A root then gates a verb by
    version (`ssh-allow` needs an OS built by 0.50.0 or later) from the provider's `stowage_vm_seed`
    instead of an input the operator could set wrong. Docs: the seed object in vm-create.md. Test:

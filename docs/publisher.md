@@ -59,6 +59,7 @@ stowage -C <project> yank <version> --reason TEXT [--channel C] [--revision N]
 stowage -C <project> prune --channel C [<version>]    # mutable channels only
 stowage -C <project> prune --channel C --keep N      # any channel: all but its N latest and the pointer's
 stowage -C <project> releases [--channel C] [--json]
+stowage resolve <prefix>/<name>-installer <version> --key FILE [--key FILE]… [--channel C] [--revision N] [--registry-ca FILE] [--allow-yanked] [--json]   # no project
 stowage -C <project> hook install [--channel C] [--disks]       # write git's post-commit hook for this project
 stowage -C <project> hook post-commit [--channel C] [--disks]   # what that hook runs: ship a version bump in the background
 stowage --version
@@ -204,6 +205,35 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   refuses is skipped, as `releases` does. Nothing to delete prints nothing and succeeds.
 - `releases` lists the published releases, oldest first in each channel. It checks no signature.
   A release whose version the current scheme refuses is skipped with a warning.
+- `resolve` answers which installer a version's release names, for a deploy tool or a CI job that
+  pins releases (in an OpenTofu root using the provider, say) and holds neither the project's
+  checkout nor an install; it reads the registry alone, ignores `-C` and `-f`, and refuses a test release's flags
+  (`--test-*`, `--shapes`). Its first
+  argument is the installer's repository, `<prefix>/<name>-installer` (the release's bootstrap
+  pulls from it), the release repository being `<prefix>/<name>-release` beside it. It takes the
+  release of `<version>` (by the scheme each release manifest records) on `--channel` (default:
+  the one channel holding such a release — a copy no `--key` signs counts nowhere, a signed one
+  yanked counts, refused unless `--allow-yanked`, and named `(yanked there)` in the channels the
+  refusal lists; yanked on each, the yank is the refusal; on several, refused, naming them): its latest revision
+  signed by a `--key` (`--revision N`: that revision alone), one not yanked before a yanked one —
+  the release `upgrade --version` would take. Each `--key` is a PEM public key file (required,
+  repeatable); no other key is trusted, the release's own included. It checks that the manifest
+  is `<name>`'s, names an installer, and that the registry holds that installer by digest. It reads
+  with the Docker client's login (`docker login`, `DOCKER_CONFIG`), never a secret on the command
+  line, and trusts `--registry-ca` besides the system's CAs (a mirror's, as the installer's
+  `--registry-ca`). Without `--json` it prints `<name> <version> (revision N), channel C`, then
+  `installer  <prefix>/<name>-installer@sha256:…`, `stowage    <version>` (left out when the
+  manifest records none), `signed by  sha256:…` and, for a yanked release, `yanked     <reason>`;
+  `--json` prints one object ([machine interface](machine-interface.md#stowage-resolve)). Exit `0`
+  resolved, `3` refused, its reason and what to do on standard error: no revision signed by a key
+  given, no such version (or revision) on the channel or in the repository, a version signed on several
+  channels without `--channel`, a `--channel` that is no channel name, a version no scheme
+  of the repository's releases takes, a yanked release without `--allow-yanked`, a release published without an
+  installer. Exit `1` failed: the registry not read, a release manifest of the repository that does
+  not decode (it could be the version asked; from a newer Stowage: resolve with that one), the installer not in the registry, a signature that could not be checked (a referrer not
+  read, or one gone between two reads of it), a `--key` or `--registry-ca` file that cannot be read
+  (or no `--key` at all), a `--registry-ca` that is no PEM certificate, a `--key` that is
+  no public key, an argument that names no installer repository, `--revision` under 1, a test release's flag.
 - `ship`, `promote` and `verify` print, besides the release line and its digest (not with
   `--json`), one line per shape the spec declares, saying what the release can install:
   `docker: installable`, `kubernetes: installable` (`kubernetes: no chart — k8s install
@@ -365,6 +395,7 @@ release for a test run, never the project's, without editing the spec:
 | `changelog` | `[{"version", "text"}]` |
 | `ship`, `verify`, `promote` | `{"digest", "manifest"}` |
 | `releases` | `[{"digest", "manifest"}]` |
+| `resolve` | `{"format", "name", "release": {"version", "revision"}, "channel", "installer", "stowage_version", "signed_by", "yanked"}` ([machine interface](machine-interface.md#stowage-resolve)) |
 
 The release manifest (artifact type `application/vnd.stowage.release.v1+json`) holds:
 

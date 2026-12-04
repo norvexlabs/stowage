@@ -457,34 +457,60 @@ func readChannel(ctx context.Context, c *registry.Client, prefix, name, channel 
 	return r, ctx.Err()
 }
 
-// revision is findRevision's choice among the manifests read.
-func (r *channelRead) revision(ctx context.Context, c *registry.Client, name, channel, v string, rev int, trust *sigverify.Verifier, logf func(string, ...any)) (*release.Manifest, error) {
-	repo, tags, ms, hs := r.repo, r.tags, r.ms, r.hs
-	// Fail closed: a manifest that cannot be read could be V's latest revision.
+// failed is the first error a tag's read ended with: a manifest that cannot be read could be the
+// release asked, so a choice among the manifests read fails closed on it.
+func (r *channelRead) failed() error {
 	for _, err := range r.errs {
 		if err != nil {
-			return nil, err
+			return err
 		}
+	}
+	return nil
+}
+
+// revision is findRevision's choice among the manifests read.
+func (r *channelRead) revision(ctx context.Context, c *registry.Client, name, channel, v string, rev int, trust *sigverify.Verifier, logf func(string, ...any)) (*release.Manifest, error) {
+	p, err := r.pick(ctx, c, name, channel, v, rev, trust, installTrustee, logf)
+	if err != nil {
+		return nil, err
+	}
+	if p.m.Yanked != nil {
+		return nil, refuse("choose another version", "%s %s is yanked on %s: %s", name, v, channel, p.m.Yanked.Reason)
+	}
+	return p.m, nil
+}
+
+// picked is pick's answer: the release manifest and its digest.
+type picked struct {
+	m *release.Manifest
+	h v1.Hash
+}
+
+// pick is version v's release on channel (revision rev; 0: its latest) among the manifests read:
+// its latest revision signed by a key trust holds, one not yanked before a yanked one, which it
+// answers when no revision not yanked is signed (the caller refuses or takes it). Who is how a
+// refusal for want of a signature names the keys trusted and its fix.
+func (r *channelRead) pick(ctx context.Context, c *registry.Client, name, channel, v string, rev int, trust *sigverify.Verifier, who trustee, logf func(string, ...any)) (picked, error) {
+	repo, tags, ms, hs := r.repo, r.tags, r.ms, r.hs
+	// Fail closed: a manifest that cannot be read could be V's latest revision.
+	if err := r.failed(); err != nil {
+		return picked{}, err
 	}
 	// V's candidates in order of preference: the latest revision, among equal revisions the
 	// spelling typed, else the first tag in sorted order.
-	type candidate struct {
-		m *release.Manifest
-		h v1.Hash
-	}
-	var live, yanked []candidate
+	var live, yanked []picked
 	for i, t := range tags {
 		m := ms[i]
 		if m == nil || m.Name != name || m.Tag != t || m.Channel != channel || !isVersion(m, v) || (rev > 0 && m.Revision != rev) {
 			continue
 		}
 		if m.Yanked != nil {
-			yanked = append(yanked, candidate{m, hs[i]})
+			yanked = append(yanked, picked{m, hs[i]})
 		} else {
-			live = append(live, candidate{m, hs[i]})
+			live = append(live, picked{m, hs[i]})
 		}
 	}
-	prefer := func(a, b candidate) int {
+	prefer := func(a, b picked) int {
 		return cmp.Or(cmp.Compare(b.m.Revision, a.m.Revision), // the latest revision
 			cmp.Compare(b2i(b.m.ProjectVersion == v), b2i(a.m.ProjectVersion == v))) // the spelling typed
 	}
@@ -497,33 +523,38 @@ func (r *channelRead) revision(ctx context.Context, c *registry.Client, name, ch
 	// it. With none signed, the first refusal is the answer.
 	var refused error
 	for _, x := range append(live, yanked...) {
-		if err := checkSigned(ctx, c, repo, x.h, x.m, trust); err != nil {
+		if err := verifySigned(ctx, c, repo, x.h, x.m, trust, who); err != nil {
 			if !errors.Is(err, sigverify.ErrUnsigned) {
-				return nil, err
+				return picked{}, err
 			}
 			logf("passed over: %v", err)
 			refused = cmp.Or(refused, err)
 			continue
 		}
-		if x.m.Yanked != nil {
-			return nil, refuse("choose another version", "%s %s is yanked on %s: %s", name, v, channel, x.m.Yanked.Reason)
-		}
-		return x.m, nil
+		return x, nil
 	}
 	if refused != nil {
-		return nil, refused
+		return picked{}, refused
 	}
 	if rev > 0 {
-		return nil, refuse("choose a revision published on "+channel, "%s %s (revision %d) is not published on %s in %s", name, v, rev, channel, repo)
+		return picked{}, refuse("choose a revision published on "+channel, "%s %s (revision %d) is not published on %s in %s", name, v, rev, channel, repo)
 	}
-	return nil, refuse("choose a version published on "+channel, "%s %s is not published on %s in %s (a mirror holds the %s-release and %s-installer repositories too)", name, v, channel, repo, name, name)
+	return picked{}, refuse("choose a version published on "+channel, "%s %s is not published on %s in %s (a mirror holds the %s-release and %s-installer repositories too)", name, v, channel, repo, name, name)
 }
 
 // foreignManifest is readRelease's answer that the registry holds a release manifest this Stowage
-// does not read: an answer, not a registry that could not be read.
-type foreignManifest struct{ error }
+// does not read: an answer, not a registry that could not be read. Its message tells an install
+// what to do; tag and err let another caller word its own.
+type foreignManifest struct {
+	tag string
+	err error
+}
 
-func (e foreignManifest) Unwrap() error { return e.error }
+func (e foreignManifest) Error() string {
+	return fmt.Sprintf("release manifest %s could not be read (from another Stowage? run that release's installer): %v", e.tag, e.err)
+}
+
+func (e foreignManifest) Unwrap() error { return e.err }
 
 // readRelease reads the release manifest under tag and its digest; nil when the tag holds
 // something else or is gone. A manifest this installer cannot read, or whose scheme it cannot
@@ -545,7 +576,7 @@ func readRelease(ctx context.Context, c *registry.Client, repo, tag string) (*re
 		_, err = scheme(m)
 	}
 	if err != nil {
-		return nil, v1.Hash{}, foreignManifest{fmt.Errorf("release manifest %s could not be read (from another Stowage? run that release's installer): %w", tag, err)}
+		return nil, v1.Hash{}, foreignManifest{tag, err}
 	}
 	return m, h, nil
 }
@@ -575,16 +606,27 @@ func trusted(src string, keys map[string][]byte) (*sigverify.Verifier, error) {
 	return v, nil
 }
 
+// trustee is how a refusal for want of a signature names the keys trusted (keys) and its fix.
+type trustee struct{ keys, fix string }
+
+// installTrustee is an install's: the keys it trusts.
+var installTrustee = trustee{"a key this install trusts", "choose a release signed by a key the install trusts"}
+
 // checkSigned refuses the release m, read from repo with the digest h, unless h carries a
 // signature by a key trust holds; with no trust (the install's project does not sign) nothing is
 // checked. Once an install trusts a key, an unsigned release is refused: no silent downgrade.
 func checkSigned(ctx context.Context, c sigverify.Registry, repo name.Repository, h v1.Hash, m *release.Manifest, trust *sigverify.Verifier) error {
+	return verifySigned(ctx, c, repo, h, m, trust, installTrustee)
+}
+
+// verifySigned is checkSigned, its refusal worded by who.
+func verifySigned(ctx context.Context, c sigverify.Registry, repo name.Repository, h v1.Hash, m *release.Manifest, trust *sigverify.Verifier, who trustee) error {
 	if trust == nil {
 		return nil
 	}
 	err := trust.Verify(ctx, c, repo.Digest(h.String()))
 	if errors.Is(err, sigverify.ErrUnsigned) {
-		return refuse("choose a release signed by a key the install trusts", "%s %s (revision %d, %s) is not signed by a key this install trusts: refused (%w)", m.Name, m.ProjectVersion, m.Revision, m.Tag, err)
+		return refuse(who.fix, "%s %s (revision %d, %s) is not signed by %s: refused (%w)", m.Name, m.ProjectVersion, m.Revision, m.Tag, who.keys, err)
 	}
 	if err != nil {
 		return fmt.Errorf("%s %s (revision %d, %s): its signature could not be checked: %w", m.Name, m.ProjectVersion, m.Revision, m.Tag, err)

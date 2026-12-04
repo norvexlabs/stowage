@@ -608,6 +608,13 @@ Off until the project configures a key (`signing: { provider: cosign-key, key: â
   `cosign verify` by its tag); the installer's carried release needs no registry read. Stowage
   may later render an optional image admission policy from the public key (enforcing it is the
   cluster owner's choice).
+- **Before an install** (`stowage resolve`): a deploy tool pins an installer digest before
+  anything runs it, so the publisher binary answers it from the registry alone, with the
+  installer's own choice of a revision (the same code: latest signed, live before yanked, fail
+  closed on a manifest it cannot read) and the keys the caller gives as the only anchor â€” never
+  the keys a release carries, which would let a release vouch for itself. It names the key that
+  signed by its SPKI digest, which `openssl` reproduces, so a caller tells a rotation's old key
+  from its new one.
 - **No silent downgrade**: the keys are carried by the installed release itself, so an install
   that accepted a signed release refuses an unsigned or wrongly signed one from then on, with no
   extra state; an install of a project that never signed checks nothing.

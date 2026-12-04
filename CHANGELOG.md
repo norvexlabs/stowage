@@ -3,6 +3,18 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.57.0]
+
+### Added
+
+- `stowage resolve <prefix>/<name>-installer <version> --key FILE` gives a deploy tool or a CI
+  job a version's installer by digest, from the registry alone (no project, no install): the
+  release `upgrade --version` would take on the channel, its signature checked against the keys
+  given only, as one JSON object with `--json` (`format`, `name`, `release`, `channel`,
+  `installer`, `stowage_version`, `signed_by` — the SHA-256 of the signing key's DER public key —
+  and `yanked`). It exits 3 on a release no key given signs, a version not on the channel, or a
+  yanked one (unless `--allow-yanked`), and 1 when the registry or a release cannot be read.
+
 ## [0.56.0] - 2026-12-04
 
 ### Added

@@ -14,6 +14,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/spf13/cobra"
 
 	"github.com/norvexlabs/stowage/internal/changelog"
@@ -41,8 +42,11 @@ type options struct {
 	// registryOpts, builder and disks replace the registry transport, the image builder and the
 	// disk builder in tests.
 	registryOpts []registry.Option
-	builder      publish.Builder
-	disks        publish.DiskMaker
+	// login is the Docker client's login resolve reads the registry with (nil: its own,
+	// authn.DefaultKeychain); tests replace it.
+	login   authn.Keychain
+	builder publish.Builder
+	disks   publish.DiskMaker
 	// sboms replaces syft.
 	sboms publish.SBOMMaker
 	// dockerRun and scannerImage replace the Docker CLI and grype's image an audit runs.
@@ -181,7 +185,7 @@ func newRoot(o *options) *cobra.Command {
 	pf.StringVar(&o.test.Push, "test-push", "", "a test release: publish with this account, USER:ENV (the variable holding its password), never the project's token")
 	pf.StringVar(&o.test.Pull, "test-pull", "", "a test release: the pull account its installers carry, USER:ENV, or none; never the project's")
 	root.AddCommand(lintCmd(o), versionCmd(o), changelogCmd(o), planCmd(o), lockCmd(o), hookCmd(o),
-		shipCmd(o), verifyCmd(o), auditCmd(o), sbomCmd(o), promoteCmd(o), yankCmd(o), pruneCmd(o), releasesCmd(o))
+		shipCmd(o), verifyCmd(o), auditCmd(o), sbomCmd(o), promoteCmd(o), yankCmd(o), pruneCmd(o), releasesCmd(o), resolveCmd(o))
 	return root
 }
 

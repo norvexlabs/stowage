@@ -9,8 +9,8 @@
 # second run changes nothing), verify (and refuse a key the release was not signed with), promote
 # to the immutable channel, the bootstrap one-liner on the installer image :latest, the access
 # rules (anonymous refused, the pull account reads but cannot write), a refused rewrite under an
-# immutable tag, yank, releases, prune. The Helm chart is pulled with the pull account and rendered
-# by helm, its images by digest. The front is built from Stowage's recipe and published with
+# immutable tag, yank, releases, resolve, prune. The Helm chart is pulled with the pull account and
+# rendered by helm, its images by digest. The front is built from Stowage's recipe and published with
 # the images. It also checks zot's API keys work with htpasswd logins
 # alone.
 set -euo pipefail
@@ -103,6 +103,37 @@ grep -q "^attested the SBOM of $REG/notes/notes-api@$api" "$WORK/promote.log" ||
 "${S[@]}" verify --channel stable
 grep -q 'installer :latest → 1.0.0' "$WORK/promote.log" || { cat "$WORK/promote.log"; fail "the installer :latest did not move with stable"; }
 
+step "resolve: a version to its installer's digest, signature checked, from the registry alone"
+want=$(env -u STOWAGE_PUSH_TOKEN "${S[@]}" verify 1.0.0 --channel stable --json | jq -r '.manifest.artifacts.installer')
+[[ $want == sha256:* ]] || fail "verify --json names no installer"
+keyid=sha256:$(openssl pkey -pubin -in "$P/keys/release.pub" -outform DER | sha256sum | cut -d' ' -f1)
+# No -C: run from $WORK, no project read.
+(cd "$WORK" && DOCKER_CONFIG=$WORK/pull-config "$STOWAGE" resolve "$REG/notes/notes-installer" 1.0.0 --channel stable \
+	--key "$P/keys/release.pub" --json) >"$WORK/resolve.json" 2>"$WORK/resolve.log" || { cat "$WORK/resolve.log"; fail "resolve"; }
+jq -e --arg i "$REG/notes/notes-installer@$want" --arg k "$keyid" \
+	'.format == 1 and .name == "notes" and .release == {version: "1.0.0", revision: 1} and .channel == "stable"
+	 and .installer == $i and .signed_by == $k and .yanked == false and (.stowage_version | length > 0)' \
+	"$WORK/resolve.json" >/dev/null || { cat "$WORK/resolve.json"; fail "resolve's object"; }
+# Of two keys, the one that signed is named.
+DOCKER_CONFIG=$WORK/pull-config "$STOWAGE" resolve "$REG/notes/notes-installer" 1.0.0 --channel stable \
+	--key "$WORK/other/other.pub" --key "$P/keys/release.pub" --json | jq -e --arg k "$keyid" '.signed_by == $k' >/dev/null ||
+	fail "resolve with two keys does not name the one that signed"
+# Another key alone: refused, exit 3.
+set +e
+DOCKER_CONFIG=$WORK/pull-config "$STOWAGE" resolve "$REG/notes/notes-installer" 1.0.0 --channel stable \
+	--key "$WORK/other/other.pub" --json >"$WORK/resolve-other.json" 2>"$WORK/resolve-other.log"
+rc=$?
+set -e
+[[ $rc == 3 && ! -s $WORK/resolve-other.json ]] && grep -q 'is not signed by a key given (--key)' "$WORK/resolve-other.log" ||
+	{ cat "$WORK/resolve-other.log"; fail "resolve with another key: exit $rc, not a refusal"; }
+# On beta and stable, without --channel: refused, naming both.
+set +e
+DOCKER_CONFIG=$WORK/pull-config "$STOWAGE" resolve "$REG/notes/notes-installer" 1.0.0 --key "$P/keys/release.pub" 2>"$WORK/resolve-two.log" >/dev/null
+rc=$?
+set -e
+[[ $rc == 3 ]] && grep -q 'add --channel, one of beta, stable' "$WORK/resolve-two.log" ||
+	{ cat "$WORK/resolve-two.log"; fail "resolve of a version on two channels: exit $rc"; }
+
 step "bootstrap one-liner (the installer image prints the script; the script runs the installer)"
 login_pull
 docker run --rm --pull always "$REG/notes/notes-installer:latest" >"$WORK/notes.sh" || fail "docker run of the installer image"
@@ -164,6 +195,16 @@ grep -q -- '--revision 2' "$WORK/refused.log" || { cat "$WORK/refused.log"; fail
 step "yank"
 "${S[@]}" yank 1.0.0 --channel stable --reason "e2e" 2>"$WORK/yank.log" || { cat "$WORK/yank.log"; fail "yank"; }
 grep -q '^signed .*notes-release@' "$WORK/yank.log" || { cat "$WORK/yank.log"; fail "the yanked manifest was not signed"; }
+set +e
+DOCKER_CONFIG=$WORK/pull-config "$STOWAGE" resolve "$REG/notes/notes-installer" 1.0.0 --channel stable \
+	--key "$P/keys/release.pub" --json >"$WORK/resolve-yanked.json" 2>"$WORK/resolve-yanked.log"
+rc=$?
+set -e
+[[ $rc == 3 && ! -s $WORK/resolve-yanked.json ]] && grep -q 'is yanked on stable: e2e' "$WORK/resolve-yanked.log" ||
+	{ cat "$WORK/resolve-yanked.log"; fail "resolve of a yanked release: exit $rc, not a refusal"; }
+DOCKER_CONFIG=$WORK/pull-config "$STOWAGE" resolve "$REG/notes/notes-installer" 1.0.0 --channel stable \
+	--key "$P/keys/release.pub" --allow-yanked --json | jq -e '.yanked == true' >/dev/null ||
+	fail "resolve --allow-yanked does not resolve the yanked release"
 env -u STOWAGE_PUSH_TOKEN "${S[@]}" verify 1.0.0 --channel stable >/dev/null
 if "${S[@]}" verify --channel stable 2>/dev/null; then fail "stable still has a pointer after yanking its only release"; fi
 expect_code 404 -u "pull:$PULL_TOKEN" -H "$INDEX_ACCEPT" "http://$REG/v2/notes/notes-installer/manifests/latest"

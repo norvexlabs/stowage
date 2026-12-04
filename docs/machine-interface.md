@@ -15,6 +15,7 @@ share; each shape's own fields and verbs are on its page:
 | `--json` on the verbs that change an install; the Result object; `absent` | [below](#--json-on-the-verbs-that-change-an-install) |
 | `updates --json` on Docker and Kubernetes (the VM's object, `follows` theirs alone) | [below](#updates---json) |
 | `kit create --json` on every shape: a kit issued as one JSON object, no file | [kits.md](kits.md) |
+| `stowage resolve --json` — a version to its installer's digest, its signature checked, with no project and no install | [below](#stowage-resolve) |
 | A backup streamed out (`backup run --output`, `backup export`) and given back (`restore --input`) | [below](#a-backup-streamed-out) |
 | A secrets file's `export: true`: whether `--secrets` makes the install made again, read before it runs | [below](#a-secrets-files-export-mark) |
 | Exit status: `0` done, `1` failed, `2` unknown (`kit check`), `3` refused | [below](#exit-status) |
@@ -256,6 +257,49 @@ share; each shape's own fields and verbs are on its page:
   fails or is refused prints no object, only its error, and exits as any run does (below).
   The object has no `format` number, as the VM's, which its host daemon answers and the VM prints
   as is.
+
+## stowage resolve
+
+- `stowage resolve <prefix>/<name>-installer <version> --key FILE [--key FILE]… [--channel C]
+  [--revision N] [--registry-ca FILE] [--allow-yanked] --json` is the publisher's
+  ([publisher](publisher.md)), for a program that pins releases before anything runs them (a
+  deploy tool writing an OpenTofu root, a CI job): it reads the registry alone, with no project's
+  checkout and no install, and prints one object, nothing else on standard output:
+  ```json
+  {
+    "format": 1,
+    "name": "notes",
+    "release": { "version": "2.0.0", "revision": 1 },
+    "channel": "stable",
+    "installer": "ghcr.io/acme/notes/notes-installer@sha256:…",
+    "stowage_version": "0.57.0",
+    "signed_by": "sha256:…",
+    "yanked": false
+  }
+  ```
+  `format` is the interface's version, as `describe`'s; `name` the project; `release` the release
+  found: `<version>`'s latest revision on the channel signed by a `--key` (`--revision N`: that
+  one), a revision not yanked before a yanked one, as `upgrade --version` takes it; `channel`
+  `--channel`, else the one channel holding such a release (a copy no `--key` signs counts
+  nowhere; a signed one yanked counts, refused unless `--allow-yanked`, and named
+  `(yanked there)` in the channels the refusal lists; yanked on each, the yank is the refusal); `installer` the installer image its
+  signed release manifest names, by digest, in the repository given — the registry holds it;
+  `stowage_version` the Stowage that built the release, as its manifest records it (`""` when it
+  records none), what `describe --json` gives of its installer; `signed_by` `sha256:<hex>` of the
+  DER public key (SubjectPublicKeyInfo) of the `--key` whose signature the release carries — what
+  `openssl pkey -pubin -in FILE -outform DER | sha256sum` prints of that file —, so a program
+  tells which of its keys signed; `yanked` `true` only with `--allow-yanked`, which resolves a
+  yanked release instead of refusing it. Each `--key` is the only trust: the keys a release
+  carries are not read. Exit `0` resolved; `3` refused, the reason and what to do on standard
+  error and no object (no revision signed by a key given, no such version or revision on the
+  channel or in the repository, a version signed on several channels without `--channel`, a
+  `--channel` that is no channel name, a version no scheme of the repository's releases takes, a yanked release without `--allow-yanked`, a release published
+  without an installer); `1` failed (the registry not read, a release manifest of the repository
+  that does not decode (from a newer Stowage: resolve with that one), the installer not in the registry, a signature that could not be checked (a referrer not
+  read, or one gone between two reads of it), a `--key` or `--registry-ca` file that cannot be read
+  (or no `--key` at all), a `--registry-ca` that is no PEM certificate, a key file that is no public key, an
+  argument that names no installer repository, `--revision` under 1, a test release's flag:
+  `--test-*` or `--shapes`).
 
 ## `--json` on the verbs that change an install
 
