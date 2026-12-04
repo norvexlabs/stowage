@@ -1437,7 +1437,10 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   quantum computer through the classic key); the old identity keeps reading the archives written
   before. The `internal` mode's local CA of an install entering that mode is a P-384 root the
   installer makes (Caddy makes P-256 alone), placed only into a volume holding none, so a root
-  clients trust is never replaced; it signs the leaves itself (`sign_with_root`), as Caddy makes
+  clients trust is never replaced; its name ends with an ID taken from its key, since Windows'
+  chain engine refuses a leaf whose root shares its name with another root it trusts (Caddy's own
+  after `caddy trust`, another install's), and a kept root keeps its name, as renaming it would be
+  a new root to trust again; it signs the leaves itself (`sign_with_root`), as Caddy makes
   its intermediate P-256 at each renewal, which would bound the chain to P-256 again. The leaf
   stays P-256 for the TLS 1.2 clients above, signed with SHA-384 (OpenSSL verifies it offering
   P-256 and SHA-256 signatures alone: a verifier trusting a P-384 root reads P-384). The choice lives beside the root

@@ -8,10 +8,12 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"os/exec"
@@ -361,8 +363,32 @@ func TestANewFrontCAIsAP384Root(t *testing.T) {
 	k, ok := c.PublicKey.(*ecdsa.PublicKey)
 	if !ok || k.Curve != elliptic.P384() || c.SignatureAlgorithm != x509.ECDSAWithSHA384 || c.MaxPathLen != 1 || c.MaxPathLenZero ||
 		c.KeyUsage != x509.KeyUsageCertSign|x509.KeyUsageCRLSign || c.CheckSignatureFrom(c) != nil ||
-		c.Subject.CommonName != "notes Local Authority - 2026 ECC P-384 Root" || !c.NotAfter.Equal(now.Add(3652*24*time.Hour)) {
+		c.Subject.CommonName != "notes Local CA 2026 "+spkiID(t, c) || !c.NotAfter.Equal(now.Add(3652*24*time.Hour)) {
 		t.Errorf("%T %v %v pathlen %d %v usage %v %q until %v", c.PublicKey, ok, c.SignatureAlgorithm, c.MaxPathLen, c.MaxPathLenZero, c.KeyUsage, c.Subject.CommonName, c.NotAfter)
+	}
+	// Each root's name is its own: a second root of the same project, the same year, differs.
+	again, err := newFrontCA("notes", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ab, _ := pem.Decode([]byte(again.Cert)); ab == nil {
+		t.Fatal("not PEM")
+	} else if ac, err := x509.ParseCertificate(ab.Bytes); err != nil || ac.Subject.CommonName == c.Subject.CommonName {
+		t.Errorf("two roots share a name: %q %v", c.Subject.CommonName, err)
+	}
+	// The longest name a project may have keeps the common name within X.509's 64 characters.
+	long := strings.Repeat("a", 40)
+	if !spec.NamePattern.MatchString(long) || spec.NamePattern.MatchString(long+"a") {
+		t.Fatal("the longest project name is no longer 40 characters")
+	}
+	if lc, err := newFrontCA(long, now); err != nil {
+		t.Fatal(err)
+	} else if lb, _ := pem.Decode([]byte(lc.Cert)); lb == nil {
+		t.Fatal("not PEM")
+	} else if c, err := x509.ParseCertificate(lb.Bytes); err != nil {
+		t.Error(err)
+	} else if len(c.Subject.CommonName) != 63 {
+		t.Errorf("%q is %d characters, not 63", c.Subject.CommonName, len(c.Subject.CommonName))
 	}
 	if kb, _ := pem.Decode([]byte(ca.Key)); kb == nil || kb.Type != "EC PRIVATE KEY" {
 		t.Errorf("the key is not SEC 1, as Caddy writes its own: %v", kb)
@@ -661,4 +687,12 @@ func TestANewRootRecordWithoutAFrontIsDropped(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.dir, FrontCANew)); !errors.Is(err, os.ErrNotExist) || len(e.docker.calls) != 0 {
 		t.Errorf("record %v, %d docker calls", err, len(e.docker.calls))
 	}
+}
+
+// spkiID is the first 4 bytes of the SHA-256 of c's raw SubjectPublicKeyInfo, in upper hex, as
+// `openssl x509 -pubkey -noout | openssl pkey -pubin -outform DER | sha256sum` gives it.
+func spkiID(t *testing.T, c *x509.Certificate) string {
+	t.Helper()
+	sum := sha256.Sum256(c.RawSubjectPublicKeyInfo)
+	return fmt.Sprintf("%X", sum[:4])
 }

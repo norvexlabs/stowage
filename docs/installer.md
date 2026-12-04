@@ -1326,7 +1326,9 @@ refusal is the verb's Result.
   key, so a machine made again with `--secrets` keeps the root. An install entering this mode —
   a new install, or a re-run moving to it — without a root from `--secrets` gets a P-384 root
   the installer makes (ECDSA P-384, signed with SHA-384, valid 3652 days, named `<name> Local
-  Authority - <year> ECC P-384 Root`), recorded as `.stowage-front-ca-new` (0600) and put in the
+  CA <year> <ID>`, where `<ID>` is the first 4 bytes of the SHA-256 of the root's DER public key
+  in upper hex, the year in UTC: two roots share a name only when their 32-bit IDs collide),
+  recorded as `.stowage-front-ca-new` (0600) and put in the
   front's volume before the front starts, only when the volume holds no root: one there is kept
   (`the front's local CA is the one its volume holds`), else `the front's local CA is a new P-384
   root`; a start that fails before keeps the record, and a run outside the internal mode, or of
@@ -1335,7 +1337,12 @@ refusal is the verb's Result.
   Caddyfile's `cert_issuer internal` imports; each start removes any other `stowage-*.caddy`
   there, and that file unless it holds `sign_with_root` alone), so the front serves the leaf and
   the root, and no intermediate; any other root, such as a P-256 one Caddy made, is kept and
-  issues through Caddy's P-256 intermediate. The leaf is ECDSA P-256 either way, for the TLS 1.2
+  issues through Caddy's P-256 intermediate. A kept root keeps its name — a root made before
+  0.57.0 has one shared with other installs (`<name> Local Authority - <year> ECC P-384 Root`, or
+  Caddy's `Caddy Local Authority - <year> ECC Root` before 0.56.0), which a Windows client
+  trusting another root of that name refuses; an install keeps it across upgrades and re-runs
+  (renaming it would be a new root every client trusts again); a root of the new name comes only
+  with a new install made without `--secrets`. The leaf is ECDSA P-256 either way, for the TLS 1.2
   clients that offer P-256 alone; under a P-384 root, a client verifying the chain checks a P-384
   signature with SHA-384, which OpenSSL does even when offering P-256 and SHA-256 signatures
   alone). `dns-cloudflare`

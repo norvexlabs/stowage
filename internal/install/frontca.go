@@ -6,9 +6,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -87,9 +89,15 @@ func signsWithRoot(cert []byte) bool {
 
 // newFrontCA makes a local CA root for name's front: a P-384 key (SEC 1, as Caddy writes its
 // own), its self-signed certificate with SHA-384, valid 3652 days, path length 1 (a leaf under
-// it, or Caddy's intermediate).
+// it, or Caddy's intermediate). Its name, `<name> Local CA <year> <rootID>` (the year in UTC),
+// is its own: two roots share one only when their 32-bit IDs collide. It is 63 characters at
+// most, for a 40-character name: X.509 bounds a common name to 64.
 func newFrontCA(name string, now time.Time) (*FrontCA, error) {
 	k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	id, err := rootID(&k.PublicKey)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +105,7 @@ func newFrontCA(name string, now time.Time) (*FrontCA, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &x509.Certificate{SerialNumber: sn, Subject: pkix.Name{CommonName: fmt.Sprintf("%s Local Authority - %d ECC P-384 Root", name, now.Year())},
+	t := &x509.Certificate{SerialNumber: sn, Subject: pkix.Name{CommonName: fmt.Sprintf("%s Local CA %d %s", name, now.UTC().Year(), id)},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(3652 * 24 * time.Hour), KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true, IsCA: true, MaxPathLen: 1}
 	der, err := x509.CreateCertificate(rand.Reader, t, t, &k.PublicKey, k)
@@ -109,6 +117,18 @@ func newFrontCA(name string, now time.Time) (*FrontCA, error) {
 		return nil, err
 	}
 	return &FrontCA{Cert: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), Key: string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}))}, nil
+}
+
+// rootID is the first 4 bytes of the SHA-256 of pub's DER SubjectPublicKeyInfo, in upper hex:
+// derived from the root's key, so stable for its life; 6 bytes would take a 40-character name's
+// common name past 64.
+func rootID(pub *ecdsa.PublicKey) (string, error) {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(der)
+	return strings.ToUpper(hex.EncodeToString(sum[:4])), nil
 }
 
 // parseFrontCA reads a root's PEM certificate and key: a CA certificate, and the key that goes

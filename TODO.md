@@ -85,24 +85,6 @@ Cloud alone proven.
    given the same attribute; `vm create` on a cloud with no IPv6 offered defaulting it on. Test: a VM
    without link IPv6 whose front serves an IPv6 client of an overlay interface, the client's own
    address the source the front's allow list judges, and no boot wait.
-2. **A local CA named for its install (0.57.0)**: Windows' chain engine refuses a leaf
-   (`TRUST_E_CERT_SIGNATURE`) when it trusts another root of the same name, even with the
-   install's own root handed to it as an anchor and every key identifier right; Linux, macOS and
-   FreeBSD clients are not affected. Such a root is common: anyone who ran `caddy trust`, or trusts
-   another install's CA. `--tls internal`'s names are not unique per install: a root Caddy made
-   (P-256, before 0.56.0) and its intermediate carry Caddy's defaults ("Caddy Local Authority - <year>
-   ECC Root", "… ECC Intermediate"); a root Stowage makes (P-384, 0.56.0) is "<name> Local
-   Authority - <year> ECC P-384 Root", the same for every install of the project that year.
-   - How: a new root's name carries something unique to it and stable for its life (e.g. its key
-     identifier's first bytes); Caddy's `pki { ca local { root_cn … intermediate_cn … } }` names
-     an intermediate it makes (probe: is a kept P-256 root's intermediate, which Caddy renews on
-     its own, renamed at its next renewal, and does the chain still verify everywhere). A kept
-     root keeps its name: renaming it is a new root, which every client trusting it would have to
-     trust again — decide whether an opt-in rotation is offered, and how `status` names a root
-     still on Caddy's default name.
-   - Test: two installs' roots differ in name; a Windows client trusting another root of the
-     default name connects (the reporter's smoke: rustls-platform-verifier on Windows 11, the
-     install's root an extra anchor); a kept root and its clients unchanged across the upgrade.
 
 ### Cryptography — CNSA 1.0, post-quantum for what is stored
 

@@ -15,6 +15,15 @@ follow [SemVer](https://semver.org/).
   and `yanked`). It exits 3 on a release no key given signs, a version not on the channel, or a
   yanked one (unless `--allow-yanked`), and 1 when the registry or a release cannot be read.
 
+### Changed
+
+- The local CA root `--tls internal` makes for a new install is named for that root alone
+  (`<name> Local CA <year> <ID>`, `<ID>` taken from its public key), no longer the name every
+  install of the project shared: Windows refuses a certificate whose root shares its name with
+  another root it trusts, such as Caddy's after `caddy trust`. A root made before keeps its
+  name, across upgrades and re-runs; a new install made without `--secrets` gets one of the new
+  name.
+
 ## [0.56.0] - 2026-12-04
 
 ### Added
