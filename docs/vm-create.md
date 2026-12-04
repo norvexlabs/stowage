@@ -95,6 +95,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   {
     "format": 1,
     "platform": "truenas",
+    "stowage_version": "0.57.0",
     "user_data": "#cloud-config\n…",
     "known_hosts_line": "vm-seed-host-key ssh-ed25519 AAAA…",
     "fingerprint": "SHA256:…",
@@ -127,6 +128,14 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
     }
   }
   ```
+  `stowage_version` is the Stowage that built the release, as its manifest records it (`""` when
+  it records none) and as `describe --json` gives it: the Stowage of the OS the VM runs once its
+  first boot has installed the release — also when the release boots another release's disks
+  (published without disks of its own), whose first boot then installs this release's OS. A
+  program gates what it asks of the VM by it (`ssh-allow` needs an OS built by Stowage 0.50.0 or
+  later) instead of an input the operator could set wrong. It tells the OS right after that first
+  install only: an `upgrade` or a `rollback` later changes it, which the VM's own `describe --json`
+  gives.
   `user_data` is the cloud-config for `--platform` (a NoCloud seed's `user-data`, or a cloud's
   user data); it carries no secret input, but the one-time SSH host key it makes the VM serve
   until its install and the reboot after it, as `vm create`'s does for what it gives over SSH.

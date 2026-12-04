@@ -116,18 +116,6 @@ notes; each item's test turns the probe into a gate.
    (0.56.0). Signing each release with both keys for a window (`signing.key` taking a list) lets
    any install take it directly; the verifier already accepts any trusted key's signature.
 
-### Operator tooling — a deploy tool over the OpenTofu provider
-
-An operator's deploy tool (or a CI job) pins releases in OpenTofu roots that use the provider. It
-needs from Stowage, without a project's checkout or a running install, what the provider would
-otherwise learn too late (at plan time).
-
-1. **`stowage_version` in `vm seed --json`**: the Stowage that built the OS the seed's VM runs
-   once its first boot has installed, as `describe --json` gives it. A root then gates a verb by
-   version (`ssh-allow` needs an OS built by 0.50.0 or later) from the provider's `stowage_vm_seed`
-   instead of an input the operator could set wrong. Docs: the seed object in vm-create.md. Test:
-   a release's seed prints its builder's version.
-
 ### Blocked — upstream or accounts
 
 1. **Cloud images on AWS and Azure**: `ship` registers the `cloud_publish` images through

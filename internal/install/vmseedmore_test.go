@@ -431,6 +431,39 @@ func TestVMSeedTakesNoCA(t *testing.T) {
 	}
 }
 
+// The seed names the Stowage that built the release, the OS its VM runs once its first boot installed
+// it: the release's own, also when it boots another release's disks, which another Stowage built.
+func TestVMSeedNamesTheReleasesStowage(t *testing.T) {
+	t.Parallel()
+	v := newVMCreate(t, "qcow2")
+	m := v.r.Manifest
+	m.StowageVersion = ""
+	s, err := seedOf(t, v, nil, SeedOptions{})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, v.log)
+	}
+	if b, err := json.Marshal(s); err != nil || !strings.Contains(string(b), `"stowage_version":""`) {
+		t.Errorf("a manifest naming no Stowage: want the key, empty: %v", err)
+	}
+	m.StowageVersion = "0.57.0"
+	s, err = seedOf(t, v, nil, SeedOptions{})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, v.log)
+	}
+	if s.StowageVersion != "0.57.0" {
+		t.Errorf("own disks: %q", s.StowageVersion)
+	}
+	m.Artifacts.BootDisks = &release.BootDisks{Release: "1.0.0-r0", Stowage: "0.34.0", Disks: m.Artifacts.Disks}
+	m.Artifacts.Disks = nil
+	if s, err = seedOf(t, v, nil, SeedOptions{}); err != nil {
+		t.Fatalf("%v\n%s", err, v.log)
+	}
+	b, err := json.Marshal(s)
+	if err != nil || s.StowageVersion != "0.57.0" || !strings.Contains(string(b), `"stowage_version":"0.57.0"`) {
+		t.Errorf("another release's disks: %q %v: %s", s.StowageVersion, err, b)
+	}
+}
+
 // A release booting another release's disks (the channel's set, which its ship published) names
 // no cloud image: whether that ship registered one is not this spec's to tell.
 func TestVMSeedNamesNoCloudImageOfAnotherReleasesDisks(t *testing.T) {

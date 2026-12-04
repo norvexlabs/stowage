@@ -14,6 +14,10 @@ follow [SemVer](https://semver.org/).
   `installer`, `stowage_version`, `signed_by` — the SHA-256 of the signing key's DER public key —
   and `yanked`). It exits 3 on a release no key given signs, a version not on the channel, or a
   yanked one (unless `--allow-yanked`), and 1 when the registry or a release cannot be read.
+- `vm seed --json` names the Stowage that built the release (`stowage_version`, as `describe
+  --json` gives it): the Stowage of the OS the VM runs once its first boot has installed the
+  release, even when it boots an earlier release's disks. A program creating the VM gates what it
+  asks of it by that version instead of an input the operator sets.
 
 ### Changed
 
