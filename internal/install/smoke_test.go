@@ -8,9 +8,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -18,6 +21,7 @@ import (
 	"fmt"
 	"github.com/norvexlabs/stowage/internal/testutil"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/netip"
@@ -559,11 +563,13 @@ volumes:
 		if raw, _ := os.ReadFile(cert); mode == "byo" && !bytes.Contains(raw, pemBody(resp.TLS.PeerCertificates[0].Raw)) {
 			t.Errorf("byo served another certificate than the operator's")
 		}
-		_, pub := served(in, httpsPort)
+		leaf, pub := served(in, httpsPort)
 		if want, _ := os.ReadFile(ca); mode == "byo" && !bytes.Equal(pub, want) {
 			t.Errorf("byo published %q, not the --ca given", pub)
 		}
 		if mode == "internal" {
+			// A new install's root is P-384, and signs the leaf itself.
+			signedByRoot(t, leaf, pub, true)
 			// A machine made again from the secrets export: its front issues from the same root.
 			env, err := ReadEnvFile(filepath.Join(dir, ".env"))
 			if err != nil {
@@ -585,9 +591,31 @@ volumes:
 			if err := in2.Install(context.Background()); err != nil {
 				t.Fatalf("the install made again: %v\n%s", err, log.String())
 			}
-			if _, pub2 := served(in2, httpsPort2); !bytes.Equal(pub2, pub) {
+			leaf2, pub2 := served(in2, httpsPort2)
+			if !bytes.Equal(pub2, pub) {
 				t.Fatalf("the install made again publishes another root:\n%s\nnot\n%s", pub2, pub)
 			}
+			signedByRoot(t, leaf2, pub2, true)
+			// One made again from a P-256 root (an install's from before): kept, and its leaves
+			// issued through Caddy's intermediate as before.
+			old := p256Root(t)
+			f.FrontCA = old
+			if plain, err = yaml.Marshal(f); err != nil {
+				t.Fatal(err)
+			}
+			kept := filepath.Join(work, "stowage-smoke-notes-internal-p256")
+			httpPort3, httpsPort3 := freePort(t), freePort(t)
+			in3 := &Installer{R: r, O: Options{Dir: kept, Out: &out, Log: &log, Docker: ExecTool{Bin: "docker"}, TLS: "internal", Secrets: plain,
+				Domains: map[string]string{"app": "notes.smoke.test"}, HTTPPort: httpPort3, HTTPSPort: httpsPort3}}
+			downAtEnd(t, in3)
+			if err := in3.Install(context.Background()); err != nil {
+				t.Fatalf("the install made again from a P-256 root: %v\n%s", err, log.String())
+			}
+			leaf3, pub3 := served(in3, httpsPort3)
+			if !bytes.Equal(pub3, []byte(old.Cert)) {
+				t.Fatalf("the install made again from a P-256 root publishes another:\n%s", pub3)
+			}
+			signedByRoot(t, leaf3, pub3, false)
 			continue
 		}
 		// The byo install moves to the local CA: its certificate and key go, the local CA's root
@@ -596,7 +624,7 @@ volumes:
 		if err := in.Install(context.Background()); err != nil {
 			t.Fatalf("byo to internal: %v\n%s", err, log.String())
 		}
-		leaf, pub := served(in, httpsPort)
+		leaf, pub = served(in, httpsPort)
 		raw, _ := os.ReadFile(cert)
 		if want, _ := os.ReadFile(ca); bytes.Contains(raw, pemBody(leaf.Raw)) || bytes.Equal(pub, want) {
 			t.Errorf("after the move to internal the front still serves the operator's certificate, or the stack reads its CA")
@@ -604,6 +632,8 @@ volumes:
 		if _, err := os.Stat(filepath.Join(dir, TLSDir)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("tls/ stayed after the move to internal: %v", err)
 		}
+		// The move made the install's first local root: P-384.
+		signedByRoot(t, leaf, pub, true)
 		in.O.TLS, in.O.Cert, in.O.Key, in.O.CA = "byo", cert, key, ca
 		if err := in.Install(context.Background()); err != nil {
 			t.Fatalf("internal to byo: %v\n%s", err, log.String())
@@ -764,4 +794,43 @@ func downAtEnd(t *testing.T, in *Installer) {
 			t.Errorf("the stack in %s is left up: %v", in.O.Dir, err)
 		}
 	})
+}
+
+// signedByRoot checks the published root pub against the leaf the front served: a P-384 root
+// signing it itself (direct), or a P-256 root under which Caddy's intermediate signs it.
+func signedByRoot(t *testing.T, leaf *x509.Certificate, pub []byte, direct bool) {
+	t.Helper()
+	b, _ := pem.Decode(pub)
+	if b == nil {
+		t.Fatalf("the published root is not PEM: %q", pub)
+	}
+	root, err := x509.ParseCertificate(b.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _ := root.PublicKey.(*ecdsa.PublicKey)
+	if k == nil || (k.Curve == elliptic.P384()) != direct || (leaf.CheckSignatureFrom(root) == nil) != direct {
+		t.Errorf("root %q (%T), leaf issued by %q: want the root signing it itself %v", root.Subject.CommonName, root.PublicKey, leaf.Issuer.CommonName, direct)
+	}
+}
+
+// p256Root is a P-256 local CA root valid ten years, as Caddy makes one.
+func p256Root(t *testing.T) *FrontCA {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "Caddy Local Authority - 2026 ECC Root"}, NotBefore: now.Add(-time.Hour),
+		NotAfter: now.Add(3652 * 24 * time.Hour), IsCA: true, BasicConstraintsValid: true, MaxPathLen: 1, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kd, err := x509.MarshalECPrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &FrontCA{Cert: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), Key: string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}))}
 }

@@ -47,7 +47,7 @@ func TestL4TLSCaddyfile(t *testing.T) {
 	cf := tlsCaddyfile(l4TLSFront(), l4TLSRoutes(), "internal", domains, acmeIssuer{}, "443", true, get, nil)
 	global, sites, _ := strings.Cut(cf, "\n}\n")
 	for _, want := range []string{
-		"\tlocal_certs\n\tskip_install_trust\n\tlayer4 {\n",
+		"\tcert_issuer internal {\n\t\timport " + localSignGlob + "\n\t}\n\tskip_install_trust\n\tlayer4 {\n",
 		"\t\t# db, host port 7443\n\t\t:20001 {\n\t\t\troute {\n\t\t\t\ttls {\n\t\t\t\t\tconnection_policy {\n\t\t\t\t\t\tdefault_sni db.example.test\n\t\t\t\t\t\talpn stowage-no-alpn\n\t\t\t\t\t\tcurves " + frontCurves + "\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tproxy db:5432\n\t\t\t}\n\t\t}\n",
 		"\t\t:20002 {\n\t\t\t@stowage_allowed remote_ip 10.0.0.0/8 192.0.2.7\n\t\t\troute @stowage_allowed {\n\t\t\t\ttls {\n\t\t\t\t\tconnection_policy {\n\t\t\t\t\t\tdefault_sni app.example.test\n",
 		"\t\t\t\t\t\tdefault_sni admin.example.test\n\t\t\t\t\t\talpn stowage-no-alpn\n\t\t\t\t\t\tcurves " + frontCurves + "\n\t\t\t\t\t\tclient_auth {\n\t\t\t\t\t\t\tmode require_and_verify\n\t\t\t\t\t\t\ttrust_pool file " + clientCAPath + "\n",
@@ -93,7 +93,7 @@ func TestL4TLSFrontWithoutRoutes(t *testing.T) {
 		"acme":           {"\tcert_issuer acme {\n\t\tdisable_tlsalpn_challenge\n\t}\n\temail ops@example.test\n", "\ndb.example.test {\n" + curvesTLS + "\trespond 404\n}\n"},
 		"dns-cloudflare": {"\tdns cloudflare {env.CLOUDFLARE_API_TOKEN}\n", "\ndb.example.test {\n" + curvesTLS + "\trespond 404\n}\n"},
 		"byo":            {"\ndb.example.test {\n\ttls " + frontTLS + "/cert.pem " + frontTLS + "/key.pem {\n\t\tcurves " + frontCurves + "\n\t}\n\trespond 404\n}\n"},
-		"internal":       {"\tlocal_certs\n", "\ndb.example.test {\n" + curvesTLS + "\trespond 404\n}\n"},
+		"internal":       {"\tcert_issuer internal {\n\t\timport " + localSignGlob + "\n\t}\n", "\ndb.example.test {\n" + curvesTLS + "\trespond 404\n}\n"},
 	} {
 		cf := tlsCaddyfile(f, routes, mode, domains, acmeIssuer{Email: "ops@example.test"}, "443", false, func(string) string { return "" }, nil)
 		for _, w := range append(want, "\t\t\t\t\t\tdefault_sni db.example.test\n") {

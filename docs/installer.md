@@ -762,7 +762,9 @@ refusal is the verb's Result.
   written, the intermediate and the certificates an earlier root issued deleted (Caddy makes them
   again from the root), then the record deleted; a start that fails before keeps it, and the
   next start (a re-run) does it. So every client that trusted the old root (a browser, a
-  service `publish_ca` gives it to) still trusts the new machine. Refused: a file still encrypted,
+  service `publish_ca` gives it to) still trusts the new machine. A P-384 or P-521 root signs
+  the leaves itself, any other root (a P-256 one) through Caddy's intermediate (see `internal`
+  below). Refused: a file still encrypted,
   one of another project, an unknown field, `provision` or `front_ca` without `export: true`, over 1 MiB, a `front_ca` whose certificate is not a
   CA's or whose key is not its own, and `--secrets` on an install that
   exists (it keeps its own). A key that is no secret of the release is left out, and said.
@@ -947,7 +949,8 @@ refusal is the verb's Result.
   holds `/data` and `/config` as its
   user's (built with BuildKit, as `ship` builds it); each start's step is what guarantees the
   volume's owner. In `internal` mode the local CA's root is never put in the front's own trust
-  store (`skip_install_trust`); `secrets export` reads the local CA as root with
+  store (`skip_install_trust`), and the local CA is the issuer of every certificate (`cert_issuer
+  internal`, importing `stowage-*.caddy` from the local CA's directory); `secrets export` reads the local CA as root with
   `DAC_READ_SEARCH` alone. A front of L4 routes alone in `acme` mode, which publishes HTTP alone,
   turns off the TLS-ALPN challenge (`cert_issuer acme { disable_tlsalpn_challenge }`).
   The front's host ports are those something serves on, published by Docker and opened by the
@@ -1320,7 +1323,22 @@ refusal is the verb's Result.
   kept — then copied into `<dir>/tls/` 0600 (readable by the installer's user alone; each start copies it into the front's volume, see the front above); `status` shows its end, and warns from 30 days
   before it), `internal` (Caddy's local CA; its root is
   `/data/caddy/pki/authorities/local/root.crt` in the front; `secrets export` carries it and its
-  key, so a machine made again with `--secrets` keeps the root). `dns-cloudflare`
+  key, so a machine made again with `--secrets` keeps the root. An install entering this mode —
+  a new install, or a re-run moving to it — without a root from `--secrets` gets a P-384 root
+  the installer makes (ECDSA P-384, signed with SHA-384, valid 3652 days, named `<name> Local
+  Authority - <year> ECC P-384 Root`), recorded as `.stowage-front-ca-new` (0600) and put in the
+  front's volume before the front starts, only when the volume holds no root: one there is kept
+  (`the front's local CA is the one its volume holds`), else `the front's local CA is a new P-384
+  root`; a start that fails before keeps the record, and a run outside the internal mode, or of
+  a release without a front, deletes it. A P-384 or P-521 root signs each leaf itself (Caddy's
+  `sign_with_root`, turned on by `stowage-sign-with-root.caddy` beside the root, which the
+  Caddyfile's `cert_issuer internal` imports; each start removes any other `stowage-*.caddy`
+  there, and that file unless it holds `sign_with_root` alone), so the front serves the leaf and
+  the root, and no intermediate; any other root, such as a P-256 one Caddy made, is kept and
+  issues through Caddy's P-256 intermediate. The leaf is ECDSA P-256 either way, for the TLS 1.2
+  clients that offer P-256 alone; under a P-384 root, a client verifying the chain checks a P-384
+  signature with SHA-384, which OpenSSL does even when offering P-256 and SHA-256 signatures
+  alone). `dns-cloudflare`
   (Let's Encrypt alone, or the CA `--acme-ca` names; DNS-01 through Cloudflare, so no port needs to reach the host for
   issuance; `STOWAGE_ACME_EMAIL` as with `acme`; `STOWAGE_CLOUDFLARE_API_TOKEN`, required and
   secret, a token with Zone DNS Edit on each domain's zone, in the form Cloudflare issues — 35 to

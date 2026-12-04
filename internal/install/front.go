@@ -690,7 +690,9 @@ const (
 // holds, it overwrites, so a copy a running front is making is left alone), and takes the files the installer gives on its standard
 // input (a tar: Caddyfile, and tls/ for a byo certificate) into a directory of its own, renames the
 // Caddyfile to frontCaddyfile and tls/ to frontTLS (a copy no longer given removed), and removes
-// what an interrupted run left.
+// what an interrupted run left. Of the files the Caddyfile imports from the local CA's directory
+// (localSignGlob) it keeps localSignSnippet alone, a plain file holding sign_with_root and nothing
+// else: no other configuration outlives the start that rewrites the Caddyfile.
 func frontUserShell(uid int) string {
 	return fmt.Sprintf(`ca=
 if [ -d %[3]s ] && [ "$(stat -c %%u %[3]s)" != %[1]d ]; then ca=1; echo "%[5]s $(stat -c %%u %[3]s)"; fi
@@ -698,6 +700,11 @@ if [ -n "$(find /data ! -user %[1]d -print | head -n 1)" ]; then echo %[4]s; exi
 if [ -n "$ca" ]; then exit 0; fi
 if [ -d %[3]s ]; then find %[3]s -maxdepth 1 -name .ca.crt -type f ! -user %[1]d -exec rm -f {} +; fi
 cd /data
+for f in %[7]s/stowage-*.caddy; do
+  if [ -e "$f" ] || [ -L "$f" ]; then
+    if [ "$f" != %[7]s/%[8]s ] || [ -L "$f" ] || [ "$(cat "$f")" != sign_with_root ]; then rm -f "$f"; fi
+  fi
+done
 rm -rf .stowage-in
 mkdir -m 0700 .stowage-in
 tar -x -f - -C .stowage-in
@@ -705,7 +712,7 @@ mv -T -f .stowage-in/Caddyfile %[6]s
 rm -rf %[2]s
 if [ -d .stowage-in/tls ]; then mv -T .stowage-in/tls %[2]s; fi
 rm -rf .stowage-in
-`, uid, frontTLS, caMount, frontPrepForeign, frontPrepCA, frontCaddyfile)
+`, uid, frontTLS, caMount, frontPrepForeign, frontPrepCA, frontCaddyfile, strings.TrimPrefix(localCADir, "/data/"), localSignSnippet)
 }
 
 // frontRootShell runs as root, the front stopped, for what frontUserShell could not do, as

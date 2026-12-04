@@ -329,8 +329,12 @@ func TestTheFrontPrepScriptsJudgeWhatTheyFind(t *testing.T) {
 		}
 		return raw
 	}
+	var pre func(dir string) // what a test puts in the volume first
 	user := func(uid int, byo bool, plant ...string) (dir, out string, err error) {
 		dir = t.TempDir()
+		if pre != nil {
+			pre(dir)
+		}
 		for _, d := range []string{"data/stowage-tls", "ca"} {
 			if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
 				t.Fatal(err)
@@ -377,6 +381,45 @@ func TestTheFrontPrepScriptsJudgeWhatTheyFind(t *testing.T) {
 			t.Errorf("%s left", f)
 		}
 	}
+	// Of the local CA's snippets, the sign_with_root one alone stays, and only as written.
+	local := "data/" + strings.TrimPrefix(localCADir, "/data/")
+	for what, c := range map[string]struct {
+		files map[string]string
+		link  bool
+		kept  bool
+	}{
+		"the snippet":            {map[string]string{localSignSnippet: "sign_with_root\n"}, false, true},
+		"the snippet, more said": {map[string]string{localSignSnippet: "sign_with_root\n}\nlocal_certs\n"}, false, false},
+		"another name":           {map[string]string{"stowage-x.caddy": "sign_with_root\n"}, false, false},
+		"a link":                 {nil, true, false},
+	} {
+		pre = func(dir string) {
+			if err := os.MkdirAll(filepath.Join(dir, local), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for n, body := range c.files {
+				if err := os.WriteFile(filepath.Join(dir, local, n), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.link {
+				body := filepath.Join(dir, "signs")
+				_ = os.WriteFile(body, []byte("sign_with_root\n"), 0o600)
+				if err := os.Symlink(body, filepath.Join(dir, local, localSignSnippet)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		dir, out, err := user(me, false)
+		if err != nil || out != "" {
+			t.Fatalf("%s: %v %q", what, err, out)
+		}
+		left, _ := filepath.Glob(filepath.Join(dir, local, "stowage-*.caddy"))
+		if (len(left) == 1) != c.kept || len(left) > 1 {
+			t.Errorf("%s: left %v", what, left)
+		}
+	}
+	pre = nil
 	dir, _, _ = user(me, false)
 	if _, err := os.Lstat(filepath.Join(dir, "data", "stowage-tls")); err == nil {
 		t.Error("the byo copy left in another mode")

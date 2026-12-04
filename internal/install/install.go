@@ -522,6 +522,7 @@ func (in *Installer) Install(ctx context.Context) (err error) {
 	// Until .env is written no install owns what this run wrote: a failure removes it.
 	certWritten, caWritten, clientCAWritten, acmeRootWritten := false, false, false, false
 	var records []string // madeAgainRecords' files this run wrote
+	frontCAWritten := false
 	unwritten := func(err error) error {
 		switch {
 		case in.removeDir:
@@ -540,6 +541,10 @@ func (in *Installer) Install(ctx context.Context) (err error) {
 				_ = os.RemoveAll(in.path(ACMERootDir))
 			}
 			_ = os.Remove(in.path(installingFile)) // written by this run, under its lock
+			if frontCAWritten {
+				_ = os.Remove(in.path(FrontCARestore))
+				_ = os.Remove(in.path(FrontCANew))
+			}
 			for _, f := range records {
 				_ = os.Remove(in.path(f))
 			}
@@ -601,14 +606,18 @@ func (in *Installer) Install(ctx context.Context) (err error) {
 	if records, err = in.madeAgainRecords(); err != nil {
 		return unwritten(err)
 	}
+	// So is the front's local CA to place: a re-run, which makes none, places it.
+	frontCAWritten = true
+	if err := in.writeRestoredFrontCA(mode); err != nil {
+		return unwritten(err)
+	}
+	if err := in.writeNewFrontCA("", mode); err != nil {
+		return unwritten(err)
+	}
 	if err := in.writeEnv(env); err != nil {
 		return unwritten(err)
 	}
 	o.logf("wrote %s", in.path(envName))
-	if err := in.writeRestoredFrontCA(mode); err != nil {
-		in.markInstall(err)
-		return err
-	}
 	if err := in.writeStack(env); err != nil {
 		in.markInstall(err)
 		return err
@@ -1167,6 +1176,9 @@ func (in *Installer) rerun(ctx context.Context) (err error) {
 		return err
 	}
 	if err := in.writeACMERoot(acmeRoot, wasACMECA, cmp.Or(next, env)); err != nil {
+		return err
+	}
+	if err := in.writeNewFrontCA(was, mode); err != nil {
 		return err
 	}
 	if next == nil {

@@ -608,8 +608,10 @@ func tlsCaddyfile(f spec.Front, l4 []spec.L4Route, mode string, domains map[stri
 		}
 	case "internal":
 		// The local CA's root is published (publish_ca), never put in the front's own trust
-		// store: its root is read-only and its user no root.
-		b.WriteString("\tlocal_certs\n\tskip_install_trust\n")
+		// store: its root is read-only and its user no root. The internal issuer for every
+		// certificate, signing with the root itself when the snippet beside a P-384 root
+		// (localSignSnippet) is there.
+		fmt.Fprintf(&b, "\tcert_issuer internal {\n\t\timport %s\n\t}\n\tskip_install_trust\n", localSignGlob)
 	}
 	layer4(&b, l4, get, func(r spec.L4Route) string { return domains[r.Name] }, clientCA, true)
 	b.WriteString("}\n")

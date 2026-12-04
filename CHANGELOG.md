@@ -20,6 +20,13 @@ follow [SemVer](https://semver.org/).
   of moving to a new key, and an install that skipped the release listing both keys is refused the
   new key's release with that release named as the one to upgrade to first (on Kubernetes, the
   installer to run then). P-256 keys stay supported and nothing published is signed again.
+- On Docker and the VM, an install entering the `internal` TLS mode (a new install, or a re-run
+  moving to it) gets a P-384 local CA root, which signs the front's certificates itself with
+  SHA-384. A root already there is kept: an install upgraded keeps its P-256 root and its chain,
+  and `install --secrets` keeps the exported root, whichever it is. The certificate itself stays
+  P-256, so a TLS 1.2 client offering P-256 alone still connects, and OpenSSL verifies the
+  chain even when offering P-256 and SHA-256 signatures alone. An install in the `internal` mode
+  restarts its front once at the upgrade: its configuration changes form, not what it does.
 
 ### Fixed
 

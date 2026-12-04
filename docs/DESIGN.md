@@ -1417,7 +1417,19 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   Backups and the secrets export take post-quantum age keys as age does, refusing a list mixing
   them with classic ones (age would refuse it too, at the run: the file would be open to a
   quantum computer through the classic key); the old identity keeps reading the archives written
-  before.
+  before. The `internal` mode's local CA of an install entering that mode is a P-384 root the
+  installer makes (Caddy makes P-256 alone), placed only into a volume holding none, so a root
+  clients trust is never replaced; it signs the leaves itself (`sign_with_root`), as Caddy makes
+  its intermediate P-256 at each renewal, which would bound the chain to P-256 again. The leaf
+  stays P-256 for the TLS 1.2 clients above, signed with SHA-384 (OpenSSL verifies it offering
+  P-256 and SHA-256 signatures alone: a verifier trusting a P-384 root reads P-384). The choice lives beside the root
+  in the front's volume (a snippet the internal issuer imports by a glob, which matching nothing
+  adapts to the same configuration as `local_certs`), so whatever places a root — a new
+  install, `--secrets`, Caddy itself — decides it with the root, and no recorded value can
+  disagree with the volume. Each start keeps that one snippet, holding `sign_with_root` alone, so
+  no configuration in the volume outlives the start that rewrites the Caddyfile. The new root's
+  record is written before `.env`, as the export's records are: a re-run, which makes none,
+  places it. A P-256 root, Caddy's or restored, chains through the intermediate.
 - **Nothing of the OS bundle in Kairos's persistent state; every reliance on Kairos pinned** —
   Kairos keeps `/etc/systemd` and `/etc/ssh` (its `PERSISTENT_STATE_PATHS`) on the persistent
   partition and fills them from the booted image at every boot with `rsync -u` and no `--delete`:

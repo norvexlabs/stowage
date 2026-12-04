@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -20,13 +21,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/norvexlabs/stowage/internal/spec"
 	"go.yaml.in/yaml/v3"
 )
 
-// testRoot is a root CA's (or, with ca false, a leaf's) PEM certificate and key.
+// testRoot is a P-256 root CA's (or, with ca false, a leaf's) PEM certificate and key.
 func testRoot(t *testing.T, ca bool) (cert, key []byte) {
 	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	return testRootOn(t, elliptic.P256(), ca)
+}
+
+// testRootOn is testRoot with a key on curve.
+func testRootOn(t *testing.T, curve elliptic.Curve, ca bool) (cert, key []byte) {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +113,7 @@ func TestTheFrontCAScriptsWriteAndReadTheRoot(t *testing.T) {
 		}
 	}
 	cert, key := testRoot(t, true)
-	if out, err := run(frontCAWriteShell, append(append([]byte{}, cert...), key...)); err != nil {
+	if out, err := run(frontCAWriteShell(false, false), append(append([]byte{}, cert...), key...)); err != nil {
 		t.Fatalf("write: %v %s", err, out)
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, "root.crt")); !bytes.Equal(got, cert) {
@@ -127,7 +135,7 @@ func TestTheFrontCAScriptsWriteAndReadTheRoot(t *testing.T) {
 		t.Fatalf("read back: %v %v\n%s", err, serr, out)
 	}
 	// Half a root is refused, the one there kept.
-	if _, err := run(frontCAWriteShell, cert); err == nil {
+	if _, err := run(frontCAWriteShell(false, false), cert); err == nil {
 		t.Error("a certificate without its key was written")
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, "root.key")); !bytes.Equal(got, key) {
@@ -147,7 +155,7 @@ func frontCAEnv(t *testing.T, root []byte) *env {
 		// The read as root with the read-search capability alone, the write as the front's user.
 		case strings.Contains(a, " run --rm --no-deps -T --user 0 --cap-add DAC_READ_SEARCH --entrypoint sh "+FrontService+" -c "+frontCAReadShell):
 			return root, true, nil
-		case strings.Contains(a, " run --rm --no-deps -T --entrypoint sh "+FrontService+" -c "+frontCAWriteShell):
+		case strings.Contains(a, " run --rm --no-deps -T --entrypoint sh "+FrontService+" -c set -e; umask 077; d="+localCADir+";"):
 			return nil, true, nil
 		}
 		if answer != nil {
@@ -185,7 +193,7 @@ func TestTheFrontCAGoesThroughADisasterRecovery(t *testing.T) {
 		switch {
 		case strings.HasSuffix(a, " rm --stop --force "+FrontService) && rm < 0:
 			rm = i
-		case strings.HasSuffix(a, frontCAWriteShell) && load < 0:
+		case strings.HasSuffix(a, frontCAWriteShell(false, false)) && load < 0:
 			load = i
 			if raw, _ := readAllOf(c); string(raw) != string(cert)+string(key) {
 				t.Errorf("the restore wrote:\n%s", raw)
@@ -209,7 +217,7 @@ func TestTheFrontCAGoesThroughADisasterRecovery(t *testing.T) {
 		t.Fatalf("re-run: %v\n%s", err, e.log)
 	}
 	for _, c := range e.docker.calls {
-		if strings.HasSuffix(strings.Join(c.Args, " "), frontCAWriteShell) {
+		if strings.HasSuffix(strings.Join(c.Args, " "), frontCAWriteShell(false, false)) {
 			t.Fatal("a re-run loaded the root again")
 		}
 	}
@@ -260,7 +268,7 @@ func TestAFrontCALoadThatFailsIsTriedAgain(t *testing.T) {
 	answer := e.docker.answer
 	failing := true
 	e.docker.answer = func(a string) ([]byte, bool, error) {
-		if failing && strings.HasSuffix(a, frontCAWriteShell) {
+		if failing && strings.HasSuffix(a, frontCAWriteShell(false, false)) {
 			return nil, true, errors.New("no space left")
 		}
 		return answer(a)
@@ -332,5 +340,325 @@ func TestASecretsFileWithABadFrontCAIsRefused(t *testing.T) {
 	plain, _ := yaml.Marshal(SecretsFile{Project: "notes", Export: true, Secrets: map[string]string{}, FrontCA: &FrontCA{Cert: string(cert), Key: string(other)}})
 	if _, err := e.installer(nil).readSecrets(plain); err == nil || !strings.Contains(err.Error(), "--secrets: front_ca: the key does not go with the certificate") {
 		t.Errorf("%v", err)
+	}
+}
+
+func TestANewFrontCAIsAP384Root(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	ca, err := newFrontCA("notes", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseFrontCA([]byte(ca.Cert), []byte(ca.Key)); err != nil {
+		t.Fatalf("not a root and its key: %v", err)
+	}
+	b, _ := pem.Decode([]byte(ca.Cert))
+	c, err := x509.ParseCertificate(b.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, ok := c.PublicKey.(*ecdsa.PublicKey)
+	if !ok || k.Curve != elliptic.P384() || c.SignatureAlgorithm != x509.ECDSAWithSHA384 || c.MaxPathLen != 1 || c.MaxPathLenZero ||
+		c.KeyUsage != x509.KeyUsageCertSign|x509.KeyUsageCRLSign || c.CheckSignatureFrom(c) != nil ||
+		c.Subject.CommonName != "notes Local Authority - 2026 ECC P-384 Root" || !c.NotAfter.Equal(now.Add(3652*24*time.Hour)) {
+		t.Errorf("%T %v %v pathlen %d %v usage %v %q until %v", c.PublicKey, ok, c.SignatureAlgorithm, c.MaxPathLen, c.MaxPathLenZero, c.KeyUsage, c.Subject.CommonName, c.NotAfter)
+	}
+	if kb, _ := pem.Decode([]byte(ca.Key)); kb == nil || kb.Type != "EC PRIVATE KEY" {
+		t.Errorf("the key is not SEC 1, as Caddy writes its own: %v", kb)
+	}
+	// A P-384 or P-521 root signs its leaves itself; a P-256 or an RSA root keeps the intermediate.
+	p256, _ := testRoot(t, true)
+	p521, _ := testRootOn(t, elliptic.P521(), true)
+	rk, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now, NotAfter: now.Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &rk.PublicKey, rk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, c := range map[string]struct {
+		cert []byte
+		want bool
+	}{
+		"new": {[]byte(ca.Cert), true}, "P-521": {p521, true}, "P-256": {p256, false},
+		"RSA": {pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), false}, "not PEM": {[]byte("x"), false},
+		"not a certificate": {[]byte("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"), false},
+	} {
+		if got := signsWithRoot(c.cert); got != c.want {
+			t.Errorf("%s: signs with root %v", what, got)
+		}
+	}
+}
+
+// The new root's write keeps a root already there, snippet and all; a restore replaces it and
+// says by the snippet whether it signs its leaves itself.
+func TestTheFrontCAScriptsSignAndKeep(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	data := t.TempDir()
+	run := func(script string, stdin []byte) (string, error) {
+		c := exec.Command("sh", "-c", strings.NewReplacer(localCADir, data+"/caddy/pki/authorities/local", localLeavesDir, data+"/caddy/certificates/local").Replace(script))
+		c.Stdin = bytes.NewReader(stdin)
+		out, err := c.Output()
+		return string(out), err
+	}
+	dir := filepath.Join(data, "caddy/pki/authorities/local")
+	snippet := filepath.Join(dir, localSignSnippet)
+	read := func(name string) string {
+		raw, _ := os.ReadFile(filepath.Join(dir, name))
+		return string(raw)
+	}
+	if ok, err := filepath.Match(localSignGlob, localCADir+"/"+localSignSnippet); !ok || err != nil {
+		t.Fatalf("the Caddyfile's import %s does not match the snippet %s: %v", localSignGlob, localSignSnippet, err)
+	}
+	ca, err := newFrontCA("notes", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Into an empty volume: written, with the snippet Caddy imports.
+	if out, err := run(frontCAWriteShell(true, true), []byte(ca.Cert+ca.Key)); err != nil || out != "" {
+		t.Fatalf("%v %q", err, out)
+	}
+	if read("root.crt") != ca.Cert || read("root.key") != ca.Key || read(localSignSnippet) != "sign_with_root\n" {
+		t.Fatalf("root %q key %q snippet %q", read("root.crt"), read("root.key"), read(localSignSnippet))
+	}
+	// A root there is kept as it is, with what it issued.
+	other, err := newFrontCA("notes", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "intermediate.crt"), []byte("Caddy's\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(frontCAWriteShell(true, true), []byte(other.Cert+other.Key)); err != nil || out != "kept\n" {
+		t.Fatalf("%v %q", err, out)
+	}
+	if read("root.crt") != ca.Cert || read("intermediate.crt") != "Caddy's\n" || read(localSignSnippet) != "sign_with_root\n" {
+		t.Fatal("a kept root was touched")
+	}
+	// A restore of a P-256 root replaces it and drops the snippet: Caddy's intermediate again.
+	cert, key := testRoot(t, true)
+	if out, err := run(frontCAWriteShell(false, false), append(append([]byte{}, cert...), key...)); err != nil || out != "" {
+		t.Fatalf("%v %q", err, out)
+	}
+	if _, err := os.Stat(snippet); read("root.crt") != string(cert) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("restored %q, snippet %v", read("root.crt"), err)
+	}
+	// A restore of a P-384 root writes it back; a half root is refused before the snippet changes.
+	if _, err := run(frontCAWriteShell(true, false), []byte(other.Cert+other.Key)); err != nil || read(localSignSnippet) != "sign_with_root\n" || read("root.crt") != other.Cert {
+		t.Fatalf("%v: snippet %q", err, read(localSignSnippet))
+	}
+	for what, half := range map[string][]byte{"the certificate alone": cert, "the key alone": key} {
+		if _, err := run(frontCAWriteShell(false, false), half); err == nil || read(localSignSnippet) != "sign_with_root\n" || read("root.crt") != other.Cert || read("root.key") != other.Key {
+			t.Fatalf("%s: %v, snippet %q", what, err, read(localSignSnippet))
+		}
+	}
+	// An empty root.crt (a crash's) is no root to keep.
+	if err := os.WriteFile(filepath.Join(dir, "root.crt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(frontCAWriteShell(true, true), []byte(ca.Cert+ca.Key)); err != nil || out != "" || read("root.crt") != ca.Cert {
+		t.Fatalf("an empty root kept: %v %q", err, out)
+	}
+}
+
+// newRootWrites are the calls of e's fake Docker that wrote a new root, with what each was given.
+func newRootWrites(e *env) []string {
+	var got []string
+	for _, c := range e.docker.calls {
+		if strings.HasSuffix(strings.Join(c.Args, " "), " -c "+frontCAWriteShell(true, true)) {
+			raw, _ := readAllOf(c)
+			got = append(got, string(raw))
+		}
+	}
+	return got
+}
+
+func TestANewInternalInstallPlacesAP384Root(t *testing.T) {
+	t.Parallel()
+	e := frontCAEnv(t, nil)
+	if err := e.install(func(o *Options) { o.TLS = "internal" }); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	got := newRootWrites(e)
+	if len(got) != 1 {
+		t.Fatalf("%d new roots written", len(got))
+	}
+	cert, key, err := splitPEM([]byte(got[0]))
+	if err != nil || !signsWithRoot(cert) {
+		t.Fatalf("not a P-384 root: %v\n%s", err, got[0])
+	}
+	if _, err := parseFrontCA(cert, key); err != nil {
+		t.Fatal(err)
+	}
+	load, up := -1, -1
+	for i, c := range e.docker.calls {
+		a := strings.Join(c.Args, " ")
+		switch {
+		case strings.HasSuffix(a, frontCAWriteShell(true, true)) && load < 0:
+			load = i
+		case slices.Contains(c.Args, "--detach") && up < 0:
+			up = i
+		}
+	}
+	if load < 0 || up < load {
+		t.Fatalf("load %d, up %d: the root is not in the volume before the front first starts", load, up)
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, FrontCANew)); !errors.Is(err, os.ErrNotExist) || !strings.Contains(e.log.String(), "the front's local CA is a new P-384 root") {
+		t.Errorf("record %v\n%s", err, e.log)
+	}
+	// A re-run in the same mode makes none.
+	e.docker.calls = nil
+	if err := e.install(nil); err != nil {
+		t.Fatalf("re-run: %v\n%s", err, e.log)
+	}
+	if got := newRootWrites(e); len(got) != 0 {
+		t.Errorf("a re-run wrote a new root")
+	}
+}
+
+func TestANewRootMeetingAVolumesRootKeepsIt(t *testing.T) {
+	t.Parallel()
+	e := frontCAEnv(t, nil)
+	answer := e.docker.answer
+	e.docker.answer = func(a string) ([]byte, bool, error) {
+		if strings.HasSuffix(a, frontCAWriteShell(true, true)) {
+			return []byte("kept\n"), true, nil
+		}
+		return answer(a)
+	}
+	if err := e.install(func(o *Options) { o.TLS = "internal" }); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	if !strings.Contains(e.log.String(), "the front's local CA is the one its volume holds") || strings.Contains(e.log.String(), "a new P-384 root") {
+		t.Errorf("not said:\n%s", e.log)
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, FrontCANew)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the record stayed: %v", err)
+	}
+}
+
+// A write that fails keeps the record, and the re-run places that same root.
+func TestANewRootThatFailsIsPlacedByTheReRun(t *testing.T) {
+	t.Parallel()
+	e := frontCAEnv(t, nil)
+	answer := e.docker.answer
+	failing := true
+	e.docker.answer = func(a string) ([]byte, bool, error) {
+		if failing && strings.HasSuffix(a, frontCAWriteShell(true, true)) {
+			return nil, true, errors.New("no space left")
+		}
+		return answer(a)
+	}
+	if err := e.install(func(o *Options) { o.TLS = "internal" }); err == nil || !strings.Contains(err.Error(), "the front's local CA, into its volume: no space left") {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	first := newRootWrites(e)
+	failing = false
+	if err := e.install(nil); err != nil {
+		t.Fatalf("re-run: %v\n%s", err, e.log)
+	}
+	if got := newRootWrites(e); len(first) != 1 || len(got) != 2 || got[1] != first[0] {
+		t.Errorf("the re-run placed another root, or none: %d then %d", len(first), len(got))
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, FrontCANew)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the record stayed: %v", err)
+	}
+}
+
+// --secrets gives the root: none is made, and a P-384 one signs its leaves itself.
+func TestARestoredP384RootSignsItsLeaves(t *testing.T) {
+	t.Parallel()
+	ca, err := newFrontCA("notes", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := frontCAEnv(t, nil)
+	plain, _ := yaml.Marshal(SecretsFile{Project: "notes", Export: true, Secrets: map[string]string{}, FrontCA: ca})
+	if err := e.install(func(o *Options) { o.TLS = "internal"; o.Secrets = plain }); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	restored := 0
+	for _, c := range e.docker.calls {
+		a := strings.Join(c.Args, " ")
+		switch {
+		case strings.HasSuffix(a, " -c "+frontCAWriteShell(true, false)):
+			restored++
+		case strings.HasSuffix(a, " -c "+frontCAWriteShell(false, false)):
+			t.Error("a P-384 root restored without its snippet")
+		}
+	}
+	if restored != 1 || len(newRootWrites(e)) != 0 {
+		t.Errorf("%d restores, %d new roots", restored, len(newRootWrites(e)))
+	}
+}
+
+// A re-run entering the internal mode makes a root; one leaving it drops a record not yet placed.
+func TestAReRunEnteringTheInternalModeMakesARoot(t *testing.T) {
+	t.Parallel()
+	e := frontCAEnv(t, nil)
+	if err := e.install(func(o *Options) { tlsDomains(o); o.TLS = "acme" }); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, FrontCANew)); !errors.Is(err, os.ErrNotExist) || len(newRootWrites(e)) != 0 {
+		t.Fatalf("an acme install made a local root: %v", err)
+	}
+	e.docker.calls = nil
+	if err := e.install(func(o *Options) { o.TLS = "internal" }); err != nil {
+		t.Fatalf("to internal: %v\n%s", err, e.log)
+	}
+	if got := newRootWrites(e); len(got) != 1 {
+		t.Fatalf("%d new roots", len(got))
+	}
+	e.docker.calls = nil
+	if err := e.install(func(o *Options) { o.TLS = "acme" }); err != nil {
+		t.Fatalf("to acme: %v\n%s", err, e.log)
+	}
+	if err := os.WriteFile(filepath.Join(e.dir, FrontCANew), []byte("left by a run that failed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.install(nil); err != nil {
+		t.Fatalf("re-run: %v\n%s", err, e.log)
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, FrontCANew)); !errors.Is(err, os.ErrNotExist) || len(newRootWrites(e)) != 0 {
+		t.Errorf("outside the internal mode the record stayed, or was placed: %v", err)
+	}
+}
+
+func TestALoopbackInstallMakesNoRoot(t *testing.T) {
+	t.Parallel()
+	e := frontCAEnv(t, nil)
+	if err := e.install(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, FrontCANew)); !errors.Is(err, os.ErrNotExist) || len(newRootWrites(e)) != 0 {
+		t.Errorf("a loopback install made a local root: %v", err)
+	}
+}
+
+// A record left for a release that no longer has a front is dropped, never placed through a
+// front service the stack does not have.
+func TestANewRootRecordWithoutAFrontIsDropped(t *testing.T) {
+	t.Parallel()
+	e := frontCAEnv(t, nil)
+	if err := e.install(func(o *Options) { o.TLS = "internal" }); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	if err := os.WriteFile(filepath.Join(e.dir, FrontCANew), []byte("left by a run that failed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := e.installer(nil)
+	in.R.Spec.Front = spec.Front{}
+	e.docker.calls = nil
+	if err := in.loadFrontCA(context.Background(), e.readEnv()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, FrontCANew)); !errors.Is(err, os.ErrNotExist) || len(e.docker.calls) != 0 {
+		t.Errorf("record %v, %d docker calls", err, len(e.docker.calls))
 	}
 }

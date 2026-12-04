@@ -260,7 +260,7 @@ func TestTheLocalCASendsNoHSTSAndOtherPortsReachTheURLs(t *testing.T) {
 	}
 	cf := e.file(Caddyfile)
 	// The front listens on 443 in its container, and on the URL's port for the stack's services.
-	if strings.Contains(cf, "Strict-Transport-Security") || !strings.Contains(cf, "\thttps_port 443\n") || !strings.Contains(cf, "\tlocal_certs\n\tskip_install_trust\n") || strings.Contains(cf, "acme") ||
+	if strings.Contains(cf, "Strict-Transport-Security") || !strings.Contains(cf, "\thttps_port 443\n") || !strings.Contains(cf, "\tcert_issuer internal {\n\t\timport "+localSignGlob+"\n\t}\n\tskip_install_trust\n") || strings.Contains(cf, "acme") ||
 		!strings.Contains(cf, "\nnotes.example.com, notes.example.com:8443 {\n") {
 		t.Errorf("Caddyfile:\n%s", cf)
 	}

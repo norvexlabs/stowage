@@ -111,27 +111,7 @@ Ruled out, each by a probe below:
 Each item's probe was run on 2026-12-03 against the pinned versions. The scripts are in the plan
 notes; each item's test turns the probe into a gate.
 
-1. **A P-384 root for the local CA (`--tls internal`) of a new install.**
-   - **Evidence:**
-     - Caddy makes its root and its intermediate with `keyutil.GenerateDefaultSigner` (P-256),
-       and re-makes the intermediate at each renewal.
-     - A root placed in `pki/authorities/local` is used as is (`frontCAWriteShell` relies on it).
-     - Probed: a P-384 root made with openssl, `cert_issuer internal { sign_with_root }` and the
-       default leaf give root (P-384, SHA-384) → leaf (P-256, signed with SHA-384), and every
-       client row of the front's key-exchange probe unchanged (`secp384r1` offered since 0.56.0).
-     - The root key already lives in the front's volume, so signing with it adds no exposure.
-   - **How:**
-     - A new install's root is P-384, made by Stowage and placed before the front's first start.
-     - `sign_with_root` is set only when the root is P-384.
-     - An existing root (installed, or restored from an export) is kept as it is and chains as
-       today. No rotation is forced; a rotation verb, if one is wanted, is a separate Could.
-     - Check every reader of the chain (`publish_ca`, the renewal note in `reconfig.go`, the
-       restore's intermediate removal) against an intermediate-less chain.
-   - **Test:**
-     - a new install's root is P-384 and its leaf chains to it with no intermediate;
-     - an install with a P-256 root, upgraded, keeps its root and chain;
-     - the export and the restore carry a P-384 root.
-2. **VM SSH: a P-384 host key beside ed25519.**
+1. **VM SSH: a P-384 host key beside ed25519.**
    - **Evidence:**
      - Kairos 4.8.0 sets its own sshd crypto, not OpenSSH's defaults
        (`internal/kairos/testdata/kairos-init-v4.8.0-sshd.conf`):
@@ -162,7 +142,7 @@ notes; each item's test turns the probe into a gate.
      - one probe per kex shows ML-KEM, sntrup761 and `ecdh-sha2-nistp384` accepted and
        `group1-sha1` refused;
      - `host-key --json` decoded by the provider unchanged.
-3. **(Could) Sign with the old and the new key during a rotation.** Today a rotation needs every
+2. **(Could) Sign with the old and the new key during a rotation.** Today a rotation needs every
    install to cross the overlap release, which an install that skipped it is refused toward, named
    (0.56.0). Signing each release with both keys for a window (`signing.key` taking a list) lets
    any install take it directly; the verifier already accepts any trusted key's signature.
