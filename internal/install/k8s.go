@@ -1807,7 +1807,7 @@ func (in *Installer) K8sUpgradeTo(ctx context.Context, v string, args []string) 
 	}
 	m, err := findRelease(ctx, c, prefix, name, r.Channel, v, trust, in.O.logf)
 	if err != nil {
-		return err
+		return in.k8sUnsigned(ctx, c, prefix, cur, r.Channel, v, trust, err)
 	}
 	if err := in.unorderedTo(m, r.Version, "k8s upgrade", ""); err != nil {
 		return err

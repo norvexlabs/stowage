@@ -3,6 +3,10 @@ package cli
 import (
 	"cmp"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -377,11 +381,15 @@ func (o *options) printBootstrap(p *project.Project, r *publish.Ref) {
 		}
 		for _, k := range c.PublicKeys {
 			path, err := spec.ProjectPath(p.Root, k)
+			var flag string
+			if err == nil {
+				flag, err = digestFlag(path)
+			}
 			if err != nil {
 				fmt.Fprintf(o.out, "Check the installer with the project's public key: signing.public_keys: %v\n", err)
 				continue
 			}
-			keys = append(keys, path)
+			keys = append(keys, path+flag)
 		}
 	}
 	// Each key the release's installs trust: in a rotation, the one that signs is either.
@@ -396,6 +404,33 @@ func (o *options) printBootstrap(p *project.Project, r *publish.Ref) {
 		fmt.Fprintln(o.out, "Not signed (no signing): an install trusts whatever the registry serves.")
 	}
 	fmt.Fprintf(o.out, "Then: docker run --rm %s > %s.sh\n", ref, m.Name)
+}
+
+// digestFlag is what `cosign verify --key` needs besides the public key at path to check a
+// signature made with its private key: cosign signs with the hash of the key's curve (SHA-384 for
+// P-384, SHA-512 for P-521) but verifies with SHA-256 unless told. Empty for any other key.
+func digestFlag(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	b, _ := pem.Decode(raw)
+	if b == nil || b.Type != "PUBLIC KEY" {
+		return "", fmt.Errorf("%s holds no PEM PUBLIC KEY block", path)
+	}
+	k, err := x509.ParsePKIXPublicKey(b.Bytes)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	if ec, ok := k.(*ecdsa.PublicKey); ok {
+		switch ec.Curve {
+		case elliptic.P384():
+			return " --signature-digest-algorithm sha384", nil
+		case elliptic.P521():
+			return " --signature-digest-algorithm sha512", nil
+		}
+	}
+	return "", nil
 }
 
 // ship publishes the tree's release on channel (the default one when empty). want, when set, is

@@ -111,31 +111,7 @@ Ruled out, each by a probe below:
 Each item's probe was run on 2026-12-03 against the pinned versions. The scripts are in the plan
 notes; each item's test turns the probe into a gate.
 
-1. **P-384 release signing and a key rotation.**
-   - **Evidence:**
-     - cosign v3.0.2 (`test/pins.sh`) signs with a P-384 key imported by `cosign import-key-pair`
-       (`generate-key-pair` makes P-256 only).
-     - Its bundle says `SHA2_384`, and the signature verifies with `openssl dgst -sha384` and fails
-       with `-sha256` (probed). That is the hash `signature.LoadDefaultVerifier` expects.
-     - `sigverify` already verifies P-384 and P-521 (`sigverify_test.go`).
-     - On Kubernetes, `k8sTrust` trusts only keys both the installer and the deployed release
-       list, so a rotation needs an overlap release.
-   - **How:**
-     - The signing docs: make a P-384 key (`openssl ecparam -name secp384r1 -genkey …`, then
-       `cosign import-key-pair`), and the four-step rotation:
-       1. a release listing the old and the new key, signed by the old;
-       2. every install upgrades to it;
-       3. the next release is signed by the new key;
-       4. a later release drops the old key.
-     - The refusal of an install that skipped step 1 names the release to upgrade to first.
-     - `testutil.NewKeySigner` defaults to P-384, keeping a P-256 case.
-     - P-256 keys stay supported; nothing is re-signed.
-   - **Test:**
-     - `make e2e` and the lifecycle suites with a P-384 key, signed by the real cosign (the
-       image path `cosign sign`, not only `sign-blob`);
-     - the rotation's steps on each shape;
-     - the skip refused with the named fix.
-2. **A P-384 root for the local CA (`--tls internal`) of a new install.**
+1. **A P-384 root for the local CA (`--tls internal`) of a new install.**
    - **Evidence:**
      - Caddy makes its root and its intermediate with `keyutil.GenerateDefaultSigner` (P-256),
        and re-makes the intermediate at each renewal.
@@ -155,7 +131,7 @@ notes; each item's test turns the probe into a gate.
      - a new install's root is P-384 and its leaf chains to it with no intermediate;
      - an install with a P-256 root, upgraded, keeps its root and chain;
      - the export and the restore carry a P-384 root.
-3. **VM SSH: a P-384 host key beside ed25519.**
+2. **VM SSH: a P-384 host key beside ed25519.**
    - **Evidence:**
      - Kairos 4.8.0 sets its own sshd crypto, not OpenSSH's defaults
        (`internal/kairos/testdata/kairos-init-v4.8.0-sshd.conf`):
@@ -186,6 +162,10 @@ notes; each item's test turns the probe into a gate.
      - one probe per kex shows ML-KEM, sntrup761 and `ecdh-sha2-nistp384` accepted and
        `group1-sha1` refused;
      - `host-key --json` decoded by the provider unchanged.
+3. **(Could) Sign with the old and the new key during a rotation.** Today a rotation needs every
+   install to cross the overlap release, which an install that skipped it is refused toward, named
+   (0.56.0). Signing each release with both keys for a window (`signing.key` taking a list) lets
+   any install take it directly; the verifier already accepts any trusted key's signature.
 
 ### Blocked — upstream or accounts
 

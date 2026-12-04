@@ -108,8 +108,24 @@ func (in *Installer) channelRelease(ctx context.Context, env *EnvFile, name, cur
 	if err != nil {
 		return nil, nil, "", nil, err
 	}
-	m, err := findRelease(ctx, c, prefix, name, kept.Manifest.Channel, v, trust, in.O.logf)
+	channel := kept.Manifest.Channel
+	m, err := findRelease(ctx, c, prefix, name, channel, v, trust, in.O.logf)
+	if r, aerr := strconv.Atoi(rev); aerr == nil {
+		err = overlapFirst(ctx, c, prefix, name, channel, cur, r, v, trust, in.dockerHop(), err)
+	}
 	return m, c, prefix, trust, err
+}
+
+// dockerHop is overlapFirst's keyHop of a Docker install: `upgrade --version`, whose
+// installer the install then keeps, with the keys of the release it runs.
+func (in *Installer) dockerHop() keyHop {
+	return keyHop{
+		upgrade: func(v string) string {
+			return "run `" + shellQuote(in.ctl()) + " upgrade --version " + v + " --dir " + shellQuote(in.O.Dir) + "`"
+		},
+		then:  func(*release.Manifest) string { return "this command again" },
+		takes: func(m *release.Manifest) bool { return m.Artifacts.Installer != "" },
+	}
 }
 
 // keysWhy is why installTrust's refusal runs the kept installer.
@@ -574,6 +590,83 @@ func checkSigned(ctx context.Context, c sigverify.Registry, repo name.Repository
 		return fmt.Errorf("%s %s (revision %d, %s): its signature could not be checked: %w", m.Name, m.ProjectVersion, m.Revision, m.Tag, err)
 	}
 	return nil
+}
+
+// keyHop is how a shape moves an install through a release (overlapFirst): upgrade is its
+// command to version v, as the operator types it; then what to do once it ran, for release m;
+// takes whether the shape installs m (it carries the shape's artifact, and the install did not go
+// back from it).
+type keyHop struct {
+	upgrade func(v string) string
+	then    func(m *release.Manifest) string
+	takes   func(m *release.Manifest) bool
+}
+
+// overlapChecks bounds the versions overlapFirst reads the signatures of, the latest first.
+const overlapChecks = 32
+
+// overlapFirst is err, when it refuses a release because no key the install trusts signs it, with the
+// release to upgrade to first named: of the versions on channel before version to (empty: any),
+// the latest whose release `upgrade --version` would take (revision: its latest revision signed by
+// a key trust holds, not yanked) comes after the release the install runs (version cur, revision
+// rev) and is one the shape takes. A project that changes its signing key publishes such a
+// release, listing the old and the new key and signed by the old one; an install that has not run
+// it moves through it. Versions are ordered by one scheme, the latest-tagged candidate's: a
+// version it cannot read, or a `command` scheme, which the installer does not run, is passed
+// over. Without such a release among the overlapChecks latest versions, or when a read fails, err
+// is returned as it is: the hint names a release only when its command would take it.
+func overlapFirst(ctx context.Context, c *registry.Client, prefix, name, channel, cur string, rev int, to string, trust *sigverify.Verifier, x keyHop, err error) error {
+	if _, ok := Refusal(err); !ok || trust == nil || !errors.Is(err, sigverify.ErrUnsigned) {
+		return err
+	}
+	read, rerr := readChannel(ctx, c, prefix, name, channel)
+	if rerr != nil {
+		return err
+	}
+	var ref version.Scheme
+	var vs []string
+	for i := len(read.tags) - 1; i >= 0; i-- {
+		m := read.ms[i]
+		if read.errs[i] != nil || m == nil || m.Name != name || m.Tag != read.tags[i] || m.Channel != channel || m.Scheme.Provider == "command" || slices.Contains(vs, m.ProjectVersion) {
+			continue
+		}
+		if ref == nil {
+			if ref, rerr = scheme(m); rerr != nil {
+				return err
+			}
+		}
+		if ref.Validate(m.ProjectVersion) != nil {
+			continue
+		}
+		if to != "" {
+			if o, cerr := ref.Compare(m.ProjectVersion, to); cerr != nil || o >= 0 {
+				continue // to, or after it
+			}
+		}
+		if o, cerr := ref.Compare(m.ProjectVersion, cur); cerr != nil || o < 0 {
+			continue // before the release the install runs
+		}
+		vs = append(vs, m.ProjectVersion)
+	}
+	slices.SortStableFunc(vs, func(a, b string) int {
+		o, _ := ref.Compare(b, a) // validated: the latest first
+		return o
+	})
+	quiet := func(string, ...any) {}
+	for _, v := range vs[:min(len(vs), overlapChecks)] {
+		m, ferr := read.revision(ctx, c, name, channel, v, 0, trust, quiet)
+		if _, refused := Refusal(ferr); refused {
+			continue // none signed, or yanked
+		}
+		if ferr != nil {
+			return err
+		}
+		if later, lerr := laterRelease(m, cur, rev); lerr != nil || !later || !x.takes(m) {
+			continue
+		}
+		return refusal(x.upgrade(v)+" first, then "+x.then(m), fmt.Errorf("%w; %s %s (revision %d) is the latest release on %s after the one the install runs that a key it trusts signs: upgrade to it first (if the project changed its signing key, a release listing the old and the new key is the one to cross)", err, name, v, m.Revision, channel))
+	}
+	return err
 }
 
 // fetchInstaller pulls m's installer image by digest (its image for the platform this installer

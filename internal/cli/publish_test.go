@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/elliptic"
 	"encoding/json"
 	"io"
 	"log"
@@ -158,22 +159,46 @@ func TestPublishCommands(t *testing.T) {
 	}
 }
 
+// writeKey writes data at path, its directory made.
+func writeKey(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A release's report ends with the bootstrap by digest: checked with the project's key first when
 // it signs, said unsigned when it does not.
 func TestShipPrintsTheBootstrapByDigest(t *testing.T) {
 	t.Parallel()
 	var b bytes.Buffer
 	o := &options{out: &b}
-	p := &project.Project{Root: "/src/notes", Spec: &spec.Spec{Registry: spec.Registry{Prefix: "ghcr.io/acme/notes"},
-		Signing: &spec.Provider{Name: "cosign-key", Config: map[string]any{"key": "env://K", "public_keys": []any{"keys/old.pub", "keys/new.pub"}}}}}
+	root := t.TempDir()
+	for f, c := range map[string]elliptic.Curve{"old.pub": elliptic.P256(), "new.pub": elliptic.P384(), "p521.pub": elliptic.P521()} {
+		writeKey(t, filepath.Join(root, "keys", f), testutil.NewKeySignerOn(t, c).PEM)
+	}
+	p := &project.Project{Root: root, Spec: &spec.Spec{Registry: spec.Registry{Prefix: "ghcr.io/acme/notes"},
+		Signing: &spec.Provider{Name: "cosign-key", Config: map[string]any{"key": "env://K", "public_keys": []any{"keys/old.pub", "keys/new.pub", "keys/p521.pub"}}}}}
 	r := &publish.Ref{Manifest: &release.Manifest{Name: "notes", Artifacts: release.Artifacts{Installer: "sha256:abc"}}}
 	o.printBootstrap(p, r)
 	const pinned = "ghcr.io/acme/notes/notes-installer@sha256:abc"
-	// Each key the installs trust, read from the project's root: in a rotation either signs.
-	if want := "Check the installer: cosign verify --key /src/notes/keys/old.pub --insecure-ignore-tlog=true " + pinned +
-		"\n  or, with another key: cosign verify --key /src/notes/keys/new.pub --insecure-ignore-tlog=true " + pinned +
+	// Each key the installs trust, read from the project's root: in a rotation either signs. A
+	// key past P-256 names the hash cosign signed with, which its verify does not take by itself.
+	keys := filepath.Join(root, "keys")
+	if want := "Check the installer: cosign verify --key " + keys + "/old.pub --insecure-ignore-tlog=true " + pinned +
+		"\n  or, with another key: cosign verify --key " + keys + "/new.pub --signature-digest-algorithm sha384 --insecure-ignore-tlog=true " + pinned +
+		"\n  or, with another key: cosign verify --key " + keys + "/p521.pub --signature-digest-algorithm sha512 --insecure-ignore-tlog=true " + pinned +
 		"\nThen: docker run --rm " + pinned + " > notes.sh\n"; b.String() != want {
 		t.Errorf("signed:\n%s", b.String())
+	}
+	// A key file that is not a public key is said, and no command given for it.
+	writeKey(t, filepath.Join(keys, "new.pub"), []byte("not a key\n"))
+	b.Reset()
+	if o.printBootstrap(p, r); !strings.Contains(b.String(), "Check the installer with the project's public key: signing.public_keys: "+keys+"/new.pub holds no PEM PUBLIC KEY block") || strings.Contains(b.String(), "new.pub --") {
+		t.Errorf("not a key:\n%s", b.String())
 	}
 	// A key it cannot name is said, never taken for no signing.
 	b.Reset()

@@ -40,10 +40,11 @@ type KeySigner struct {
 	NoAnnotations bool
 }
 
-// NewKeySigner makes a fresh ECDSA P-256 key pair, as `cosign generate-key-pair` does.
+// NewKeySigner makes a fresh ECDSA P-384 key pair, the curve the signing docs make a key on
+// (NewKeySignerOn with elliptic.P256 is `cosign generate-key-pair`'s).
 func NewKeySigner(t testing.TB) *KeySigner {
 	t.Helper()
-	return NewKeySignerOn(t, elliptic.P256())
+	return NewKeySignerOn(t, elliptic.P384())
 }
 
 // NewKeySignerOn makes a key pair on curve c; it signs with the hash cosign uses for the curve

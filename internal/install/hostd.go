@@ -1933,6 +1933,10 @@ func (h *Hostd) resetDB(w http.ResponseWriter, r *http.Request) {
 // target finds the release an upgrade on channel would install: version's latest revision, or
 // the channel's latest release.
 func (h *Hostd) target(ctx context.Context, in *Installer, env *EnvFile, channel, v string) (*release.Manifest, string, error) {
+	flagged := "" // the channel given, which a hint's command gives again
+	if channel != "" {
+		flagged = " --channel " + channel
+	}
 	if channel == "" {
 		channel, _ = env.Get(ChannelVar)
 	}
@@ -1953,6 +1957,16 @@ func (h *Hostd) target(ctx context.Context, in *Installer, env *EnvFile, channel
 	}
 	m, err := channelTarget(ctx, c, prefix, h.R.Spec.Name, channel, v, trust, in.O.logf)
 	if err != nil {
+		at := h.R.Manifest // the release the OS carries, as after orders from it
+		err = overlapFirst(ctx, c, prefix, h.R.Spec.Name, channel, at.ProjectVersion, at.Revision, v, trust, keyHop{
+			upgrade: func(to string) string {
+				return "run `" + in.vmCtl() + " upgrade --version " + to + flagged + "` over SSH"
+			},
+			then: func(*release.Manifest) string { return "this command again once the VM boots into it" },
+			takes: func(m *release.Manifest) bool {
+				return m.Artifacts.OS != "" && !in.leftByRollback(m.ProjectVersion, m.Revision)
+			},
+		}, err)
 		return nil, "", failAs(http.StatusBadGateway, err)
 	}
 	return m, channel, nil

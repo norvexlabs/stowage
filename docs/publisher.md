@@ -422,7 +422,8 @@ The release manifest (artifact type `application/vnd.stowage.release.v1+json`) h
   digest, the index each image by digest, the image its layer. Each image and the index also
   carry a signature of their own and an SBOM attestation (the index's is its linux/amd64
   image's), so one image checks alone: `cosign verify --key <public key>
-  --insecure-ignore-tlog=true <prefix>/<name>-installer@<the image's digest>`.
+  --insecure-ignore-tlog=true <prefix>/<name>-installer@<the image's digest>` (adding
+  `--signature-digest-algorithm sha384` for a P-384 key, `sha512` for P-521).
 - The darwin images are unproven on macOS until they run there: each is Go's ad-hoc
   (linker-signed) Mach-O with the payload appended after the range its code signature covers,
   which Stowage's tests check by structure alone (no Mac runs them; `codesign --verify --strict`
@@ -666,7 +667,7 @@ the others were not` (`64 of N` when some were undated) — a failure to check, 
 so an install never passes over such a release for an older one (an SBOM's read alike: `cannot
 read its attestations: …`); and the
 annotations only order what is read: each signature is still verified. There is no transparency log: the trust anchor is `public_keys`, PEM files in the project that every
-install carries (list old + new while rotating). `verify` — and every fallback of the channel
+install carries (list old + new while rotating: see "Signing keys" below). `verify` — and every fallback of the channel
 pointer — requires a signature by one of them, checked in-process (the bundle's signature by the
 key, over the artifact's own digest; cosign is needed only to sign). A signature that cannot be
 read is an error, never "unsigned". cosign gets the registry credentials in a private
@@ -678,6 +679,36 @@ cosign could reach over plain HTTP (a private IP or `*.localhost`, loopback exce
 DNS. A manifest read (a release manifest, a signature, an artifact) whose content does not hash to
 the digest the registry gives is refused.
 
+**Signing keys.** A key is ECDSA P-256, P-384 or P-521; make a new one on P-384 (CNSA 1.0's
+curve). `cosign generate-key-pair` makes P-256 alone, so make the key with OpenSSL and import it:
+
+```bash
+openssl ecparam -name secp384r1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out release.pem
+cosign import-key-pair --key release.pem --output-key-prefix keys/release-2027   # asks for COSIGN_PASSWORD
+shred -u release.pem      # keys/release-2027.key is the encrypted private key; commit keys/release-2027.pub
+```
+
+cosign signs with the hash of the key's curve (SHA-384 for P-384, SHA-512 for P-521) but its
+`verify` and `verify-attestation` check SHA-256 unless told, and refuse the signature: a hand
+check of a P-384 key's signature adds `--signature-digest-algorithm sha384` (`sha512` for P-521),
+as every check Stowage prints does. Installs and `verify` need nothing: they take the curve's hash.
+
+To move to another key (a P-256 key to P-384, or a key to retire), add it, never swap it:
+
+1. Ship a release whose `public_keys` lists the old and the new key, still signed by the old
+   one (`key:` unchanged): the overlap.
+2. Every install upgrades to it; its installer now trusts both keys.
+3. Ship the next release signed by the new key (`key:` the new one, both still listed).
+4. Once no install runs a release before the overlap, ship one listing the new key alone.
+
+Nothing published is signed again, and a P-256 key stays valid as long as it is listed. Keep the
+overlap published (not yanked, retired or pruned) and in every mirror (`mirror export` of it)
+while an install may run an earlier release: an install that skipped it is refused the new key's
+release, and the refusal names the overlap as the release to upgrade to first (below); without
+it, a VM has no way across, and a Docker or Kubernetes install crosses only by running the new
+release's installer directly (`upgrade --dir D`, `k8s upgrade` without `--version`), checked by
+hand first with the new public key.
+
 **Installs verify** the release manifest of every release they read from a registry — `upgrade
 --version` and `updates` on Docker and on Kubernetes, the VM's `updates` and `upgrade` — before anything of it
 is fetched: it must carry a signature by a key the install's own release trusts (Docker: the
@@ -686,14 +717,42 @@ its OS's `<short>-stow`'s; Kubernetes: the `<short>-stow` run's — not the rele
 `stowage.publicKeys` value, which `--values` can override, but narrowed to the keys that value
 lists when it lists any: a key a later release dropped is not trusted again, and with none left
 the run is refused), or it is refused: `<name> V (revision N, <tag>) is not signed by a
-key this install trusts: refused`. Its manifest pins every digest the upgrade pulls (installer,
+key this install trusts: refused`; when the channel holds a release after the one the install runs,
+before the one asked, signed by a key it trusts and with the shape's artifact (its installer, and on
+Kubernetes its chart, or the VM's OS bundle), the latest of them among the 32 latest versions from the one the install runs to the one asked (its release the one `upgrade --version` would
+take: the version's latest revision signed by a trusted key, not yanked; on the VM, not one it went
+back from by `rollback` or a failed health gate) is named after it (`; <name>
+V (revision N) is the latest release on <channel> after the one the install runs that a key it
+trusts signs: upgrade to it first (if the project changed its signing key, a release listing the
+old and the new key is the one to cross)`), and the fix is that shape's upgrade to it, then the
+command again: ``run `<dir>/<short>-stow upgrade --version V --dir <dir>` first, then this command
+again`` (Docker), ``run `sudo <short>-stow upgrade --version V [--channel C]` over SSH first, then this
+command again once the VM boots into it`` (the VM, on the channel asked: `--channel` when the
+command gave one), ``run
+`<short>-stow k8s upgrade --namespace N --release R [--kube-context C] --version V` [(with this
+command's --image-registry and --registry-ca, which it pulls from)] first, then this command again
+with the installer of <name> V (revision N), `docker run --rm <prefix>/<name>-installer@sha256:… >
+<name>.sh` `` (Kubernetes, whose trust is the installer run's keys narrowed to the release's: the
+overlap's installer carries the next key). On Docker and Kubernetes, `updates` with another `--channel` than the one the install follows
+names none (`upgrade --version` reads the followed one alone). On Kubernetes, when the release lists a key the installer run does
+not carry and that installer is not the release's own, the refusal says so first (`; release R in N lists K public key value(s) this <short>-stow
+does not carry: run the installer of <name> V (revision N)[, `docker run --rm <prefix>/<name>-installer@sha256:…
+> <name>.sh`], which carries the keys the release was installed with`, fix `run the installer of the
+release it runs[, `docker run …`], with the same arguments`; the command when the release records
+its installer for the release it runs, read from the registry this command reads);
+`--kube-context` is given again when the command had it, and the parenthesis is added when it had
+`--image-registry`. Its manifest pins every digest the upgrade pulls (installer,
 images, chart, OS bundle), each by digest. An install whose release carries no key (its project
 does not sign) checks nothing; one that carries keys never accepts an unsigned release. The
 first install trusts the installer the operator runs; check it before running it with
-`cosign verify --key <public key> --insecure-ignore-tlog=true <prefix>/<name>-installer:<tag>`.
+`cosign verify --key <public key> --insecure-ignore-tlog=true <prefix>/<name>-installer:<tag>`
+(with `--signature-digest-algorithm sha384` for a P-384 key, `sha512` for P-521).
 `ship` and `promote` end their report (not with `--json`) with the release's installer by digest,
 which a tag cannot move: `Check the installer: cosign verify --key <public key>
---insecure-ignore-tlog=true <prefix>/<name>-installer@sha256:…`, the first of `public_keys` (a
+--insecure-ignore-tlog=true <prefix>/<name>-installer@sha256:…` (`--key <public key>
+--signature-digest-algorithm sha384` for a P-384 key, `sha512` for P-521; a key file that is not
+a PEM `PUBLIC KEY` is named instead: `Check the installer with the project's public key:
+signing.public_keys: …`), the first of `public_keys` (a
 test release's `--test-public-key`), from the project's root, then `  or, with another key: …` for
 each other one, as in a rotation either may sign (or, for a project that does not
 sign, `Not signed (no signing): an install trusts whatever the registry serves.`), then `Then:
@@ -748,7 +807,7 @@ sees in its image: the scripts a front bundles (from the bundler's own list of t
 bundled: `cyclonedx-npm --omit dev` misses a dependency a bundle takes from the development tree),
 vendored C, a downloaded binary. What syft reads by itself needs none: a distribution's package
 database, `node_modules` with its lock file, Python's installed packages, Go binaries, Rust binaries
-built with `cargo auditable build`, ELF and Windows PE alike (plain `cargo build` records no crates). To check an SBOM by hand: `cosign verify-attestation --key <public key> --type spdxjson
+built with `cargo auditable build`, ELF and Windows PE alike (plain `cargo build` records no crates). To check an SBOM by hand (adding `--signature-digest-algorithm sha384` for a P-384 key, `sha512` for P-521): `cosign verify-attestation --key <public key> --type spdxjson
 --insecure-ignore-tlog=true <prefix>/<name>-<key>@sha256:… | jq -r .payload | base64 -d | jq
 .predicate`.
 

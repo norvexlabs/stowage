@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/elliptic"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -1280,6 +1281,84 @@ func TestK8sUpgradeVersionNeedsASignatureByTheInstallersKeys(t *testing.T) {
 	p.signRelease("2.0.0-1", k)
 	if err := in.K8sUpgradeTo(context.Background(), "2.0.0", nil); err != nil || len(e.ran) != 1 {
 		t.Fatalf("signed: %v, ran %q", err, e.ran)
+	}
+}
+
+// A signing key's rotation on Kubernetes: a release that skipped the one listing both keys is
+// refused the new key's, naming that one; once it runs it, an installer without the new key is
+// refused naming the release's own installer, which carries it, and that installer takes it.
+func TestK8sARotationsSkippedOverlapIsNamed(t *testing.T) {
+	t.Parallel()
+	old, next := testutil.NewKeySignerOn(t, elliptic.P256()), testutil.NewKeySigner(t)
+	e := newKubeEnv(t, spec.Provider{Name: "none"})
+	p := &pubEnv{env: &env{t: t}, prefix: e.prefix}
+	e.publish("1.5.0", 1)
+	p.signRelease("1.5.0-1", old)
+	e.publish("1.6.0", 1, func(m *release.Manifest) { m.Artifacts.Chart = nil }) // no chart: not named
+	p.signRelease("1.6.0-1", old)
+	e.publish("2.0.0", 1)
+	p.signRelease("2.0.0-1", next)
+	e.publish("1.9.0", 1, func(m *release.Manifest) { m.Channel, m.Artifacts.Chart.Repository = "beta", "charts/notes-beta" }) // another channel
+	p.signRelease("1.9.0-1", old)
+	e.publish("2.0.0", 3, func(m *release.Manifest) { m.Channel, m.Artifacts.Chart.Repository = "beta", "charts/notes-beta" })
+	p.signRelease("2.0.0-3", next)
+	e.runs("1.0.0", 1)
+	e.f.values["stowage"].(map[string]any)["publicKeys"] = []any{string(old.PEM)}
+	in := e.installer(nil)
+	in.R.Keys = map[string][]byte{"release.pub": old.PEM}
+	in.O.Exec = func(_ context.Context, exe string, args []string) error {
+		e.ran = append(e.ran, args)
+		return nil
+	}
+	// A key the values list (--values) that the release's own installer does not carry sends
+	// nobody to that installer: it is the one run.
+	e.f.values["stowage"].(map[string]any)["publicKeys"] = []any{string(old.PEM), "not a key"}
+	err := in.K8sUpgradeTo(context.Background(), "2.0.0", nil)
+	r, ok := Refusal(err)
+	if !ok || !strings.Contains(r.Reason, "; notes 1.5.0 (revision 1) is the latest release on stable after the one the install runs that a key it trusts signs") ||
+		!strings.HasPrefix(r.Fix, "run `notes-stow k8s upgrade --namespace notes --release notes --version 1.5.0` first, then this command again with the installer of notes 1.5.0 (revision 1), `docker run --rm "+e.prefix+"/notes-installer@sha256:") ||
+		!strings.HasSuffix(r.Fix, " > notes.sh`") {
+		t.Fatalf("the overlap is not named: %v (fix %q)", err, r.Fix)
+	}
+	if _, err := in.K8sUpdates(context.Background(), "", "2.0.0"); err == nil || !strings.Contains(err.Error(), "notes 1.5.0 (revision 1) is the latest release") {
+		t.Fatalf("k8s updates: %v", err)
+	}
+	// Another channel than the release's names none: `k8s upgrade --version` reads its own.
+	if _, err := in.K8sUpdates(context.Background(), "beta", "2.0.0"); err == nil || strings.Contains(err.Error(), "first") {
+		t.Fatalf("k8s updates of another channel: %v", err)
+	}
+	// The registry the search read (--image-registry) is given again by the command named.
+	mirrored := e.installer(func(o *Options) { o.K8s.Registry = e.prefix })
+	mirrored.R.Keys = in.R.Keys
+	if _, err := mirrored.K8sUpdates(context.Background(), "", "2.0.0"); err == nil ||
+		!strings.Contains(err.(Refused).Fix, "run `notes-stow k8s upgrade --namespace notes --release notes --version 1.5.0` (with this command's --image-registry and --registry-ca, which it pulls from) first") {
+		t.Fatalf("k8s updates from a mirror: %v", err)
+	}
+	if err := in.K8sUpgradeTo(context.Background(), "1.5.0", nil); err != nil || len(e.ran) != 1 {
+		t.Fatalf("the overlap: %v, ran %q", err, e.ran)
+	}
+	e.runs("1.5.0", 1)
+	e.f.values["stowage"].(map[string]any)["publicKeys"] = []any{string(old.PEM), string(next.PEM)}
+	err = in.K8sUpgradeTo(context.Background(), "2.0.0", nil)
+	if r, ok := Refusal(err); !ok || r.Fix != "run the installer of the release it runs, with the same arguments" ||
+		!strings.Contains(r.Reason, "release notes in notes lists 1 public key value(s) this notes-stow does not carry: run the installer of notes 1.5.0 (revision 1), which carries the keys the release was installed with") {
+		t.Fatalf("an installer without the next key: %v", err)
+	}
+	// The release's installer recorded for another release (stale): not named.
+	rel := e.f.values["stowage"].(map[string]any)["release"].(map[string]any)
+	rel["installer"], rel["installerRelease"] = "elsewhere.example/notes/notes-installer@"+ctlDigest, "1.0.0/1"
+	if err := in.K8sUpgradeTo(context.Background(), "2.0.0", nil); err == nil || strings.Contains(err.(Refused).Fix, "docker run") {
+		t.Fatalf("a stale installer record: %v", err)
+	}
+	// Recorded for the release it runs: the command fetching it is named, from the registry read.
+	rel["installerRelease"] = "1.5.0/1"
+	err = in.K8sUpgradeTo(context.Background(), "2.0.0", nil)
+	if r, ok := Refusal(err); !ok || r.Fix != "run the installer of the release it runs, `docker run --rm "+e.prefix+"/notes-installer@"+ctlDigest+" > notes.sh`, with the same arguments" {
+		t.Fatalf("an installer without the next key: %v", err)
+	}
+	in.R.Keys = map[string][]byte{"release.pub": old.PEM, "next.pub": next.PEM} // the overlap's installer
+	if err := in.K8sUpgradeTo(context.Background(), "2.0.0", nil); err != nil || len(e.ran) != 2 {
+		t.Fatalf("the new key's release: %v, ran %q", err, e.ran)
 	}
 }
 

@@ -166,6 +166,9 @@ func (in *Installer) Updates(ctx context.Context, channel, v string) (Update, er
 		return Update{}, err
 	}
 	m, err := upgradeTarget(ctx, c, prefix, project, channel, v, trust, in.O.logf)
+	if err != nil && channel == follows { // `upgrade --version` reads the channel followed alone
+		err = overlapFirst(ctx, c, prefix, project, channel, cur, r, v, trust, in.dockerHop(), err)
+	}
 	if err != nil {
 		return Update{}, err
 	}
@@ -217,7 +220,7 @@ func (in *Installer) K8sUpdates(ctx context.Context, channel, v string) (Update,
 	channel = cmp.Or(channel, r.Channel)
 	m, err := upgradeTarget(ctx, c, prefix, r.Name, channel, v, trust, in.O.logf)
 	if err != nil {
-		return Update{}, err
+		return Update{}, in.k8sUnsigned(ctx, c, prefix, cur, channel, v, trust, err)
 	}
 	return installUpdate(m, channel, r.Channel, r.Version, r.Revision)
 }
@@ -241,6 +244,56 @@ func (in *Installer) k8sTrust(cur *deployed) (*sigverify.Verifier, error) {
 		}
 	}
 	return trusted("this installer", keys)
+}
+
+// k8sUnsigned is err, when it refuses a release because no key `k8s upgrade --version` trusts
+// signs it, with its fix: the installer of the release cur runs, when the release lists a key the
+// installer run does not carry (k8sTrust narrows to the keys both hold, so it comes first, even
+// when that key is not the one missing) and the installer run is not that release's own (a key
+// its own does not carry, which --values may list, is no installer's to give), else the release to upgrade to first on the channel the
+// release follows (overlapFirst) toward version to, whose installer then runs the command again:
+// the installer run trusts no key that release adds.
+func (in *Installer) k8sUnsigned(ctx context.Context, c *registry.Client, prefix string, cur *deployed, channel, to string, trust *sigverify.Verifier, err error) error {
+	if _, ok := Refusal(err); !ok || !errors.Is(err, sigverify.ErrUnsigned) {
+		return err
+	}
+	r, carried := cur.Release, map[string]bool{}
+	for _, k := range in.R.Keys {
+		carried[strings.TrimSpace(string(k))] = true
+	}
+	missing := 0
+	for k := range listedKeys(cur.PublicKeys) {
+		if !carried[k] {
+			missing++
+		}
+	}
+	if own := in.R.Manifest; missing > 0 && (own.Name != r.Name || own.ProjectVersion != r.Version || own.Revision != r.Revision) {
+		k, get := in.O.K8s, ""
+		if ref := installerFor(r.Installer, r.InstallerRelease, r.Version, r.Revision); ref != "" {
+			if _, d, ok := strings.Cut(ref, "@"); ok && prefix != "" {
+				ref = prefix + "/" + r.Name + "-installer@" + d // from the registry this run reads
+			}
+			get = fmt.Sprintf(", `docker run --rm %s > %s.sh`", ref, r.Name)
+		}
+		return refusal("run the installer of the release it runs"+get+", with the same arguments",
+			fmt.Errorf("%w; release %s in %s lists %d public key value(s) this %s does not carry: run the installer of %s %s (revision %d)%s, which carries the keys the release was installed with", err, k.Release, k.Namespace, missing, in.R.Ctl(), r.Name, r.Version, r.Revision, get))
+	}
+	if channel != r.Channel { // `k8s upgrade --version` reads the channel followed alone
+		return err
+	}
+	return overlapFirst(ctx, c, prefix, r.Name, channel, r.Version, r.Revision, to, trust, keyHop{
+		upgrade: func(v string) string {
+			mirror := "" // the registry the search read, which an upgrade pulls from when given it
+			if in.O.K8s.Registry != "" {
+				mirror = " (with this command's --image-registry and --registry-ca, which it pulls from)"
+			}
+			return "run `" + in.k8sCtl("upgrade") + " --version " + v + "`" + mirror
+		},
+		then: func(m *release.Manifest) string {
+			return fmt.Sprintf("this command again with the installer of %s %s (revision %d), `docker run --rm %s/%s-installer@%s > %s.sh`", m.Name, m.ProjectVersion, m.Revision, prefix, m.Name, m.Artifacts.Installer, m.Name)
+		},
+		takes: func(m *release.Manifest) bool { return m.Artifacts.Installer != "" && m.Artifacts.Chart != nil },
+	}, err)
 }
 
 // updatesCommand is `updates` on Docker (dirFlag sets its --dir) and on Kubernetes (flags adds

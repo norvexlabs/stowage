@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/elliptic"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -595,6 +596,103 @@ func TestUpgradeVersionNeedsASignatureByAKeptKey(t *testing.T) {
 	}
 	if get(p.readEnv(), "STOWAGE_PROJECT_VERSION") != "2.0.0" {
 		t.Fatal("not upgraded")
+	}
+}
+
+// A signing key's rotation on Docker: an install that skipped the release listing both keys is
+// refused the one the new key signs, naming that release (the latest after the one it runs,
+// before the one asked, not yanked, signed by a key it trusts); once it runs it, it takes the
+// new key's. Without such a release the refusal stays the plain one.
+func TestARotationsSkippedOverlapIsNamed(t *testing.T) {
+	t.Parallel()
+	old, next := testutil.NewKeySignerOn(t, elliptic.P256()), testutil.NewKeySigner(t)
+	oldKey := payload.Files{payload.KeysDir + "release.pub": old.PEM}
+	p := publishedWith(t, spec.Provider{Name: "none"}, nil, oldKey)
+	p.publish("2.0.0", 1, nil, nil)
+	p.signRelease("2.0.0-1", next)
+	err := p.upgradeTo("2.0.0", nil, nil)
+	if r, ok := Refusal(err); !ok || r.Fix != "choose a release signed by a key the install trusts" || strings.Contains(err.Error(), "first") {
+		t.Fatalf("no overlap on the channel: %v", err)
+	}
+	// A later revision of the version the install runs, signed by the old key, is a crossing too.
+	p.publish("1.0.0", 2, nil, nil)
+	p.signRelease("1.0.0-2", old)
+	if err := p.upgradeTo("2.0.0", nil, nil); err == nil || !strings.Contains(err.Error(), "; notes 1.0.0 (revision 2) is the latest release on stable") {
+		t.Fatalf("a later revision of the version run: %v", err)
+	}
+	p.publish("1.0.0", 2, nil, &release.Yank{Reason: "out of the way", Date: time.Now()})
+	p.signRelease("1.0.0-2", old)
+	p.publish("0.9.0", 1, nil, nil) // before the release the install runs
+	p.signRelease("0.9.0-1", old)
+	p.publish("1.6.0", 1, nil, &release.Yank{Reason: "broken", Date: time.Now()})
+	p.signRelease("1.6.0-1", old)
+	p.publish("1.7.0", 1, nil, nil) // unsigned
+	p.publish("3.0.0", 1, nil, nil) // after the release asked
+	p.signRelease("3.0.0-1", old)
+	p.publish("1.9.0", 1, func(m *release.Manifest) { m.Channel = "beta" }, nil) // another channel
+	p.signRelease("1.9.0-1", old)
+	p.publish("2.0.0", 3, func(m *release.Manifest) { m.Channel = "beta" }, nil)
+	p.signRelease("2.0.0-3", next)
+	// 1.8.0's revision 1 has its installer, but upgrade --version takes its latest signed one,
+	// revision 2, which has none: 1.8.0 is not named.
+	p.publish("1.8.0", 1, nil, nil)
+	p.signRelease("1.8.0-1", old)
+	noInstaller, _ := p.publish("1.8.0", 2, nil, nil)
+	m := *noInstaller.Manifest
+	p.putRelease(m.Tag, &m)
+	p.signRelease("1.8.0-2", old)
+	p.keys = payload.Files{payload.KeysDir + "release.pub": old.PEM, payload.KeysDir + "next.pub": next.PEM}
+	p.publish("1.5.0", 1, nil, nil)
+	p.signRelease("1.5.0-1", old)
+	p.publish("1.5.0", 2, nil, nil) // a later revision pushed without the key
+	err = p.upgradeTo("2.0.0", nil, nil)
+	r, ok := Refusal(err)
+	if !ok || !errors.Is(err, sigverify.ErrUnsigned) ||
+		!strings.Contains(r.Reason, "notes 2.0.0 (revision 1, 2.0.0-1) is not signed by a key this install trusts: refused") ||
+		!strings.Contains(r.Reason, "; notes 1.5.0 (revision 1) is the latest release on stable after the one the install runs that a key it trusts signs: upgrade to it first") {
+		t.Fatalf("the overlap is not named: %v", err)
+	}
+	if want := "run `" + filepath.Join(p.dir, "notes-stow") + " upgrade --version 1.5.0 --dir " + p.dir + "` first, then this command again"; r.Fix != want {
+		t.Fatalf("fix %q, want %q", r.Fix, want)
+	}
+	// The latest overlapChecks versions alone are read: with 1.6.0, 1.7.0 and 1.8.0, the overlap's
+	// is the last of them; one more version between it and the one asked hides it.
+	c := registry.New(authn.NewMultiKeychain())
+	unsigned, _, err := readRelease(context.Background(), c, p.prefix+"/notes-release", "1.7.0-1")
+	if err != nil || unsigned == nil {
+		t.Fatal(err)
+	}
+	for i := range overlapChecks - 4 {
+		u := *unsigned
+		u.ProjectVersion, u.Tag = fmt.Sprintf("1.5.%d", i+1), fmt.Sprintf("1.5.%d-1", i+1)
+		p.putRelease(u.Tag, &u)
+	}
+	if err := p.upgradeTo("2.0.0", nil, nil); err == nil || !strings.Contains(err.Error(), "notes 1.5.0 (revision 1) is the latest release") {
+		t.Fatalf("overlapChecks candidates, the overlap among them: %v", err)
+	}
+	u := *unsigned
+	u.ProjectVersion, u.Tag = "1.5.99", "1.5.99-1"
+	p.putRelease(u.Tag, &u)
+	if err := p.upgradeTo("2.0.0", nil, nil); err == nil || strings.Contains(err.Error(), "first") {
+		t.Fatalf("past overlapChecks candidates: %v", err)
+	}
+	u.Channel = "beta" // the version past the bound, off the channel
+	p.putRelease(u.Tag, &u)
+	if _, err := p.updates("--channel", "beta", "--version", "2.0.0"); err == nil || strings.Contains(err.Error(), "first") {
+		t.Fatalf("updates on another channel than the one followed: %v", err)
+	}
+	if out, err := p.updates("--version", "2.0.0"); err == nil || !strings.Contains(err.Error(), "notes 1.5.0 (revision 1) is the latest release") {
+		t.Fatalf("updates: %v %s", err, out)
+	}
+	// The hint followed literally, then the release asked.
+	if err := p.upgradeTo("1.5.0", []string{"--no-provision"}, nil); err != nil {
+		t.Fatalf("the overlap: %v\n%s", err, p.log)
+	}
+	if err := p.upgradeTo("2.0.0", []string{"--no-provision"}, nil); err != nil {
+		t.Fatalf("the new key's release, once the overlap runs: %v\n%s", err, p.log)
+	}
+	if env := p.readEnv(); get(env, "STOWAGE_PROJECT_VERSION") != "2.0.0" {
+		t.Fatalf("runs %s", get(env, "STOWAGE_PROJECT_VERSION"))
 	}
 }
 

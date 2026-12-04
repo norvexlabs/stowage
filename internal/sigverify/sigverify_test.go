@@ -110,12 +110,12 @@ func TestVerify(t *testing.T) {
 	}
 }
 
-// A key on another curve verifies with the hash cosign signs with for it; an attestation the
+// A key on each curve verifies with the hash cosign signs with for it; an attestation the
 // trusted key made over the digest is no signature.
 func TestVerifyKeyTypesAndPredicate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for _, c := range []elliptic.Curve{elliptic.P384(), elliptic.P521()} {
+	for _, c := range []elliptic.Curve{elliptic.P256(), elliptic.P384(), elliptic.P521()} {
 		e := newEnv(t)
 		k := testutil.NewKeySignerOn(t, c)
 		k.Sign(t, e.d)

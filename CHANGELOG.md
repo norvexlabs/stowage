@@ -16,9 +16,16 @@ follow [SemVer](https://semver.org/).
   `age-keygen -pq`). A list mixing them with classic keys is refused when given, naming the
   classic keys to replace; `restore` given the old identity and the new one in one file reads the
   archives of both kinds.
+- Release signing with a P-384 key: the publisher docs show how to make one and the four steps
+  of moving to a new key, and an install that skipped the release listing both keys is refused the
+  new key's release with that release named as the one to upgrade to first (on Kubernetes, the
+  installer to run then). P-256 keys stay supported and nothing published is signed again.
 
 ### Fixed
 
+- The installer check `ship` and `promote` print did not work for a P-384 or P-521 key: cosign's
+  `verify` checks SHA-256 unless told, and refused the signature. It now names the key's hash
+  (`--signature-digest-algorithm sha384`, `sha512`), and the docs' hand checks do too.
 - An age identity given where a recipient is expected (`--recipient`, `recipients`) was refused
   with the whole identity in the message, which reaches the terminal, the logs and the host's
   journal: a refused recipient now shows only when it starts `age1`, by its first 16 bytes, and

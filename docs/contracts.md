@@ -550,7 +550,8 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   routes sharing one, a `path` prefix) to `<service>:<port>`; `front.portal` names the route whose
   URL the installer prints at the end.
 - **Signing** (`cosign-key`): `key` and `public_keys` are required; each public key is a project
-  file holding a PEM `PUBLIC KEY` block (as `cosign generate-key-pair` writes it).
+  file holding a PEM `PUBLIC KEY` block (as `cosign import-key-pair` writes it for a P-384 key, or
+  `cosign generate-key-pair` for a P-256 one; see "Signing keys" in the [publisher](publisher.md)).
 - **Providers**: every project-specific concern is `{ provider: <name>, …config }`
   ([DESIGN § 2.1](DESIGN.md#21-one-pattern-for-everything-project-specific)). Version source,
   scheme, changelog and signing have defaults; registry auth, health and schema compat must name

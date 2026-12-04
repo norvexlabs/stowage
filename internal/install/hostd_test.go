@@ -3,6 +3,7 @@ package install
 import (
 	"bytes"
 	"context"
+	"crypto/elliptic"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -684,6 +685,50 @@ func TestUpdatesNeedASignatureByTheOSKeys(t *testing.T) {
 	p.retag("2.0.0-2", "stable")
 	if code := call(t, h, "GET", "/v1/updates?channel=stable", nil, &e); code != 502 || !strings.Contains(e.Error, "is yanked: broken") {
 		t.Errorf("a yanked pointer: %d %s", code, e.Error)
+	}
+}
+
+// A signing key's rotation on the VM: a VM whose OS skipped the release listing both keys is
+// refused the new key's, by the channel's pointer or by version, naming that release with the
+// command over SSH (and the channel given, when one is).
+func TestAVMsSkippedOverlapIsNamed(t *testing.T) {
+	t.Parallel()
+	old, next := testutil.NewKeySignerOn(t, elliptic.P256()), testutil.NewKeySigner(t)
+	p := vmPublished(t, spec.Provider{Name: "none"}, nil)
+	p.r.Keys = map[string][]byte{"release.pub": old.PEM}
+	p.release("1.5.0", 1, nil)
+	p.signRelease("1.5.0-1", old)
+	p.release("1.8.0", 1, nil) // the VM went back from it: not named
+	p.signRelease("1.8.0-1", old)
+	p.release("2.0.0", 1, nil)
+	p.signRelease("2.0.0-1", next)
+	failed := filepath.Join(p.dir, FailedDir)
+	if err := os.MkdirAll(failed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := p.readEnv()
+	f.Set("STOWAGE_PROJECT_VERSION", "1.8.0")
+	if err := f.WriteFile(filepath.Join(failed, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	env := p.env.readEnv()
+	env.Set(ChannelVar, "stable") // the channel the VM follows, which a hint does not repeat
+	if err := env.WriteFile(filepath.Join(p.env.dir, envName)); err != nil {
+		t.Fatal(err)
+	}
+	h := daemon(p.env, &fakeHost{}).Handler()
+	for q, flag := range map[string]string{"version=2.0.0": "", "channel=stable": " --channel stable"} {
+		var e errOf
+		code := call(t, h, "GET", "/v1/updates?"+q, nil, &e)
+		if code != 502 || !strings.Contains(e.Error, "; notes 1.5.0 (revision 1) is the latest release on stable after the one the install runs that a key it trusts signs") ||
+			e.Fix != "run `sudo notes-stow upgrade --version 1.5.0"+flag+"` over SSH first, then this command again once the VM boots into it" {
+			t.Errorf("%s: %d %s (fix %q)", q, code, e.Error, e.Fix)
+		}
+	}
+	p.r.Keys["next.pub"] = next.PEM // the overlap's OS carries both
+	var u Update
+	if code := call(t, h, "GET", "/v1/updates?channel=stable", nil, &u); code != 200 || u.Target != (Version{"2.0.0", 1}) {
+		t.Errorf("the new key's release: %d %+v", code, u)
 	}
 }
 

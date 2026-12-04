@@ -419,8 +419,9 @@ PY
 }
 
 # cosign_keys <prefix>: STOWAGE_COSIGN, a cosign run in its container on the host network (the
-# registry is on loopback), and a fresh key pair <prefix>.key / <prefix>.pub; a second pair, never
-# trusted, is $WORK/other/other.*. Every path cosign is handed — the key, the public keys, the
+# registry is on loopback), and a fresh P-384 key pair <prefix>.key / <prefix>.pub, made as the
+# signing docs say (openssl, then cosign import-key-pair); a second pair, never trusted, is
+# $WORK/other/other.*, cosign generate-key-pair's P-256. Every path cosign is handed — the key, the public keys, the
 # per-call Docker config under XDG_CACHE_HOME — is under $WORK, mounted at the same path; a key
 # given as env://ATLAS_SIGNING_KEY reaches it through its environment.
 cosign_keys() {
@@ -432,9 +433,12 @@ exec docker run --rm --network host --user $(id -u):$(id -g) -e HOME=/tmp -e DOC
 SH
 	chmod +x "$STOWAGE_COSIGN"
 	mkdir -p "$(dirname "$1")" "$WORK/other"
-	"$STOWAGE_COSIGN" generate-key-pair --output-key-prefix "$1" >/dev/null 2>&1
+	(umask 077 && openssl ecparam -name secp384r1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "$1.pem") || fail "a P-384 key"
+	"$STOWAGE_COSIGN" import-key-pair --key "$1.pem" --output-key-prefix "$1" >/dev/null 2>&1
+	rm -f "$1.pem"
 	"$STOWAGE_COSIGN" generate-key-pair --output-key-prefix "$WORK/other/other" >/dev/null 2>&1
-	[[ -s $1.pub && -s $WORK/other/other.pub ]] || fail "cosign generate-key-pair"
+	[[ -s $1.pub && -s $WORK/other/other.pub ]] || fail "cosign import-key-pair, generate-key-pair"
+	openssl pkey -pubin -in "$1.pub" -noout -text | grep -q 'ASN1 OID: secp384r1' || fail "the release key is not P-384"
 }
 
 # new_full: examples/full (atlas) as it stands — token pushes and pulls (the pull account

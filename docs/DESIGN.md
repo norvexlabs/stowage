@@ -612,7 +612,19 @@ Off until the project configures a key (`signing: { provider: cosign-key, key: �
   that accepted a signed release refuses an unsigned or wrongly signed one from then on, with no
   extra state; an install of a project that never signed checks nothing.
 - **Rotation**: the baked file holds a key *list*. A release first ships with old + new public keys,
-  is signed with the old one; the next release is signed with the new one and may drop the old.
+  is signed with the old one (the overlap); the next release is signed with the new one, and a later
+  one drops the old. Keys are added, never swapped: a P-256 key stays supported, nothing published
+  is signed again, and the overlap is the bridge every install crosses — the release manifest
+  records no key (an older installer would read a new field as a foreign manifest and stop), so an
+  install that skipped the overlap is refused the new key's release with the overlap named (the
+  latest release after the one it runs, before the one asked, that a key it trusts signs and its
+  shape takes, among the 32 latest versions from the one it runs, each judged as `upgrade --version` would pick its revision): a refusal naming its fix, never an automatic hop.
+  On Kubernetes the installer run must also carry every key the release lists (its trust is the
+  intersection), so the overlap's own installer runs the next upgrade. The overlap stays published,
+  not yanked or pruned, and in every mirror, while an install may still run an earlier release: a
+  VM has no other way across. cosign signs with the hash of the key's curve (SHA-384 for P-384)
+  but its `verify` assumes SHA-256, so every hand check Stowage prints names
+  `--signature-digest-algorithm`; the in-process verifier takes the curve's hash itself.
 - **SBOMs**: a signing release attests an SBOM (SPDX JSON, syft) of each image, the installer,
   the OS bundle and each disk (the bundle's, attested again on the disk, which a VM boots) —
   everything an install runs — with the release key, as an

@@ -28,7 +28,7 @@ step "project"
 new_project "$PINNED"
 
 step "ship beta (builds)"
-"${S[@]}" ship --channel beta 2>"$WORK/ship1.log" || { cat "$WORK/ship1.log"; fail "ship"; }
+"${S[@]}" ship --channel beta >"$WORK/ship1.out" 2>"$WORK/ship1.log" || { cat "$WORK/ship1.log"; fail "ship"; }
 grep -q 'image api: build' "$WORK/ship1.log" || fail "api was not built"
 grep -q 'image postgres: mirror' "$WORK/ship1.log" || fail "postgres was not mirrored"
 grep -q 'image front: build' "$WORK/ship1.log" || fail "the front was not built"
@@ -64,9 +64,16 @@ api=$(jq -r '.subjects[] | select(.name == "api") | .digest' "$WORK/audit.json")
 # cosign reads with the pull account, from a Docker config of its own under $WORK.
 mkdir -p "$WORK/pull-config"
 printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$REG" "$(printf 'pull:%s' "$PULL_TOKEN" | base64 -w0)" >"$WORK/pull-config/config.json"
-DOCKER_CONFIG=$WORK/pull-config "$STOWAGE_COSIGN" verify-attestation --key "$P/keys/release.pub" --type spdxjson --insecure-ignore-tlog=true --allow-http-registry "$REG/notes/notes-api@$api" 2>"$WORK/verify-attestation.log" |
+DOCKER_CONFIG=$WORK/pull-config "$STOWAGE_COSIGN" verify-attestation --key "$P/keys/release.pub" --signature-digest-algorithm sha384 --type spdxjson --insecure-ignore-tlog=true --allow-http-registry "$REG/notes/notes-api@$api" 2>"$WORK/verify-attestation.log" |
 	jq -r .payload | base64 -d | jq -e '.predicateType == "https://spdx.dev/Document" and (.predicate.spdxVersion | startswith("SPDX-"))' >/dev/null ||
 	{ tail -5 "$WORK/verify-attestation.log"; fail "cosign verify-attestation does not read the api's SBOM"; }
+# The check ship printed, run as given (but for the plain-HTTP registry): the P-384 key's hash named.
+hint=$(sed -n 's/^Check the installer: cosign //p' "$WORK/ship1.out")
+[[ $hint == "verify --key $P/keys/release.pub --signature-digest-algorithm sha384 --insecure-ignore-tlog=true $REG/notes/notes-installer@sha256:"* ]] ||
+	{ cat "$WORK/ship1.out"; fail "ship's installer check does not name the P-384 key's hash"; }
+read -ra hint <<<"$hint"
+DOCKER_CONFIG=$WORK/pull-config "$STOWAGE_COSIGN" "${hint[@]}" --allow-http-registry >/dev/null 2>"$WORK/verify-hint.log" ||
+	{ tail -5 "$WORK/verify-hint.log"; fail "ship's installer check fails as printed"; }
 # Negative control: the api's SBOM deleted (its signature kept), the audit names it not audited;
 # promote, below, makes it again.
 att=""
@@ -110,9 +117,9 @@ curl -sf -u "pull:$PULL_TOKEN" -H "$INDEX_ACCEPT" "http://$REG/v2/notes/notes-in
 jq -e '.mediaType == "application/vnd.oci.image.index.v1+json" and [.manifests[] | .platform.os + "/" + .platform.architecture] == ["linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64"]' "$WORK/installer-index.json" >/dev/null ||
 	{ cat "$WORK/installer-index.json"; fail "the installer is not an index of linux/amd64, linux/arm64, darwin/amd64, darwin/arm64"; }
 mac=$(jq -r '.manifests[3].digest' "$WORK/installer-index.json")
-DOCKER_CONFIG=$WORK/pull-config "$STOWAGE_COSIGN" verify --key "$P/keys/release.pub" --insecure-ignore-tlog=true --allow-http-registry "$REG/notes/notes-installer@$mac" >/dev/null 2>"$WORK/verify-mac.log" ||
+DOCKER_CONFIG=$WORK/pull-config "$STOWAGE_COSIGN" verify --key "$P/keys/release.pub" --signature-digest-algorithm sha384 --insecure-ignore-tlog=true --allow-http-registry "$REG/notes/notes-installer@$mac" >/dev/null 2>"$WORK/verify-mac.log" ||
 	{ tail -5 "$WORK/verify-mac.log"; fail "the darwin/arm64 installer image is not signed on its own"; }
-DOCKER_CONFIG=$WORK/pull-config "$STOWAGE_COSIGN" verify-attestation --key "$P/keys/release.pub" --type spdxjson --insecure-ignore-tlog=true --allow-http-registry "$REG/notes/notes-installer@$mac" 2>"$WORK/verify-mac-att.log" |
+DOCKER_CONFIG=$WORK/pull-config "$STOWAGE_COSIGN" verify-attestation --key "$P/keys/release.pub" --signature-digest-algorithm sha384 --type spdxjson --insecure-ignore-tlog=true --allow-http-registry "$REG/notes/notes-installer@$mac" 2>"$WORK/verify-mac-att.log" |
 	jq -r .payload | base64 -d | jq -e '.predicate.spdxVersion | startswith("SPDX-")' >/dev/null ||
 	{ tail -5 "$WORK/verify-mac-att.log"; fail "the darwin/arm64 installer image carries no SBOM of its own"; }
 curl -sf -u "pull:$PULL_TOKEN" -H 'Accept: application/vnd.oci.image.manifest.v1+json' "http://$REG/v2/notes/notes-installer/manifests/$mac" >"$WORK/installer-mac.json" || fail "reading the darwin/arm64 installer image"
