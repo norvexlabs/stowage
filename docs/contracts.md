@@ -528,7 +528,8 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   -platform=…` with each, writes them); child
   modules go under `modules/`, and each `opentofu.modules` entry (an OCI module package pinned by
   digest) is vendored at `modules/<name>/`, in place of any working copy the directory holds there. Regular
-  files only (a symbolic link is refused), at most 10000 files and 64 MiB; `.terraform`, `.git`,
+  files only (a relative symbolic link to a regular file the package holds, written clean,
+  is packaged as a copy of it; any other is refused), at most 10000 files and 64 MiB; `.terraform`, `.git`,
   state, `*.tfvars`, backend settings, crash logs, the CLI's configuration and credentials,
   override files and a vendored module's working copy are never packaged, and a saved plan, or a
   plan, a state, outputs or a run's log as JSON, is refused. The key's full text and `lint`'s

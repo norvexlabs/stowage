@@ -67,11 +67,15 @@ func releaseFlags(c *cobra.Command, o *options, q *install.ResolveRequest, keys 
 	_ = c.MarkFlagRequired("key")
 }
 
+// testReleaseFlags are the root's flags of a test release, which a command reading no project
+// refuses.
+var testReleaseFlags = []string{"test-registry", "test-key", "test-public-key", "shapes", "test-push", "test-pull"}
+
 // releaseClient checks a release command's flags and its first two arguments (the installer
 // repository and the version) into q, and returns the registry client it reads with: the Docker
 // configuration's login, trusting --registry-ca besides the system's CAs.
 func releaseClient(cmd *cobra.Command, o *options, verb string, q *install.ResolveRequest, keys []string, ca string, args []string) (*registry.Client, error) {
-	for _, f := range []string{"test-registry", "test-key", "test-public-key", "shapes", "test-push", "test-pull"} {
+	for _, f := range testReleaseFlags {
 		if cmd.Flags().Changed(f) {
 			return nil, fmt.Errorf("--%s: %s publishes nothing and trusts --key alone; remove it", f, verb)
 		}
@@ -87,6 +91,12 @@ func releaseClient(cmd *cobra.Command, o *options, verb string, q *install.Resol
 	if q.Keys, err = resolveKeys(keys); err != nil {
 		return nil, err
 	}
+	return o.loginClient(ca)
+}
+
+// loginClient is a registry client with the Docker configuration's login, trusting ca (a PEM
+// file, --registry-ca) besides the system's CAs when given.
+func (o *options) loginClient(ca string) (*registry.Client, error) {
 	opts := append(slices.Clip(o.registryOpts), registry.WithLog(o.err))
 	if ca != "" {
 		pem, err := registry.ReadCA(ca)

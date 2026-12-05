@@ -177,7 +177,7 @@ func newRoot(o *options) *cobra.Command {
 	root.SetErr(o.err)
 	root.PersistentFlags().StringVarP(&o.root, "dir", "C", ".", "project root (spec paths are relative to it)")
 	root.PersistentFlags().StringVarP(&o.specPath, "file", "f", "", "spec file (default <dir>/stowage.yaml)")
-	pf := root.PersistentFlags()
+	pf := root.PersistentFlags() // testReleaseFlags names each
 	pf.StringVar(&o.test.Registry, "test-registry", "", "a test release: publish to and read from this registry prefix, never the project's")
 	pf.StringVar(&o.test.Key, "test-key", "", "a test release: sign with this cosign key (a file, env://VAR or a KMS URI), never the project's")
 	pf.StringVar(&o.test.Public, "test-public-key", "", "a test release: its installs trust this public key alone (a project file)")
@@ -185,7 +185,7 @@ func newRoot(o *options) *cobra.Command {
 	pf.StringVar(&o.test.Push, "test-push", "", "a test release: publish with this account, USER:ENV (the variable holding its password), never the project's token")
 	pf.StringVar(&o.test.Pull, "test-pull", "", "a test release: the pull account its installers carry, USER:ENV, or none; never the project's")
 	root.AddCommand(lintCmd(o), versionCmd(o), changelogCmd(o), planCmd(o), lockCmd(o), hookCmd(o),
-		shipCmd(o), verifyCmd(o), auditCmd(o), sbomCmd(o), promoteCmd(o), yankCmd(o), pruneCmd(o), releasesCmd(o), resolveCmd(o), fetchCmd(o))
+		shipCmd(o), verifyCmd(o), auditCmd(o), sbomCmd(o), promoteCmd(o), yankCmd(o), pruneCmd(o), releasesCmd(o), resolveCmd(o), fetchCmd(o), openTofuCmd(o))
 	return root
 }
 

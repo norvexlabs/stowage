@@ -260,6 +260,33 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   first`); `1` failed: `DIR`'s parent not readable, `resolve`'s
   failures (but the installer's), the package not in the registry, a manifest there that is not
   an OpenTofu module package with one zip layer, a zip that does not unpack.
+- `opentofu push DIR <host>/<repository>:<tag>` publishes a directory that is no Stowage project
+  — an OpenTofu module's repository, say — as an OpenTofu module package: the package
+  `opentofu.modules` pins by digest and `ship` vendors, and that a root sources as
+  `oci://<host>/<repository>//<subdir>?digest=sha256:…`. Its files are read as `ship` reads
+  `opentofu.dir`'s (the `opentofu` key in the [spec](spec.md): what is never packaged, the
+  symbolic links copied, the refusals, the limits), but no directory is taken for a root: a module's layout is
+  its own, and `DIR` needs one `.tf` or `.tofu` file somewhere. Pass `DIR` with only what the
+  package should hold (a module's tests and examples are better left out). The zip is
+  deterministic (equal files, equal digest), pushed as one layer titled
+  `<repository's last element>.zip`, with the registry login of the Docker configuration (`docker
+  login`), trusting `--registry-ca FILE` (PEM) besides the system's CAs. The tag must be written
+  out (never `latest` by default, never a digest). A tag never moves: one that already holds this
+  package is left as it is, one holding another is refused (`<tag> holds another package
+  (sha256:…), and a pushed tag never moves: push this one under a new tag`). A registry offers no compare-and-set: two pushes racing on a
+  new tag both write it, and it keeps the last: the other run's printed reference is then held by
+  no tag, which a registry that collects untagged manifests deletes. Push a release's tag from one
+  place (its release workflow), and pin the reference the tag holds. It prints the
+  package's reference by digest, `<host>/<repository>@sha256:…`, on standard output (`<tag>:
+  pushed` or `<tag>: already held by the tag` on standard error); `--json` prints
+  `{"reference": "<host>/<repository>@sha256:…", "tag": "<host>/<repository>:<tag>", "pushed":
+  true|false}` (a publisher's output, for its release workflow; not the machine interface). It does not sign: sign the reference it prints with `cosign sign`
+  (the release's own key, or keyless in a CI workflow), for a root that checks it; `ship` does not
+  read a vendored package's signature, the digest pinned being its trust. Exit `0` pushed or
+  already there, `1` otherwise: `DIR`'s refusals, no `.tf` or `.tofu` file, a reference that is not
+  `<host>/<repository>:<tag>` (`want <host>/<repository>:<tag>`), the tag holding another package,
+  the registry not reached or refusing the login, a test
+  release's flag (it reads no project).
 - `ship`, `promote` and `verify` print, besides the release line and its digest (not with
   `--json`), one line per shape the spec declares, saying what the release can install:
   `docker: installable`, `kubernetes: installable` (`kubernetes: no chart — k8s install

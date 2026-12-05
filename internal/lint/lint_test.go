@@ -3502,3 +3502,29 @@ func TestOpenTofuDirThroughALinkIsRefused(t *testing.T) {
 		t.Errorf("findings: %+v", res.Findings)
 	}
 }
+
+// A relative link to a file the package holds lints clean (it is packaged as a copy); one to an
+// absolute path is refused.
+func TestOpenTofuDirLinks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ target, want string }{
+		{"main.tf", ""},
+		{"/etc/hostname", "docker/shared.tf: a symbolic link to an absolute path"},
+	} {
+		root := testutil.CopyExample(t, "full")
+		if err := os.Symlink(tc.target, filepath.Join(root, "deploy/opentofu/docker/shared.tf")); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Run(root, filepath.Join(root, "stowage.yaml"), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused := slices.ContainsFunc(res.Findings, func(f Finding) bool {
+			return f.Severity == Error && f.Where == "opentofu.dir" && tc.want != "" && strings.Contains(f.Message, tc.want)
+		})
+		errs := slices.ContainsFunc(res.Findings, func(f Finding) bool { return f.Severity == Error })
+		if (tc.want == "" && errs) || (tc.want != "" && !refused) {
+			t.Errorf("%s: findings %+v", tc.target, res.Findings)
+		}
+	}
+}

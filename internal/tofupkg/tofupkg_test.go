@@ -143,22 +143,118 @@ func TestFilesSortedByPath(t *testing.T) {
 	}
 }
 
-func TestFilesRefusesSymlink(t *testing.T) {
+// A relative link to a regular file the package holds is packaged as a copy of it, with its mode.
+func TestFilesCopiesALinkToAPackagedFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	write(t, dir, "net/main.tf", "", 0o644)
-	if err := os.Symlink("main.tf", filepath.Join(dir, "net", "link.tf")); err != nil {
+	write(t, dir, "net/main.tf", "main", 0o644)
+	write(t, dir, "shared/instance.tf", "shared", 0o644)
+	write(t, dir, "shared/run.sh", "#!/bin/sh", 0o755)
+	link(t, dir, "net/instance.tf", "../shared/instance.tf")
+	link(t, dir, "net/run.sh", "../shared/run.sh")
+	link(t, dir, "net/same.tf", "main.tf")
+	files, err := Files(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]File{}
+	for _, f := range files {
+		got[f.Path] = f
+	}
+	for p, want := range map[string]File{
+		"net/instance.tf": {Mode: 0o644, Data: []byte("shared")},
+		"net/run.sh":      {Mode: 0o755, Data: []byte("#!/bin/sh")},
+		"net/same.tf":     {Mode: 0o644, Data: []byte("main")},
+	} {
+		if f, ok := got[p]; !ok || f.Mode != want.Mode || string(f.Data) != string(want.Data) {
+			t.Errorf("%s: %+v, want mode %v data %q", p, f, want.Mode, want.Data)
+		}
+	}
+	if !slices.IsSortedFunc(files, func(a, b File) int { return strings.Compare(a.Path, b.Path) }) {
+		t.Errorf("not sorted: %v", paths(files))
+	}
+}
+
+func TestFilesRefusesALinkToAnythingButAPackagedFile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, target, want string
+		setup              func(t *testing.T, dir string)
+	}{
+		{"absolute", "", "net/l.tf: a symbolic link to an absolute path", nil},
+		{"outside", "../../x.tf", "net/l.tf: a symbolic link to a target outside the package's directory", nil},
+		{"outside naming the host", "", "net/l.tf: a symbolic link to a target outside the package's directory", nil},
+		{"dot", "./main.tf", `to "./main.tf", which is not written clean`, nil},
+		{"trailing slash", "main.tf/", `to "main.tf/", which is not written clean`, nil},
+		{"trailing dot", "main.tf/.", `to "main.tf/.", which is not written clean`, nil},
+		{"directory", "../shared", `to "../shared", which is not a regular file the package holds`, nil},
+		{"missing", "gone.tf", `to "gone.tf", which is not`, nil},
+		{"skipped file", "../shared/x.tfvars", `to "../shared/x.tfvars", which is not`, nil},
+		{"skipped dir", "../.terraform/x.tf", `to "../.terraform/x.tf", which is not`, nil},
+		{"working copy", "../modules/vm/main.tf", `to "../modules/vm/main.tf", which is not`, nil},
+		{"chain", "other.tf", `to "other.tf", which is not a regular file`,
+			func(t *testing.T, dir string) { link(t, dir, "net/other.tf", "main.tf") }},
+		{"down a linked dir", "../ln/a.tf", `to "../ln/a.tf", which is not a regular file`,
+			func(t *testing.T, dir string) { link(t, dir, "ln", "shared/a.tf") }},
+		{"climbs after a file", "main.tf/../main.tf", `to "main.tf/../main.tf", which is not written clean`, nil},
+		{"climbs after a missing dir", "gone/../main.tf", `to "gone/../main.tf", which is not written clean`, nil},
+		{"climbs out of a working copy", "../modules/vm/../../net/main.tf", `which is not written clean`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			write(t, dir, "net/main.tf", "x", 0o644)
+			write(t, dir, "shared/a.tf", "x", 0o644)
+			write(t, dir, "shared/x.tfvars", "secret", 0o644)
+			write(t, dir, ".terraform/x.tf", "x", 0o644)
+			write(t, dir, "modules/vm/main.tf", "x", 0o644)
+			if tc.setup != nil {
+				tc.setup(t, dir)
+			}
+			target := tc.target
+			switch tc.name {
+			case "absolute":
+				target = filepath.Join(dir, "net", "main.tf")
+			case "outside naming the host":
+				target = strings.Repeat("../", strings.Count(dir, "/")+1) + strings.TrimPrefix(dir, "/") + "/net/main.tf"
+			}
+			link(t, dir, "net/l.tf", target)
+			_, err := readFiles(dir, []string{"vm"}, defaultLimits)
+			wantErr(t, err, tc.want)
+			if err != nil && strings.Contains(err.Error(), dir) {
+				t.Errorf("names the host path: %v", err)
+			}
+		})
+	}
+	// A link to something else, never followed: a directory outside.
+	dir := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "linked")); err != nil {
 		t.Fatal(err)
 	}
 	_, err := Files(dir, nil)
-	wantErr(t, err, "net/link.tf: not a regular file")
+	wantErr(t, err, "linked: a symbolic link to an absolute path")
+}
 
-	dir2 := t.TempDir()
-	if err := os.Symlink(t.TempDir(), filepath.Join(dir2, "linked")); err != nil {
+// A copy counts against the limits: one file more, its bytes again.
+func TestFilesLinkCopiesCountAgainstTheLimits(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write(t, dir, "b", "12345", 0o644)
+	link(t, dir, "a", "b") // walked first: counted before the file it copies
+	if _, err := readFiles(dir, nil, limits{files: 2, size: 10}); err != nil {
+		t.Fatalf("at the limits: %v", err)
+	}
+	_, err := readFiles(dir, nil, limits{files: 1, size: 10})
+	wantErr(t, err, "more than 1 files")
+	_, err = readFiles(dir, nil, limits{files: 2, size: 9})
+	wantErr(t, err, "more than 9 bytes in all")
+}
+
+func link(t *testing.T, dir, rel, target string) {
+	t.Helper()
+	if err := os.Symlink(target, filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
 		t.Fatal(err)
 	}
-	_, err = Files(dir2, nil)
-	wantErr(t, err, "linked: not a regular file")
 }
 
 func TestFilesRefusesSymlinkedRootAndMissing(t *testing.T) {
@@ -920,7 +1016,7 @@ func TestFilesErrorsNameNoHostPath(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "net/a.tf", "x", 0o644)
 	write(t, dir, "net/b.tf", "x", 0o644)
-	if err := os.Symlink("a.tf", filepath.Join(dir, "net/c.tf")); err != nil {
+	if err := os.Symlink(filepath.Join(dir, "net/a.tf"), filepath.Join(dir, "net/c.tf")); err != nil {
 		t.Fatal(err)
 	}
 	for _, err := range []error{

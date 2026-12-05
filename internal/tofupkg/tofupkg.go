@@ -166,10 +166,12 @@ func skippedFile(name string) bool {
 // Files reads the package's files under dir, sorted by Path. Skipped (never packaged): any
 // directory named .terraform, .terraform.d or .git, the files skippedFile names, and
 // modules/<name> for each name of vendored — a working copy of a module the package vendors,
-// which a project may keep for its own init and lock: the pinned package takes its place. A saved
-// plan or a plan or state as JSON is refused, as is a symlink or any other non-regular file,
-// naming its path relative to dir (a symlink is never followed). Refused too: more than MaxFiles
-// files, or more than MaxSize bytes in all. Errors name paths relative to dir, never dir's own.
+// which a project may keep for its own init and lock: the pinned package takes its place. A
+// symlink is packaged as a copy of its target when it is relative, written clean, and names a
+// regular file the package holds itself; any other symlink is refused (never
+// followed outside dir), as is any other non-regular file, naming its path relative to dir. A saved
+// plan or a plan or state as JSON is refused. Refused too: more than MaxFiles files, or more than
+// MaxSize bytes in all. Errors name paths relative to dir, never dir's own.
 func Files(dir string, vendored []string) ([]File, error) {
 	return readFiles(dir, vendored, defaultLimits)
 }
@@ -188,6 +190,8 @@ func readFiles(dir string, vendored []string, lim limits) ([]File, error) {
 	}
 	var files []File
 	var total int64
+	// The symlinks to package, by path: each is resolved once every regular file is read.
+	links := map[string]string{}
 	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		rel, rerr := filepath.Rel(dir, p)
 		if rerr != nil {
@@ -219,8 +223,16 @@ func readFiles(dir string, vendored []string, lim limits) ([]File, error) {
 		if err := checkPath(rel); err != nil {
 			return err
 		}
-		if len(files) >= lim.files {
+		if len(files)+len(links) >= lim.files {
 			return fmt.Errorf("more than %d files", lim.files)
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(p)
+			if err != nil {
+				return fmt.Errorf("%s: %w", rel, relErr(err))
+			}
+			links[rel] = target
+			return nil
 		}
 		data, perm, err := readRegular(p, rel, lim.size-total)
 		if errors.Is(err, errTooBig) {
@@ -242,7 +254,61 @@ func readFiles(dir string, vendored []string, lim limits) ([]File, error) {
 	if err != nil {
 		return nil, err
 	}
+	if files, err = copyLinks(files, links, lim.size, total); err != nil {
+		return nil, err
+	}
 	sortFiles(files)
+	return files, nil
+}
+
+// copyLinks adds each link of links (path → target) to files as a copy of the regular file it
+// names, refusing a link that is absolute, not written clean (path.Clean: its `..` then all lead),
+// leaves the package, or names anything but a regular file of files (a directory, a link, a skipped
+// or missing file), and copies taking the package over size bytes in all (total read so far). What
+// the link names on disk is then the file copied.
+func copyLinks(files []File, links map[string]string, size, total int64) ([]File, error) {
+	byPath := make(map[string]File, len(files))
+	for _, f := range files {
+		byPath[f.Path] = f
+	}
+	for _, rel := range sortedKeys(links) {
+		target := links[rel]
+		refuse := func(why string) error {
+			return fmt.Errorf("%s: a symbolic link %s; a symbolic link is packaged only as a relative link to a regular file the package holds, written clean (share a directory as a child module, modules/<name> with a name no opentofu.modules entry takes, or link each of its files)", rel, why)
+		}
+		// An absolute target, or one leaving the package, is not named: it may spell the host's
+		// path to dir.
+		if filepath.IsAbs(target) || strings.HasPrefix(target, "/") {
+			return nil, refuse("to an absolute path")
+		}
+		// Written clean (no `.`, no empty element, no `..` after a name), its `..` all lead: every
+		// element after them is a directory the walk entered or the file it read.
+		if path.Clean(target) != target {
+			return nil, refuse(fmt.Sprintf("to %q, which is not written clean (no . or empty element, its .. leading)", target))
+		}
+		at := strings.Split(path.Dir(rel), "/")
+		if at[0] == "." {
+			at = nil
+		}
+		for _, el := range strings.Split(target, "/") {
+			if el != ".." {
+				at = append(at, el)
+				continue
+			}
+			if len(at) == 0 {
+				return nil, refuse("to a target outside the package's directory")
+			}
+			at = at[:len(at)-1]
+		}
+		f, ok := byPath[strings.Join(at, "/")]
+		if !ok {
+			return nil, refuse(fmt.Sprintf("to %q, which is not a regular file the package holds (a directory, a link, a skipped or missing file)", target))
+		}
+		if total += int64(len(f.Data)); total > size {
+			return nil, fmt.Errorf("more than %d bytes in all", size)
+		}
+		files = append(files, File{Path: rel, Mode: f.Mode, Data: f.Data})
+	}
 	return files, nil
 }
 

@@ -1465,7 +1465,18 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   package takes its place. `fetch` makes its directory whole (a temporary one beside it, renamed
   in one step, refused when the directory has appeared since) and never writes
   into one that exists: a failure it returns leaves no directory, and only a killed run leaves
-  its hidden `.<DIR>.partial-*` beside it.
+  its hidden `.<DIR>.partial-*` beside it. A symbolic link is packaged as a copy of the file
+  it names when it is relative and written clean, its `..` all leading (so the file copied is the
+  one the link names on disk): roots sharing a file
+  keep one source, and the zip still holds regular files alone (a link inside a zip is what an
+  unpacker could follow out); any other link is refused, never followed. A module packaged by
+  itself, with no project around it, goes through `stowage opentofu push`: the same reader,
+  refusals and zip as `ship`'s, so the package `opentofu.modules` vendors is made one way, never
+  by a second packer (oras and a zip script would be one). It does not sign: signing is the
+  release's (a project's key, or a CI's keyless identity), and `ship` trusts a vendored module by
+  the digest pinned, not by its signature. A tag holding another package is refused, so a
+  release tag names one package; a registry has no compare-and-set, so two pushes racing on a new
+  tag are not caught (a release's tag is pushed from one place).
 - **Cryptography is raised by adding, never by removing** — CNSA 1.0 (P-384) and post-quantum
   hybrids come in beside what each surface offers, and nothing a client, a pin or an archive
   relies on goes, each choice probed against the pinned versions before it is taken. The front

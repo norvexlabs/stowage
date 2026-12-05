@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
+
+	"github.com/google/go-containerregistry/pkg/name"
 
 	"github.com/norvexlabs/stowage/internal/graph"
 	"github.com/norvexlabs/stowage/internal/registry"
@@ -79,14 +82,8 @@ func (p *Publisher) buildOpenTofu(ctx context.Context, a *artifact) error {
 	if err != nil {
 		return err
 	}
-	h, err := p.Registry.PutManifest(ctx, repo, registry.Manifest{
-		ArtifactType: tofupkg.ArtifactType,
-		Config:       registry.Blob{MediaType: tofupkg.ConfigMediaType, Data: []byte("{}")},
-		// Titled, so a tool pulling it by its layers' titles (oras) writes it as a file.
-		Layers: []registry.Blob{{MediaType: tofupkg.LayerMediaType, Data: zip,
-			Annotations: map[string]string{registry.TitleAnnotation: p.imageName("opentofu") + ".zip"}}},
-		Annotations: map[string]string{registry.InputsAnnotation: a.key},
-	}, nil)
+	h, err := p.Registry.PutManifest(ctx, repo, openTofuManifest(zip, p.imageName("opentofu")+".zip",
+		map[string]string{registry.InputsAnnotation: a.key}), nil)
 	if err != nil {
 		return fmt.Errorf("opentofu: %w", err)
 	}
@@ -138,4 +135,66 @@ func (p *Publisher) openTofuFiles(ctx context.Context) ([]tofupkg.File, error) {
 		p.logf("opentofu: vendored %s at modules/%s", ref, n)
 	}
 	return files, nil
+}
+
+// openTofuManifest is an OpenTofu module package's manifest: an empty config and the zip as its
+// one layer, titled so a tool pulling it by its layers' titles (oras) writes it as that file.
+func openTofuManifest(zip []byte, title string, annotations map[string]string) registry.Manifest {
+	return registry.Manifest{
+		ArtifactType: tofupkg.ArtifactType,
+		Config:       registry.Blob{MediaType: tofupkg.ConfigMediaType, Data: []byte("{}")},
+		Layers: []registry.Blob{{MediaType: tofupkg.LayerMediaType, Data: zip,
+			Annotations: map[string]string{registry.TitleAnnotation: title}}},
+		Annotations: annotations,
+	}
+}
+
+// ModulePush is what PushModule did: the package's reference by digest, and whether it pushed it
+// (false: the tag already held this very package).
+type ModulePush struct {
+	Reference string `json:"reference"`
+	Tag       string `json:"tag"`
+	Pushed    bool   `json:"pushed"`
+}
+
+// PushModule packages dir as an OpenTofu module package, with the files and refusals of a
+// project's package (tofupkg.Files), and pushes it under tag. A tag holding another package is
+// refused, one holding this package left as it is. A registry has no compare-and-set: two pushes
+// racing on a new tag both write it, the last kept.
+func PushModule(ctx context.Context, reg *registry.Client, dir string, tag name.Tag) (ModulePush, error) {
+	files, err := tofupkg.Files(dir, nil)
+	if err != nil {
+		return ModulePush{}, fmt.Errorf("%s: %w", dir, err)
+	}
+	if !slices.ContainsFunc(files, func(f tofupkg.File) bool {
+		return strings.HasSuffix(f.Path, ".tf") || strings.HasSuffix(f.Path, ".tofu")
+	}) {
+		return ModulePush{}, fmt.Errorf("%s: no .tf or .tofu file; a module package holds OpenTofu modules", dir)
+	}
+	zip, err := tofupkg.Build(files)
+	if err != nil {
+		return ModulePush{}, fmt.Errorf("%s: %w", dir, err)
+	}
+	repo := tag.Context()
+	m := openTofuManifest(zip, path.Base(repo.RepositoryStr())+".zip", nil)
+	_, h, err := m.Body()
+	if err != nil {
+		return ModulePush{}, err
+	}
+	res := ModulePush{Reference: repo.Digest(h.String()).String(), Tag: tag.String()}
+	held, err := reg.Head(ctx, tag)
+	if err != nil {
+		return ModulePush{}, err
+	}
+	if held != nil {
+		if held.Digest != h {
+			return ModulePush{}, fmt.Errorf("%s holds another package (%s), and a pushed tag never moves: push this one under a new tag", tag, held.Digest)
+		}
+		return res, nil
+	}
+	if _, err := reg.PutManifest(ctx, repo, m, &tag); err != nil {
+		return ModulePush{}, err
+	}
+	res.Pushed = true
+	return res, nil
 }

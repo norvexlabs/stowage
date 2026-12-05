@@ -20,6 +20,13 @@ follow [SemVer](https://semver.org/).
   artifacts. State, variable values, backend settings, crash logs, the CLI's configuration and
   credentials, override files and a vendored module's working copy are never packaged; a saved
   plan, or a plan, a state, outputs or a run's log as JSON, is refused.
+- In the OpenTofu package, a relative symbolic link to a regular file the package holds (one
+  root sharing a file of another) is packaged as a copy of that file; any other symbolic link is
+  still refused, never followed.
+- `stowage opentofu push DIR <host>/<repository>:<tag>` publishes a directory that is no Stowage
+  project, such as an OpenTofu module's repository, as an OpenTofu module package that
+  `opentofu.modules` pins and `ship` vendors: the same files and refusals as the project's
+  package, a tag holding another package refused, and the package's reference by digest printed.
 - `stowage fetch <prefix>/<name>-installer <version> opentofu DIR --key FILE` unpacks a release's
   OpenTofu package into a new directory, the release taken and its signature checked as
   `resolve` does, with no project and no install; `--json` prints one object.
