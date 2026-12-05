@@ -965,17 +965,24 @@ func otherDigest(t *testing.T, pin string) string {
 }
 
 // The OpenTofu package's inputs are its files as packaged and its modules' references: a change
-// to either makes it and the installer (which names it) again, and nothing else.
+// to either changes its inputs and the release's (whose artifact names it), and no other node's:
+// the installer's manifest never names it, so it is no input of the installer.
 func TestOpenTofuFilesAndModulesAreItsInputs(t *testing.T) {
 	t.Parallel()
 	root := testutil.CopyExample(t, "minimal")
 	testutil.Write(t, root, "tofu/docker/main.tf", "output \"x\" { value = 1 }\n")
 	testutil.Write(t, root, "stowage.yaml", readSpec(t, root)+"opentofu: { dir: tofu }\n")
-	before := inputs(build(t, root))
+	g := build(t, root)
+	before := inputs(g)
 	if before["opentofu"] == "" {
 		t.Fatalf("no opentofu node: %v", before)
 	}
-	want := map[string]bool{"opentofu": true, "installer": true, "release": true}
+	for _, n := range g.Nodes {
+		if has := slices.Contains(n.Deps, "opentofu"); has != (n.ID == "release") {
+			t.Errorf("%s's deps %v", n.ID, n.Deps)
+		}
+	}
+	want := map[string]bool{"opentofu": true, "release": true}
 	testutil.Write(t, root, "tofu/docker/main.tf", "output \"x\" { value = 2 }\n")
 	edited := inputs(build(t, root))
 	if c := changed(before, edited); !maps.Equal(c, want) {

@@ -196,6 +196,9 @@ func (p *Publisher) readRelease(ctx context.Context, tag string) (*Ref, error) {
 		return nil, err
 	}
 	m, err := release.Decode(a.Data)
+	if err == nil {
+		err = m.Annotated(a.Annotations)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w: %w", t, registry.ErrNotArtifact, err)
 	}
@@ -330,6 +333,9 @@ func (p *Publisher) writeRelease(ctx context.Context, tag string, m *release.Man
 		return v1.Hash{}, err
 	}
 	ann := map[string]string{registry.InputsAnnotation: m.Inputs}
+	for k, v := range m.Annotations() {
+		ann[k] = v
+	}
 	for k, v := range map[string]string{AuditOverrideAnnotation: rec.override, NodeInputsAnnotation: rec.nodes, UntrackedAnnotation: rec.untracked} {
 		if v != "" {
 			ann[k] = v

@@ -181,7 +181,7 @@ func TestAnOpenTofuPackageThatWouldDifferIsRefusedOnAnImmutableChannel(t *testin
 	e.withOpenTofu(nil)
 	stable := e.mustShip("stable", 1)
 	testutil.Write(t, e.root, "tofu/docker/variables.tf", "variable \"y\" {}\n")
-	if _, err := e.ship("stable", 1); err == nil || !strings.Contains(err.Error(), "with other inputs (opentofu: file, files; installer: opentofu)") {
+	if _, err := e.ship("stable", 1); err == nil || !strings.Contains(err.Error(), "with other inputs (opentofu: file, files);") {
 		t.Fatalf("other files: %v", err)
 	}
 	if err := os.Remove(filepath.Join(e.root, "tofu/docker/variables.tf")); err != nil {

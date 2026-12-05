@@ -15,13 +15,6 @@
   <a href="#packed-with-stowage"><img alt="packed with Stowage" src="docs/img/packed-with-stowage.svg" height="20"></a>
 </p>
 
-<p align="center">
-  <img src="docs/img/install.gif" alt="The installer of examples/minimal: install directory, how the front serves, the administrator email, the review screen, then the stack up and its portal URL" width="820">
-  <br><sub>An operator installs <a href="examples/minimal">examples/minimal</a>: one bootstrap
-  script, a form, a review screen, a running stack. Recorded with
-  <a href="docs/demo/">docs/demo</a>.</sub>
-</p>
-
 Stowage is for the team that ships a product — typically one Postgres, a backend or two and a
 web frontend behind TLS — to *other people's* infrastructure: a customer's server, their cluster,
 their hypervisor, sometimes a site without internet. You describe the stack once, in a
@@ -32,42 +25,30 @@ configured and keeps managing it afterwards.
 Licence: Apache 2.0 · Design: [docs/DESIGN.md](docs/DESIGN.md) · Release notes:
 [CHANGELOG.md](CHANGELOG.md) · Status: pre-1.0, [see below](#status).
 
-<!-- stack:begin: this block and docs/img/stack.svg are the same in the four projects' READMEs -->
 ## The stack, end to end
 
 <p align="center">
-  <img src="docs/img/stack.svg" alt="Four layers: Stowage ships a signed release to one OCI registry and its installer runs every operation on the target; the OpenTofu provider fetches that installer, checks its signature and runs it over SSH; terraform-stowage-vm makes one VM on one cloud with the provider's seed and install; stowage-deploy runs a stack of such OpenTofu roots and the operations outside OpenTofu through the same installer" width="960">
+  <img src="docs/img/stack.svg" alt="Four projects, one job each, each used by the next: Stowage packages a product once and runs it anywhere; the OpenTofu provider declares an install as infrastructure; terraform-stowage-vm makes one ready machine on a cloud; stowage-deploy deploys and cares for whole stacks of products" width="960">
 </p>
 
-Four projects, one layer each. Every operation on a target is a run of the release's installer,
-`<short>-stow`; the layers above it decide when and where, never how. Use only the layers you
-need: an operator can run `<short>-stow` alone, and an OpenTofu root can use the provider alone.
-
-| Layer | Project | Its job | What it hands on |
-|---|---|---|---|
-| 1. Package and operate | [Stowage](https://github.com/norvexlabs/stowage) | `stowage ship` builds a product's release, signs it and publishes it to one OCI registry. The release's installer, `<short>-stow`, installs it on a Docker host, a Kubernetes cluster or a Kairos VM, then runs every later operation there. Every rule about a release is Stowage's: the order of its versions, its signatures, its lifecycle. | the installer's [machine interface](https://github.com/norvexlabs/stowage/blob/main/docs/machine-interface.md): `describe`, `status`, `updates` and each verb's `--json`, the exit status, `vm seed --json`; `stowage resolve --json`; a product's OpenTofu roots, shipped in its release as a signed package that `stowage fetch` unpacks |
-| 2. Declare | [terraform-provider-stowage](https://github.com/norvexlabs/terraform-provider-stowage) | Makes an install an OpenTofu resource beside the VM, cloud or cluster it runs on, inside a larger OpenTofu root. It fetches the installer, checks its signature, runs `<short>-stow` on the target (locally, or over SSH with the host key pinned) and reads its `--json`. | `stowage_vm_seed`, `stowage_docker_install`, `stowage_kubernetes_install`, `stowage_vm_install`, the kit resources, a data source per shape |
-| 3. One box | [terraform-stowage-vm](https://github.com/norvexlabs/terraform-stowage-vm) | One release as one VM, a *box*, on one cloud (Scaleway, TrueNAS SCALE): the cloud's resources, the provider's seed and install, written once for every product. | the `box` output that stowage-deploy's root contract reads |
-| 4. Stacks | [stowage-deploy](https://github.com/norvexlabs/stowage-deploy) | Runs a stack of products' OpenTofu roots from an operator's machine: in order, one root's outputs given to the next, state and credentials kept in its store. Runs what OpenTofu does not do (checks, backups, restores, handoff kits) over SSH, each a `<short>-stow` verb. | deployments an operator creates, upgrades, backs up, restores and removes |
-
-| Stage | Layer | What happens |
+| Project | Its job | Use it when |
 |---|---|---|
-| **Publish** | Stowage | `stowage lint`, then `stowage ship`: what changed is built, signed by digest and pushed; the channel moves. |
-| **Pick a release** | Stowage | `stowage resolve` gives a version's installer by digest, its signature checked; `stowage fetch` unpacks its OpenTofu roots. |
-| **Make the machine** | terraform-stowage-vm, or your own root | The cloud's provider makes the server from `stowage_vm_seed`'s disk and first-boot seed. |
-| **Install** | provider | `stowage_*_install` fetches the installer by digest, checks it and runs `<short>-stow install`. |
-| **Change, upgrade, roll back** | provider | An apply with new inputs or a new `version` re-runs the installer, or runs `upgrade` or `rollback`. |
-| **A stack of products** | stowage-deploy | `create`, `upgrade`, `stop`, `start` and `remove` apply each unit's root in order. |
-| **Day 2 outside OpenTofu** | stowage-deploy | `check`, `backup` and `restore` run `<short>-stow status`, `backup run --output -` and `restore --input -` over SSH. |
-| **Remove** | provider, the cloud's provider | A Docker or Kubernetes install is uninstalled. A VM install is forgotten, and the VM is destroyed with its server. |
+| **Stowage** (this repository) | Package a product once, sign and publish it; its installer installs and runs it anywhere. | you ship a product to other people's infrastructure |
+| [terraform-provider-stowage](https://github.com/norvexlabs/terraform-provider-stowage) | Declare an install in OpenTofu, beside the infrastructure it runs on. | your infrastructure is code |
+| [terraform-stowage-vm](https://github.com/norvexlabs/terraform-stowage-vm) | Make a product one ready VM on a cloud. | a product runs as its own machine |
+| [stowage-deploy](https://github.com/norvexlabs/stowage-deploy) | Deploy, back up, upgrade and restore whole stacks of products. | several products run together |
 
-**One rule, one owner.** No layer re-implements a lower one: it calls it. When a layer needs
-something a lower one decides, it reads it from that layer's interface: Stowage's machine
-interface, the provider's resources, the module's `box`. If the interface lacks it, the lower
-layer adds it first.
-<!-- stack:end -->
+Each project builds on the ones before it and decides nothing they decide: every operation on a
+machine is still the product's own installer, run by whichever layer you use.
 
 ## In thirty seconds
+
+<p align="center">
+  <img src="docs/img/install.gif" alt="The installer of examples/minimal: install directory, how the front serves, the administrator email, the review screen, then the stack up and its portal URL" width="820">
+  <br><sub>An operator installs <a href="examples/minimal">examples/minimal</a>: one bootstrap
+  script, a form, a review screen, a running stack. Recorded with
+  <a href="docs/demo/">docs/demo</a>.</sub>
+</p>
 
 ```bash
 # The publisher: check the project, then build what changed, sign it and push it.

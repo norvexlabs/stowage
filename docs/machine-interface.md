@@ -16,7 +16,7 @@ share; each shape's own fields and verbs are on its page:
 | `updates --json` on Docker and Kubernetes (the VM's object, `follows` theirs alone) | [below](#updates---json) |
 | `kit create --json` on every shape: a kit issued as one JSON object, no file | [kits.md](kits.md) |
 | `stowage resolve --json` — a version to its installer's digest, its signature checked, with no project and no install | [below](#stowage-resolve) |
-| `stowage fetch … opentofu DIR --json` — a release's OpenTofu package unpacked, by the digest its signed manifest names | [below](#stowage-fetch) |
+| `stowage fetch … opentofu DIR --json` — a release's OpenTofu package unpacked, by the digest its signed release artifact names | [below](#stowage-fetch) |
 | A backup streamed out (`backup run --output`, `backup export`) and given back (`restore --input`) | [below](#a-backup-streamed-out) |
 | A secrets file's `export: true`: whether `--secrets` makes the install made again, read before it runs | [below](#a-secrets-files-export-mark) |
 | Exit status: `0` done, `1` failed, `2` unknown (`kit check`), `3` refused | [below](#exit-status) |
@@ -316,7 +316,9 @@ real `describe --json`, of [examples/full](../examples/full), is
   `(yanked there)` in the channels the refusal lists; yanked on each, the yank is the refusal); `installer` the installer image its
   signed release manifest names, by digest, in the repository given — the registry holds it;
   `opentofu` the release's OpenTofu package, `<prefix>/<name>-opentofu@sha256:…`, as its signed
-  manifest names it (`""` for a release without one; not read from the registry: `stowage fetch`
+  release artifact names it (its `dev.stowage.opentofu` annotation; `""` for a release without one,
+  and from a `stowage` before 0.58.1 for a release 0.58.1 or later shipped, which that one's
+  `fetch` refuses as published without a package: read them with 0.58.1 or later; not read from the registry: `stowage fetch`
   reads it); `stowage_version` the Stowage that built the release, as its manifest records it (`""` when it
   records none), what `describe --json` gives of its installer; `signed_by` `sha256:<hex>` of the
   DER public key (SubjectPublicKeyInfo) of the `--key` whose signature the release carries — what
@@ -341,8 +343,9 @@ real `describe --json`, of [examples/full](../examples/full), is
   ([publisher](publisher.md)), for a deploy tool that applies a product's OpenTofu roots: it
   takes the release exactly as `stowage resolve` does (the same arguments, flags, refusals and
   failures; the release need not name an installer), reads the OpenTofu package its signed
-  manifest names by that digest (the manifest's signature vouches for it, as for every artifact
-  an install reads), and unpacks it into `DIR`, then prints one object, nothing else on standard
+  release artifact names by that digest (its `dev.stowage.opentofu` annotation; the release
+  artifact's signature vouches for it, as for every artifact an install reads; a release a
+  Stowage from 0.58.1 shipped is read so by a `stowage` from 0.58.1 alone), and unpacks it into `DIR`, then prints one object, nothing else on standard
   output:
   ```json
   {

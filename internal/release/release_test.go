@@ -1,6 +1,9 @@
 package release
 
 import (
+	"encoding/json"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -28,11 +31,15 @@ func TestRoundTrip(t *testing.T) {
 	if raw, err = m.Encode(); err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(string(raw), "opentofu") {
+		t.Fatalf("the OpenTofu package's digest in the manifest's JSON: %s", raw)
+	}
+	ann := m.Annotations()
 	if m, err = Decode(raw); err != nil || m.Artifacts.Installer != "sha256:"+strings.Repeat("a", 64) {
 		t.Fatalf("installer digest: %v", err)
 	}
-	if m.Artifacts.OpenTofu != "sha256:"+strings.Repeat("f", 64) {
-		t.Fatalf("opentofu: %+v", m.Artifacts)
+	if err := m.Annotated(ann); err != nil || m.Artifacts.OpenTofu != "sha256:"+strings.Repeat("f", 64) {
+		t.Fatalf("opentofu: %+v %v", m.Artifacts, err)
 	}
 	if m.Artifacts.OS != valid().Artifacts.OS || m.Artifacts.Disks["qcow2"] != valid().Artifacts.Disks["qcow2"] {
 		t.Fatalf("os and disks: %+v", m.Artifacts)
@@ -234,5 +241,116 @@ func TestBootStowageIsTheBootSetsPublishers(t *testing.T) {
 		if tag, _ := m.Artifacts.Boot(m.Tag); tag != c.tag || m.BootStowage() != c.got {
 			t.Errorf("%s: boots %q published by %q, want %q by %q", c.what, tag, m.BootStowage(), c.tag, c.got)
 		}
+	}
+}
+
+// The OpenTofu package's digest is read back from the release artifact's annotation, a digest or
+// refused; an artifact without it names no package.
+func TestTheOpenTofuDigestIsAnAnnotation(t *testing.T) {
+	t.Parallel()
+	m := valid()
+	if err := m.Annotated(map[string]string{"other": "x"}); err != nil || m.Artifacts.OpenTofu != "" {
+		t.Fatalf("%q %v", m.Artifacts.OpenTofu, err)
+	}
+	if m.Annotations() != nil {
+		t.Fatal("annotations for no package")
+	}
+	for _, bad := range []string{"", "sha256:abc", "sha512:" + strings.Repeat("f", 128), "sha256:" + strings.Repeat("F", 64)} {
+		if err := m.Annotated(map[string]string{OpenTofuAnnotation: bad}); err == nil {
+			t.Errorf("%q taken", bad)
+		}
+	}
+}
+
+// manifestFields is every field of schemaVersion 2's JSON, its Go type and whether it is left out
+// empty, as every installer since its first decodes it (strictly: an unknown field, or one of
+// another type, is refused). A field added here makes every older
+// installer refuse the releases that carry it, so none is: a new record goes in the release
+// artifact's annotations (Annotations), or SchemaVersion is raised.
+var manifestFields = []string{
+	"artifacts release.Artifacts",
+	"artifacts.boot_disks *release.BootDisks omitempty",
+	"artifacts.boot_disks.disks map[string]string",
+	"artifacts.boot_disks.release string",
+	"artifacts.boot_disks.stowage_version string",
+	"artifacts.chart *release.Chart omitempty",
+	"artifacts.chart.digest string",
+	"artifacts.chart.repository string",
+	"artifacts.chart.version string",
+	"artifacts.configs map[string]string",
+	"artifacts.disks map[string]string omitempty",
+	"artifacts.images map[string]string",
+	"artifacts.installer string omitempty",
+	"artifacts.manifests map[string]string",
+	"artifacts.os string omitempty",
+	"changelog release.Changelog",
+	"changelog.platform string omitempty",
+	"changelog.project string",
+	"channel string",
+	"date time.Time",
+	"inputs string",
+	"name string",
+	"project_version string",
+	"release_seq int",
+	"revision int",
+	"schemaVersion int",
+	"scheme release.Scheme",
+	"scheme.config map[string]interface {} omitempty",
+	"scheme.provider string",
+	"short_name string",
+	"stowage_version string",
+	"tag string",
+	"yanked *release.Yank",
+	"yanked.date time.Time",
+	"yanked.reason string",
+}
+
+var (
+	marshaler   = reflect.TypeOf((*json.Marshaler)(nil)).Elem()
+	unmarshaler = reflect.TypeOf((*json.Unmarshaler)(nil)).Elem()
+)
+
+func TestTheManifestsFieldsAreFrozen(t *testing.T) {
+	t.Parallel()
+	var got []string
+	var walk func(prefix string, ty reflect.Type)
+	walk = func(prefix string, ty reflect.Type) {
+		for ty.Kind() == reflect.Pointer || ty.Kind() == reflect.Map || ty.Kind() == reflect.Slice || ty.Kind() == reflect.Array {
+			ty = ty.Elem() // a map's, a slice's element: its fields are the JSON's too
+		}
+		if ty.Kind() != reflect.Struct || ty == reflect.TypeOf(time.Time{}) {
+			return
+		}
+		for i := 0; i < ty.NumField(); i++ {
+			f := ty.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+			switch name {
+			case "-":
+				continue
+			case "":
+				name = f.Name // encoding/json writes an untagged field under its Go name
+			}
+			if f.Type.Implements(marshaler) || reflect.PointerTo(f.Type).Implements(unmarshaler) {
+				if f.Type != reflect.TypeOf(time.Time{}) { // RFC 3339, as every installer reads it
+					t.Errorf("%s: a type of its own JSON encoding (%s)", prefix+name, f.Type)
+				}
+			}
+			line := prefix + name + " " + f.Type.String()
+			if opts != "" {
+				line += " " + opts
+			}
+			got = append(got, line)
+			walk(prefix+name+".", f.Type)
+		}
+	}
+	walk("", reflect.TypeOf(Manifest{}))
+	sort.Strings(got)
+	want := append([]string(nil), manifestFields...)
+	sort.Strings(want)
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("the manifest's JSON fields changed: every older installer refuses a field it does not know, or of another type; carry it in the release artifact's annotations, or raise SchemaVersion\ngot:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

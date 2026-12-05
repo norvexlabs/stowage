@@ -202,7 +202,7 @@ func putRelease(t *testing.T, repo, tag string, m *release.Manifest) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.PutArtifact(context.Background(), ref, registry.Artifact{Type: release.MediaType, Data: data}); err != nil {
+	if _, err := c.PutArtifact(context.Background(), ref, registry.Artifact{Type: release.MediaType, Data: data, Annotations: m.Annotations()}); err != nil {
 		t.Fatal(err)
 	}
 }

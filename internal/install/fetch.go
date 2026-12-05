@@ -573,6 +573,9 @@ func readRelease(ctx context.Context, c *registry.Client, repo, tag string) (*re
 	}
 	m, err := release.Decode(a.Data)
 	if err == nil {
+		err = m.Annotated(a.Annotations)
+	}
+	if err == nil {
 		_, err = scheme(m)
 	}
 	if err != nil {

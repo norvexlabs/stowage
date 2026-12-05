@@ -90,8 +90,36 @@ type Artifacts struct {
 	// release with Disks). That set's release boots, then takes this release's OS bundle.
 	BootDisks *BootDisks `json:"boot_disks,omitempty"`
 	// OpenTofu is the OpenTofu package's digest, at <prefix>/<name>-opentofu under the release's
-	// tag, for a project that declares one: an OpenTofu module package of its root modules.
-	OpenTofu string `json:"opentofu,omitempty"`
+	// tag, for a project that declares one: an OpenTofu module package of its root modules. It is
+	// never in the manifest's JSON, which an older installer decodes strictly: the release
+	// artifact's OCI manifest carries it as OpenTofuAnnotation, under the same signature
+	// (Annotations writes it, Annotated reads it back).
+	OpenTofu string `json:"-"`
+}
+
+// OpenTofuAnnotation is the release artifact's annotation holding Artifacts.OpenTofu.
+const OpenTofuAnnotation = "dev.stowage.opentofu"
+
+// Annotations is what the release artifact's OCI manifest carries of m beside its JSON.
+func (m *Manifest) Annotations() map[string]string {
+	if m.Artifacts.OpenTofu == "" {
+		return nil
+	}
+	return map[string]string{OpenTofuAnnotation: m.Artifacts.OpenTofu}
+}
+
+// Annotated reads back what the release artifact's annotations carry of m (Annotations): a
+// digest that is not one is refused.
+func (m *Manifest) Annotated(ann map[string]string) error {
+	d, ok := ann[OpenTofuAnnotation]
+	if !ok {
+		return nil
+	}
+	if !sha256Digest.MatchString(d) {
+		return fmt.Errorf("release manifest: annotation %s: %q is no sha256 digest", OpenTofuAnnotation, d)
+	}
+	m.Artifacts.OpenTofu = d
+	return nil
 }
 
 // BootDisks is another release's disk set: its tag (the disks are under DiskTag of it), the

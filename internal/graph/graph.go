@@ -3,8 +3,8 @@
 //	images ──► os-bundle ──► disks
 //	   │           │
 //	   └──► chart  └──► installer ──► release
-//	                         ▲
-//	opentofu ────────────────┘
+//	                                     ▲
+//	opentofu ────────────────────────────┘
 //
 // A node's inputs digest covers everything that can change what the node produces. A node whose
 // pushed artifact already carries the same digest is skipped (an image is re-tagged, not rebuilt).
@@ -323,12 +323,8 @@ func Build(p *project.Project, r Release) (*Graph, error) {
 		installerDeps = append(installerDeps, osNode.ID)
 		installer.Field("os", osNode.Inputs)
 	}
-	// The installer carries the release manifest, which names the OpenTofu package.
-	if tofu != nil {
-		installerDeps = append(installerDeps, tofu.ID)
-		installer.Field("opentofu", tofu.Inputs)
-	}
-
+	// The installer carries the release manifest, which never names the OpenTofu package (the
+	// release artifact's annotation does): the package is the release's input alone.
 	installer.Field("version", projectVersion)
 	installer.Field("revision", rev)
 	installer.Field("channel", r.Channel)

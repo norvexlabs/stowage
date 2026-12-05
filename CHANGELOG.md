@@ -3,6 +3,17 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.58.1]
+
+### Fixed
+
+- A release that ships an OpenTofu package can be upgraded to again from an install an older
+  Stowage made: its package's digest is no longer a field of the release manifest, which an older
+  installer refused as unknown, but an annotation of the signed release artifact. Reading the
+  package of a release 0.58.1 shipped (`stowage fetch`, `resolve`'s `opentofu`) takes `stowage`
+  0.58.1 or later; a release 0.58.0 shipped with a package is read as another Stowage's: ship it
+  again as a new revision.
+
 ## [0.58.0] - 2026-12-05
 
 ### Added

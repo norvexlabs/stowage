@@ -83,18 +83,24 @@ func (e *resolveEnv) publish(t *testing.T, v string, rev int, channel string, mo
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.put(t, m.Tag, data, signers...)
+	e.putAnnotated(t, m.Tag, data, m.Annotations(), signers...)
 	return m
 }
 
 // put pushes data as a release manifest under tag, signed by signers.
 func (e *resolveEnv) put(t *testing.T, tag string, data []byte, signers ...*testutil.KeySigner) {
 	t.Helper()
+	e.putAnnotated(t, tag, data, nil, signers...)
+}
+
+// putAnnotated is put with the release artifact's annotations (release.Manifest.Annotations).
+func (e *resolveEnv) putAnnotated(t *testing.T, tag string, data []byte, ann map[string]string, signers ...*testutil.KeySigner) {
+	t.Helper()
 	ref, err := e.c.Tag(e.prefix+"/notes-release", tag)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := e.c.PutArtifact(context.Background(), ref, registry.Artifact{Type: release.MediaType, Data: data})
+	h, err := e.c.PutArtifact(context.Background(), ref, registry.Artifact{Type: release.MediaType, Data: data, Annotations: ann})
 	if err != nil {
 		t.Fatal(err)
 	}

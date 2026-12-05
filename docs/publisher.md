@@ -240,8 +240,8 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   (see "The OpenTofu package" below) into `DIR`, for a deploy tool that applies the product's
   roots: it takes the release exactly as `resolve` does — the same arguments and flags, the same
   `--key` trust, refusals and failures, but a release need not name an installer — then reads
-  the package by the digest its signed release manifest names (the manifest's signature vouches
-  for it, as for every artifact an install reads; the package's own signature is not read), and
+  the package by the digest its signed release artifact names (its `dev.stowage.opentofu`
+  annotation; the release artifact's signature vouches for it, as for every artifact an install reads; the package's own signature is not read), and
   unpacks it into `DIR`, which must not exist yet (its parent must): it is made whole. The zip
   is checked whole before anything is written (every entry a clean relative path, no `..`,
   absolute path, backslash or drive letter, regular files only, no duplicate, at most 10000
@@ -470,13 +470,16 @@ The release manifest (artifact type `application/vnd.stowage.release.v1+json`) h
   - `os` and `disks` (a project with the `kairos` shape): the OS bundle's digest, and each disk
     image's digest by format (a format this `stowage` does not know is kept, not refused, when its
     name is 1 to 16 lowercase letters, digits, `.`, `_` or `-`);
-  - `opentofu` (a project that declares `opentofu`): the OpenTofu package's digest, at
-    `<prefix>/<name>-opentofu` under the release's tag; absent otherwise (`schemaVersion` is
-    unchanged, and a manifest is read strictly: an earlier Stowage, an installed `<short>-stow`
-    among them, reads a release that names a package as another Stowage's, and says to run that
-    release's installer, as for any field a later Stowage adds);
 - `changelog.project`: the version's changelog section;
 - `yanked`: `{reason, date}`, or `null`.
+
+These fields are frozen: every `<short>-stow` reads the manifest strictly, so a field it did not
+know would make it refuse the release, and an install it made could not upgrade to it. What a later
+Stowage records beside them is an annotation of the release artifact (its OCI manifest, which the
+release's signature covers), which an earlier installer ignores:
+
+- `dev.stowage.opentofu` (a project that declares `opentofu`): the OpenTofu package's digest, at
+  `<prefix>/<name>-opentofu` under the release's tag; absent otherwise.
 
 **Registry layout**, under `registry.prefix`:
 
@@ -671,8 +674,8 @@ the cache. What `ship` does, in order:
    It has no timestamp, so the same release makes the same digest (a re-ship rewrites nothing,
    and puts back a lost tag); it is pushed by digest with its images, each image and the index
    signed, then tagged;
-6. the release manifest, naming the installer, the chart, the OS bundle, the disks and the
-   OpenTofu package, is pushed to
+6. the release manifest, naming the installer, the chart, the OS bundle and the disks (the
+   OpenTofu package in its artifact's `dev.stowage.opentofu` annotation), is pushed to
    `<prefix>/<name>-release:<tag>`, verified, and only then the channel pointer
    `<prefix>/<name>-release:<channel>` moves — never backwards to an earlier release, never to
    a yanked one. On the channel with `latest: true` the installer's `:latest` follows the pointer

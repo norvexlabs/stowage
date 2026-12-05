@@ -243,7 +243,10 @@ func (in *Installer) MirrorExport(ctx context.Context, r MirrorExportRequest) er
 		if a == nil {
 			return fmt.Errorf("the channel %s has no release in %s", channel, prefix)
 		}
-		if m, err = release.Decode(a.Data); err != nil {
+		if m, err = release.Decode(a.Data); err == nil {
+			err = m.Annotated(a.Annotations)
+		}
+		if err != nil {
 			return fmt.Errorf("the release on %s could not be read (from another Stowage? use that release's installer): %w", channel, err)
 		}
 		if m.Name != name || m.Channel != channel {
@@ -531,8 +534,9 @@ func archivedManifest(a *registry.Archive, name string, h v1.Hash) (*release.Man
 		return nil, err
 	}
 	var mf struct {
-		ArtifactType string          `json:"artifactType"`
-		Layers       []v1.Descriptor `json:"layers"`
+		ArtifactType string            `json:"artifactType"`
+		Layers       []v1.Descriptor   `json:"layers"`
+		Annotations  map[string]string `json:"annotations"`
 	}
 	if err := json.Unmarshal(body, &mf); err != nil || mf.ArtifactType != release.MediaType || len(mf.Layers) != 1 || mf.Layers[0].MediaType != release.MediaType {
 		return nil, fmt.Errorf("%s-release@%s is not a release manifest", name, h)
@@ -542,6 +546,9 @@ func archivedManifest(a *registry.Archive, name string, h v1.Hash) (*release.Man
 		return nil, err
 	}
 	m, err := release.Decode(data)
+	if err == nil {
+		err = m.Annotated(mf.Annotations)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("its release could not be read (from another Stowage? use that release's installer): %w", err)
 	}

@@ -191,7 +191,7 @@ func TestMirrorRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		ref, _ := c.Tag(to+"/notes-release", tag)
-		if _, err := c.PutArtifact(ctx, ref, registry.Artifact{Type: release.MediaType, Data: data}); err != nil {
+		if _, err := c.PutArtifact(ctx, ref, registry.Artifact{Type: release.MediaType, Data: data, Annotations: m.Annotations()}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -748,7 +748,7 @@ func TestMirrorExportCarriesALaterYank(t *testing.T) {
 	rebuilt.ReleaseSeq = later.ReleaseSeq + 5
 	data, _ := rebuilt.Encode()
 	ref, _ := c.Tag(to+"/notes-release", later.Tag)
-	if _, err := c.PutArtifact(ctx, ref, registry.Artifact{Type: release.MediaType, Data: data}); err != nil {
+	if _, err := c.PutArtifact(ctx, ref, registry.Artifact{Type: release.MediaType, Data: data, Annotations: rebuilt.Annotations()}); err != nil {
 		t.Fatal(err)
 	}
 	if err := in.MirrorImport(ctx, file, to, false); err == nil || !strings.Contains(err.Error(), "is publication 7, not the yanked publication 2 the archive carries") {

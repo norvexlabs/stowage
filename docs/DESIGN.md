@@ -258,8 +258,8 @@ a revision is how a stable release receives a runtime fix without lying about th
 images ──► os-bundle ──► disk images
    │           │
    └──► chart  └──► installer ──► release manifest ──► channel pointer
-                       ▲
-opentofu ──────────────┘
+                                        ▲
+opentofu ───────────────────────────────┘
 ```
 
 The `opentofu` node (a project that declares `opentofu`) is the OpenTofu package: its inputs are
@@ -267,8 +267,9 @@ the files packaged (each path, mode and content hash, and their count), each `op
 reference (pinned by digest, so the reference is the content) and the package format
 (`tofupkg.Format`, which moves when the way a package is made changes). It reads nothing of the
 release — no version, revision or channel — so a promotion or a version bump with the same files
-re-tags it. It is an input of the installer, which carries the release manifest naming it, and
-so of the release.
+re-tags it. It is an input of the release alone, whose artifact names it (the
+`dev.stowage.opentofu` annotation): the installer carries the release manifest, which never
+names it.
 
 Each node has an **inputs digest**: a content hash of its declared paths (working tree, so an
 uncommitted edit counts; for an image, its `.dockerignore` applied exactly as docker applies it;
@@ -511,7 +512,6 @@ The release manifest is an OCI artifact, media type `application/vnd.stowage.rel
     "os": "sha256:…",
     "disks": { "qcow2": "sha256:…" },
     "chart": { "repository": "charts/atlas-stable", "version": "0.412.0", "digest": "sha256:…" },
-    "opentofu": "sha256:…", // a project that declares opentofu; absent otherwise
     "installer": "sha256:…"
   },
   "changelog": { "project": "…markdown section…", "platform": "…stowage section(s)…" },
@@ -525,6 +525,14 @@ The release manifest is an OCI artifact, media type `application/vnd.stowage.rel
 }
 ```
 
+The manifest's JSON fields are frozen for `schemaVersion` 2: every installer decodes it strictly,
+so a field an older one does not know makes it refuse the release, and an install it made could
+never read an upgrade. A record a later Stowage adds goes in the release artifact's OCI manifest
+annotations instead, which the same signature covers (its subject is that manifest's digest) and
+an older installer ignores: `dev.stowage.opentofu`, the OpenTofu package's digest for a project
+that declares `opentofu` (absent otherwise). A change no older installer may ignore raises
+`schemaVersion`.
+
 A release shipped without disks records `"boot_disks": {"release": "<tag>", "stowage_version":
 "…", "disks": {…}}` in their place: the disk set its installs boot.
 
@@ -532,7 +540,8 @@ A ship asks the changelog provider for the version's section once, as it builds 
 manifest's `changelog.project` and the OS bundle's `<short>-stow` record the text the inputs
 digests hashed, which a `command` provider answering otherwise on a later call cannot change.
 
-`ship` fills `images`, `installer`, `chart`, `os`, `disks`, `boot_disks` and `opentofu` today; the Platform changelog and
+`ship` fills `images`, `installer`, `chart`, `os`, `disks` and `boot_disks` today (and the
+`dev.stowage.opentofu` annotation); the Platform changelog and
 `compat` are filled as their phases land (§ 11), and a consumer must treat a missing one as "not
 published". `release_seq` is claimed from a per-channel record (`<prefix>/<name>-release-seq:<channel>`)
 before the release is written, so a number is never handed out twice — not after a prune, not
@@ -627,7 +636,8 @@ Off until the project configures a key (`signing: { provider: cosign-key, key: �
   the keys a release carries, which would let a release vouch for itself. It names the key that
   signed by its SPKI digest, which `openssl` reproduces, so a caller tells a rotation's old key
   from its new one. `stowage fetch` takes the release the same way (the same code), then reads the
-  OpenTofu package by the digest that signed manifest names.
+  OpenTofu package by the digest that signed release artifact names (its `dev.stowage.opentofu`
+  annotation).
 - **No silent downgrade**: the keys are carried by the installed release itself, so an install
   that accepted a signed release refuses an unsigned or wrongly signed one from then on, with no
   extra state; an install of a project that never signed checks nothing.
@@ -1447,9 +1457,10 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   image manifest, `application/vnd.opentofu.modulepkg`, one zip layer), so an `oci://` module
   source reads it too, and one deterministic zip, so equal files make an equal digest. It is the
   publisher's alone: the installer neither carries nor reads it, and its absence changes nothing
-  an install does; `artifacts.opentofu` is optional, so `schemaVersion` stays. `stowage fetch`
-  trusts it through the signed release manifest's digest, not its own signature: the manifest's
-  signature by a `--key` already vouches for every digest it names, as an install's check does
+  an install does; its digest is the release artifact's `dev.stowage.opentofu` annotation, not a
+  manifest field an older installer would refuse, so `schemaVersion` stays. `stowage fetch`
+  trusts it through the signed release artifact's digest, not its own signature: the release
+  artifact's signature by a `--key` already vouches for every digest it and its annotations name, as an install's check does
   for images and the chart, and a read by digest checks the bytes — one signature check per
   release, the same on a mirror (the package is signed all the same, for `verify` and a reader
   who checks it alone). An `oci://` source in a root checks no signature; that is why `fetch`
