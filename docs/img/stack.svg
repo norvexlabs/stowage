@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" width="960" height="470" role="img" aria-labelledby="t d">
+  <title id="t">The Stowage stack</title>
+  <desc id="d">Four layers. 1, Stowage: a publisher ships a signed release to one OCI registry; its installer runs every operation on the target. 2, the OpenTofu provider: fetches the installer, checks its signature and runs it on the target over SSH. 3, terraform-stowage-vm: one VM on one cloud, the cloud's resources beside the provider's seed and install. 4, stowage-deploy: runs a stack of OpenTofu roots in order and the operations outside OpenTofu over SSH, through the same installer.</desc>
+  <defs>
+    <style>
+      svg { --bg: #ffffff; --panel: #f6f8fa; --line: #d0d7de; --card: #ffffff; --ink: #1f2328; --muted: #59636e; --accent: #5A56E0; --accent-soft: #eeedfe; --code: #01875f; --arrow: #8c959f; }
+      @media (prefers-color-scheme: dark) {
+        svg { --bg: #0d1117; --panel: #151b23; --line: #3d444d; --card: #0d1117; --ink: #e6edf3; --muted: #9198a1; --accent: #7571F9; --accent-soft: #1b1a33; --code: #02BF87; --arrow: #6e7681; }
+      }
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: var(--ink); }
+      .bg { fill: var(--bg); }
+      .panel { fill: var(--panel); stroke: var(--line); }
+      .card { fill: var(--card); stroke: var(--line); }
+      .hot { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+      .eyebrow { font-size: 11px; font-weight: 600; letter-spacing: .08em; fill: var(--muted); }
+      .n { font-size: 11px; font-weight: 700; fill: var(--accent); }
+      .h { font-size: 14px; font-weight: 600; }
+      .s { font-size: 11.5px; fill: var(--muted); }
+      .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; fill: var(--code); }
+      .lbl { font-size: 11px; fill: var(--muted); }
+      .wire { stroke: var(--arrow); stroke-width: 1.5; fill: none; marker-end: url(#a); }
+      .dash { stroke-dasharray: 5 4; }
+      .head { fill: var(--arrow); }
+    </style>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="head" d="M0 0 10 5 0 10z"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" width="960" height="470" rx="12"/>
+
+  <!-- 1 · Stowage: the publisher -->
+  <rect class="panel" x="20" y="40" width="196" height="300" rx="10"/>
+  <text class="n" x="34" y="64">1</text>
+  <text class="eyebrow" x="48" y="64">STOWAGE · PUBLISHER</text>
+  <rect class="card" x="34" y="80" width="168" height="54" rx="8"/>
+  <text class="code" x="48" y="103">stowage.yaml</text>
+  <text class="s" x="48" y="121">beside compose · chart</text>
+  <path class="wire" d="M118 134v18"/>
+  <rect class="card" x="34" y="154" width="168" height="54" rx="8"/>
+  <text class="code" x="48" y="177">stowage lint</text>
+  <text class="s" x="48" y="195">every contract checked</text>
+  <path class="wire" d="M118 208v18"/>
+  <rect class="hot" x="34" y="228" width="168" height="96" rx="8"/>
+  <text class="code" x="48" y="251">stowage ship</text>
+  <text class="s" x="48" y="270">builds what changed,</text>
+  <text class="s" x="48" y="286">signs it by digest,</text>
+  <text class="s" x="48" y="302">moves the channel</text>
+
+  <!-- ship → registry -->
+  <path class="wire" d="M202 276h38"/>
+
+  <!-- Registry -->
+  <path class="hot" d="M244 110c0-13 116-13 116 0v196c0 13-116 13-116 0z"/>
+  <path class="hot" style="fill:none" d="M244 110c0 13 116 13 116 0"/>
+  <text class="eyebrow" x="302" y="150" text-anchor="middle">OCI REGISTRY</text>
+  <text class="s" x="302" y="176" text-anchor="middle">images · chart</text>
+  <text class="s" x="302" y="194" text-anchor="middle">OS bundle · disks</text>
+  <text class="s" x="302" y="212" text-anchor="middle">installer</text>
+  <text class="s" x="302" y="230" text-anchor="middle">manifest</text>
+  <text class="s" x="302" y="248" text-anchor="middle">signatures</text>
+
+  <!-- The operator's machine -->
+  <text class="eyebrow" x="392" y="30">OPERATOR'S MACHINE</text>
+
+  <!-- 4 · stowage-deploy -->
+  <rect class="panel" x="392" y="40" width="388" height="350" rx="10"/>
+  <text class="n" x="406" y="64">4</text>
+  <text class="eyebrow" x="420" y="64">STOWAGE-DEPLOY · A STACK OF ROOTS</text>
+
+  <!-- an OpenTofu root -->
+  <rect class="card" x="406" y="80" width="360" height="296" rx="9"/>
+  <text class="eyebrow" x="420" y="102">AN OPENTOFU ROOT · ONE PER PRODUCT</text>
+
+  <!-- 3 · terraform-stowage-vm -->
+  <rect class="panel" x="420" y="116" width="332" height="246" rx="8"/>
+  <text class="n" x="434" y="138">3</text>
+  <text class="eyebrow" x="448" y="138">TERRAFORM-STOWAGE-VM · A BOX</text>
+
+  <rect class="card" x="434" y="154" width="130" height="112" rx="8"/>
+  <text class="h" x="446" y="176">The cloud's</text>
+  <text class="h" x="446" y="194">provider</text>
+  <text class="s" x="446" y="214">server · disk</text>
+  <text class="s" x="446" y="231">addresses,</text>
+  <text class="s" x="446" y="248">from the seed</text>
+
+  <!-- 2 · the provider -->
+  <rect class="hot" x="576" y="154" width="162" height="194" rx="8"/>
+  <text class="n" x="588" y="176">2</text>
+  <text class="eyebrow" x="602" y="176">THE PROVIDER</text>
+  <text class="code" x="588" y="202">stowage_vm_seed</text>
+  <text class="code" x="588" y="222">stowage_vm_install</text>
+  <text class="s" x="588" y="246">fetches the installer,</text>
+  <text class="s" x="588" y="262">checks its signature,</text>
+  <text class="s" x="588" y="278">runs it over SSH,</text>
+  <text class="s" x="588" y="294">host key pinned</text>
+
+  <!-- seed → server -->
+  <path class="wire" d="M576 202H564"/>
+
+  <!-- registry → provider -->
+  <path class="wire" d="M360 296H576"/>
+  <text class="lbl" x="468" y="288" text-anchor="middle">installer by digest</text>
+
+  <!-- stowage-deploy → registry: resolve -->
+  <path class="wire dash" d="M392 74C350 74 320 80 312 98"/>
+  <text class="lbl" x="352" y="66" text-anchor="middle">resolve</text>
+
+  <!-- Target -->
+  <text class="eyebrow" x="812" y="30">THE TARGET</text>
+  <rect class="hot" x="812" y="40" width="128" height="350" rx="10"/>
+  <text class="n" x="826" y="64">1</text>
+  <text class="eyebrow" x="840" y="64">STOWAGE</text>
+  <text class="h" x="826" y="92">Kairos VM</text>
+  <text class="s" x="826" y="110">or Docker host,</text>
+  <text class="s" x="826" y="126">Kubernetes</text>
+  <text class="code" x="826" y="166">&lt;short&gt;-stow</text>
+  <text class="s" x="826" y="186">install · upgrade</text>
+  <text class="s" x="826" y="202">rollback · status</text>
+  <text class="s" x="826" y="218">backup · restore</text>
+  <text class="s" x="826" y="234">secrets · kits</text>
+
+  <!-- provider → target -->
+  <path class="wire" d="M738 252H812"/>
+  <text class="lbl" x="775" y="244" text-anchor="middle">SSH</text>
+
+  <!-- stowage-deploy → target: day 2 -->
+  <path class="wire dash" d="M780 120H812"/>
+  <text class="lbl" x="796" y="112" text-anchor="middle">SSH</text>
+
+  <!-- the rule -->
+  <text class="s" x="480" y="424" text-anchor="middle">Every operation on a target is a run of the release's installer, &lt;short&gt;-stow.</text>
+  <text class="s" x="480" y="444" text-anchor="middle">The layers above it decide when and where, never how.</text>
+</svg>
