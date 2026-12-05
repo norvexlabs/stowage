@@ -138,7 +138,8 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   install only: an `upgrade` or a `rollback` later changes it, which the VM's own `describe --json`
   gives. `capabilities` are that OS's, the names `describe --json` gives
   ([machine interface](machine-interface.md)) — `ssh-allow` among them —, which a program tests
-  instead of comparing `stowage_version`; an installer from before Stowage 0.58.0 gives no key.
+  instead of comparing `stowage_version`; an installer from before Stowage 0.58.0 gives no key,
+  though its OS keeps `ssh-allow`'s sources from 0.50.0 (the name came later than the behaviour).
   `user_data` is the cloud-config for `--platform` (a NoCloud seed's `user-data`, or a cloud's
   user data); it carries no secret input, but the one-time SSH host key it makes the VM serve
   until its install and the reboot after it, as `vm create`'s does for what it gives over SSH.
