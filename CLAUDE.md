@@ -242,6 +242,14 @@ a self-review against the code it describes is enough. Every other commit clears
    change the provider must follow is made there too, with its test, before the Stowage release
    that ships it; a breaking change of the machine interface bumps `MachineFormat`; a feature the
    provider should expose is written to the provider's TODO.
+   The same check covers the provider's two consumers, which follow each release as the provider
+   does: `terraform-stowage-vm` (`~/terraform-stowage-vm`: the VM module, which reads `vm seed
+   --json` through the provider and names the Stowage releases its inputs need) and
+   `stowage-deploy` (`~/stowage-deploy`: it talks to a release only through the machine interface
+   — `describe`, `status` and the verbs' `--json`, `handoffs` — and its tests' fake `<short>-stow`
+   mirrors it). The commit message's line names their impact too (`Provider: none`, or the impact
+   per repository); a change one of them must follow is made there before the release, with its
+   own gates (its CLAUDE.md), and a feature either waits for is in stowage-deploy's TODO.
 
 ## Release — only a pushed tag publishes
 
@@ -261,6 +269,18 @@ asks for one:
 3. `gh run watch` the release run. It refuses a tag that is not on `main`, does not match the top
    entry's version or names an undated entry. A failed run is fixed on `main`, the tag moved to
    the fix (`git tag -f`, `git push -f origin vx.y.z`) while the release is still a draft or absent.
+4. **After the release**, the provider and its two consumers are brought to it, each in its own
+   repository and under its own gates, in this order:
+   - `terraform-provider-stowage`: a release when it exposes something new (released only when the
+     user asks, as here);
+   - `terraform-stowage-vm`: its pin on the provider's latest release and its examples' lock
+     checksums, its tests' and README's Stowage releases (a floor raised, an input the release
+     makes unneeded dropped);
+   - `stowage-deploy`: its fake `<short>-stow` and its readers against the release's machine
+     interface (a new `format` refused until read), its docs' Stowage and provider versions, and
+     its TODO's "Stowage additions": an item the release delivers is taken up (moved to the work
+     it unblocks), never left listed.
+   Neither consumer is pushed by this step: each publishes under its own rules.
 
 ## Code rules
 
