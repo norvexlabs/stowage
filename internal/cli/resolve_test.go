@@ -10,9 +10,11 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,13 +34,22 @@ type resolveEnv struct {
 	c         *registry.Client
 	signer    *testutil.KeySigner
 	installer string // the installer index's digest every release names
+	// onBlob, when set, is called with the path of each blob read, before it is served.
+	onBlob atomic.Pointer[func(path string)]
 }
 
 func newResolveEnv(t *testing.T) *resolveEnv {
 	t.Helper()
-	srv := httptest.NewServer(ggcrregistry.New(ggcrregistry.Logger(log.New(io.Discard, "", 0))))
+	reg := ggcrregistry.New(ggcrregistry.Logger(log.New(io.Discard, "", 0)))
+	e := &resolveEnv{c: registry.New(authn.NewMultiKeychain()), signer: testutil.NewKeySigner(t)}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := e.onBlob.Load(); h != nil && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") {
+			(*h)(r.URL.Path)
+		}
+		reg.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
-	e := &resolveEnv{prefix: strings.TrimPrefix(srv.URL, "http://") + "/acme/notes", c: registry.New(authn.NewMultiKeychain()), signer: testutil.NewKeySigner(t)}
+	e.prefix = strings.TrimPrefix(srv.URL, "http://") + "/acme/notes"
 	idx, err := random.Index(64, 1, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -104,10 +115,16 @@ func keyFile(t *testing.T, s *testutil.KeySigner) string {
 // its exit code (0, 3 for a refusal, 1 for any other error).
 func (e *resolveEnv) resolve(t *testing.T, args ...string) (string, string, int) {
 	t.Helper()
+	return e.run(t, append([]string{"resolve", e.prefix + "/notes-installer"}, args...)...)
+}
+
+// run runs stowage with args: its output, its error output and its exit code.
+func (e *resolveEnv) run(t *testing.T, args ...string) (string, string, int) {
+	t.Helper()
 	var out, errOut bytes.Buffer
 	o := &options{buildVersion: "0.57.0", getenv: func(string) string { return "" }, login: authn.NewMultiKeychain(), now: time.Now, out: &out, err: &errOut}
 	cmd := newRoot(o)
-	cmd.SetArgs(append([]string{"resolve", e.prefix + "/notes-installer"}, args...))
+	cmd.SetArgs(args)
 	err := cmd.ExecuteContext(context.Background())
 	code := 0
 	var exit ExitError
@@ -149,7 +166,7 @@ func TestResolveASignedRelease(t *testing.T) {
 		t.Fatalf("%v: %s", err, out)
 	}
 	want := map[string]any{"format": float64(install.MachineFormat), "name": "notes", "release": map[string]any{"version": "2.0.0", "revision": float64(2)},
-		"channel": "stable", "installer": e.prefix + "/notes-installer@" + e.installer, "stowage_version": "0.58.0", "signed_by": keyID(t, e.signer.PEM), "yanked": false}
+		"channel": "stable", "installer": e.prefix + "/notes-installer@" + e.installer, "opentofu": "", "stowage_version": "0.58.0", "signed_by": keyID(t, e.signer.PEM), "yanked": false}
 	if g, w := mustJSON(t, got), mustJSON(t, want); g != w {
 		t.Errorf("got  %s\nwant %s", g, w)
 	}

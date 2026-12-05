@@ -51,6 +51,12 @@ func withDisks(t *testing.T, v *vmCreate) *release.Manifest {
 		t.Fatal(err)
 	}
 	m.Artifacts.OS = osd.DigestStr()
+	tofuRepo, _ := c.Repo(v.prefix + "/notes-opentofu")
+	tofu, err := c.PushArtifact(context.Background(), tofuRepo, registry.Artifact{Type: "application/vnd.example.tofu", Data: []byte("roots")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Artifacts.OpenTofu = tofu.DigestStr()
 	// The fixture's images name digests no registry holds: real ones, pushed.
 	for k := range m.Artifacts.Images {
 		img, _ := random.Image(64, 1)
@@ -119,7 +125,7 @@ func TestMirrorExportImportCarriesTheChannelsLatestRelease(t *testing.T) {
 		t.Fatalf("%v\n%s", err, v.log)
 	}
 	c := registry.New(authn.NewMultiKeychain())
-	for repo, tag := range map[string]string{"notes-release": m.Tag, "notes-installer": m.Tag, "notes-os": m.Tag, "notes-disk": release.DiskTag(m.Tag, "qcow2")} {
+	for repo, tag := range map[string]string{"notes-release": m.Tag, "notes-installer": m.Tag, "notes-os": m.Tag, "notes-opentofu": m.Tag, "notes-disk": release.DiskTag(m.Tag, "qcow2")} {
 		ref, _ := c.Tag(to+"/"+repo, tag)
 		if d, err := c.Head(ctx, ref); err != nil || d == nil {
 			t.Errorf("%s: %v %v", ref, d, err)
@@ -572,10 +578,15 @@ func TestMirrorExportOfTheShapesASiteRuns(t *testing.T) {
 	if err := in.MirrorExport(ctx, MirrorExportRequest{File: file, Shapes: []string{"docker"}}); err != nil {
 		t.Fatalf("%v\n%s", err, v.log)
 	}
-	for _, e := range archived(t, file) {
+	got := archived(t, file)
+	for _, e := range got {
 		if strings.HasPrefix(e, "notes-os:") || strings.HasPrefix(e, "notes-disk:") || strings.HasPrefix(e, "charts/") {
 			t.Errorf("exported %s", e)
 		}
+	}
+	// The OpenTofu package is the operator's, whatever shape the site runs.
+	if !slices.Contains(got, "notes-opentofu:"+m.Tag) {
+		t.Errorf("the OpenTofu package not exported: %v", got)
 	}
 	if err := in.MirrorImport(ctx, file, mirrorRegistry(t), false); err != nil {
 		t.Fatalf("import: %v", err)

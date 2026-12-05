@@ -25,7 +25,7 @@ than Postgres in v1 (the `command` providers leave the door open).
 | Role | Tool | Where it runs |
 |---|---|---|
 | Publisher | `stowage` — Go, single static binary | developer machine, CI |
-| Registry | **the single deployment point**: images, chart, OS bundle, disk images, installer, release manifests | any OCI registry |
+| Registry | **the single deployment point**: images, chart, OS bundle, disk images, OpenTofu package, installer, release manifests | any OCI registry |
 | Operator | the installer (a Go binary with a terminal UI, carried in an image) + one lifecycle command per shape | the target host / cluster |
 
 Nothing reaches an operator except through the registry. The registry is mandatory.
@@ -258,7 +258,17 @@ a revision is how a stable release receives a runtime fix without lying about th
 images ──► os-bundle ──► disk images
    │           │
    └──► chart  └──► installer ──► release manifest ──► channel pointer
+                       ▲
+opentofu ──────────────┘
 ```
+
+The `opentofu` node (a project that declares `opentofu`) is the OpenTofu package: its inputs are
+the files packaged (each path, mode and content hash, and their count), each `opentofu.modules`
+reference (pinned by digest, so the reference is the content) and the package format
+(`tofupkg.Format`, which moves when the way a package is made changes). It reads nothing of the
+release — no version, revision or channel — so a promotion or a version bump with the same files
+re-tags it. It is an input of the installer, which carries the release manifest naming it, and
+so of the release.
 
 Each node has an **inputs digest**: a content hash of its declared paths (working tree, so an
 uncommitted edit counts; for an image, its `.dockerignore` applied exactly as docker applies it;
@@ -470,6 +480,7 @@ pushed artifact.
 <prefix>/<name>-chown:<tag>                 the volume helper, built by ship from Stowage's recipe
 <prefix>/<name>-os:<tag>                    Kairos OS bundle (project images preloaded + VM runtime)
 <prefix>/<name>-disk:<tag>-<fmt>            installer disk images (+ latest-<fmt>)
+<prefix>/<name>-opentofu:<tag>              OpenTofu package (an OpenTofu module package: the project's roots, one zip)
 <prefix>/charts/<name>-<channel>:0.<seq>.0  Helm chart (OCI), one repository per channel
 <prefix>/<name>-installer:<tag>, :latest    installer image (all three shapes): an index, one image per platform
 <prefix>/<name>-release:<tag>               release manifest
@@ -500,6 +511,7 @@ The release manifest is an OCI artifact, media type `application/vnd.stowage.rel
     "os": "sha256:…",
     "disks": { "qcow2": "sha256:…" },
     "chart": { "repository": "charts/atlas-stable", "version": "0.412.0", "digest": "sha256:…" },
+    "opentofu": "sha256:…", // a project that declares opentofu; absent otherwise
     "installer": "sha256:…"
   },
   "changelog": { "project": "…markdown section…", "platform": "…stowage section(s)…" },
@@ -520,7 +532,7 @@ A ship asks the changelog provider for the version's section once, as it builds 
 manifest's `changelog.project` and the OS bundle's `<short>-stow` record the text the inputs
 digests hashed, which a `command` provider answering otherwise on a later call cannot change.
 
-`ship` fills `images`, `installer`, `chart`, `os`, `disks` and `boot_disks` today; the Platform changelog and
+`ship` fills `images`, `installer`, `chart`, `os`, `disks`, `boot_disks` and `opentofu` today; the Platform changelog and
 `compat` are filled as their phases land (§ 11), and a consumer must treat a missing one as "not
 published". `release_seq` is claimed from a per-channel record (`<prefix>/<name>-release-seq:<channel>`)
 before the release is written, so a number is never handed out twice — not after a prune, not
@@ -614,7 +626,8 @@ Off until the project configures a key (`signing: { provider: cosign-key, key: �
   closed on a manifest it cannot read) and the keys the caller gives as the only anchor — never
   the keys a release carries, which would let a release vouch for itself. It names the key that
   signed by its SPKI digest, which `openssl` reproduces, so a caller tells a rotation's old key
-  from its new one.
+  from its new one. `stowage fetch` takes the release the same way (the same code), then reads the
+  OpenTofu package by the digest that signed manifest names.
 - **No silent downgrade**: the keys are carried by the installed release itself, so an install
   that accepted a signed release refuses an unsigned or wrongly signed one from then on, with no
   extra state; an install of a project that never signed checks nothing.
@@ -1424,6 +1437,35 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
 
 ## 12. Decisions
 
+- **A product's OpenTofu roots ship in its release, as the OS bundle does** — a deploy tool that
+  applies a product's roots needs the roots made for that release, from the registry it already
+  trusts, checked by the keys it already holds. The package follows the OS bundle's pattern, not
+  the chart's: it embeds nothing of the release, so its inputs digest alone decides keep, re-tag
+  or build, it lives in one repository under the release's tag (no per-channel repository, no
+  version of its own, no sweep), and a promotion re-tags it; a chart carries the release's
+  version and values, which the package has no use for. It is OpenTofu's own module package (OCI
+  image manifest, `application/vnd.opentofu.modulepkg`, one zip layer), so an `oci://` module
+  source reads it too, and one deterministic zip, so equal files make an equal digest. It is the
+  publisher's alone: the installer neither carries nor reads it, and its absence changes nothing
+  an install does; `artifacts.opentofu` is optional, so `schemaVersion` stays. `stowage fetch`
+  trusts it through the signed release manifest's digest, not its own signature: the manifest's
+  signature by a `--key` already vouches for every digest it names, as an install's check does
+  for images and the chart, and a read by digest checks the bytes — one signature check per
+  release, the same on a mirror (the package is signed all the same, for `verify` and a reader
+  who checks it alone). An `oci://` source in a root checks no signature; that is why `fetch`
+  exists. Modules a root uses are vendored at ship (`opentofu.modules`, pinned by digest) rather
+  than left as `oci://` references: the package is then complete — an operator's `tofu init`
+  needs neither the module's registry nor its credentials, a mirror carries one artifact, and
+  the package's digest covers every line it runs. Each root's lock file must hold a hash for every
+  operator platform, so `tofu init` on any of them installs the providers the publisher checked
+  without rewriting the lock. State, variable values, backend settings, crash logs, the CLI's
+  configuration and credentials and override files are never packaged, and a saved plan or a
+  plan, state, outputs or run's log as JSON refused: they are one operator's working copy. A vendored
+  module's working copy, kept for the project's own `init` and lock, is never read: the pinned
+  package takes its place. `fetch` makes its directory whole (a temporary one beside it, renamed
+  in one step, refused when the directory has appeared since) and never writes
+  into one that exists: a failure it returns leaves no directory, and only a killed run leaves
+  its hidden `.<DIR>.partial-*` beside it.
 - **Cryptography is raised by adding, never by removing** — CNSA 1.0 (P-384) and post-quantum
   hybrids come in beside what each surface offers, and nothing a client, a pin or an archive
   relies on goes, each choice probed against the pinned versions before it is taken. The front

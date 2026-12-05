@@ -24,11 +24,15 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Artifacts.Installer = "sha256:" + strings.Repeat("a", 64)
+	m.Artifacts.OpenTofu = "sha256:" + strings.Repeat("f", 64)
 	if raw, err = m.Encode(); err != nil {
 		t.Fatal(err)
 	}
 	if m, err = Decode(raw); err != nil || m.Artifacts.Installer != "sha256:"+strings.Repeat("a", 64) {
 		t.Fatalf("installer digest: %v", err)
+	}
+	if m.Artifacts.OpenTofu != "sha256:"+strings.Repeat("f", 64) {
+		t.Fatalf("opentofu: %+v", m.Artifacts)
 	}
 	if m.Artifacts.OS != valid().Artifacts.OS || m.Artifacts.Disks["qcow2"] != valid().Artifacts.Disks["qcow2"] {
 		t.Fatalf("os and disks: %+v", m.Artifacts)
@@ -75,6 +79,8 @@ func TestDecodeRefuses(t *testing.T) {
 		"disk format uppercase":    strings.Replace(s, `"qcow2"`, `"QCOW2"`, 1),
 		"disk no digest":           strings.Replace(s, `"sha256:`+strings.Repeat("e", 64)+`"`, `"sha256:e"`, 1),
 		"installer sha512":         strings.Replace(s, `"manifests"`, `"installer": "sha512:`+strings.Repeat("a", 64)+`", "manifests"`, 1),
+		"opentofu no digest":       strings.Replace(s, `"manifests"`, `"opentofu": "latest", "manifests"`, 1),
+		"opentofu 63 hex":          strings.Replace(s, `"manifests"`, `"opentofu": "sha256:`+strings.Repeat("a", 63)+`", "manifests"`, 1),
 	} {
 		if doc == s {
 			t.Fatalf("%s: mutation did nothing", name)
@@ -162,10 +168,11 @@ func TestABundledManifestCarriesNoPublication(t *testing.T) {
 		"chart":     func(m *Manifest) { m.Artifacts.Chart = valid().Artifacts.Chart },
 		"os":        func(m *Manifest) { m.Artifacts.OS = valid().Artifacts.OS },
 		"disks":     func(m *Manifest) { m.Artifacts.Disks = valid().Artifacts.Disks },
+		"opentofu":  func(m *Manifest) { m.Artifacts.OpenTofu = "sha256:" + strings.Repeat("f", 64) },
 	} {
 		m := bundled()
 		mod(m)
-		if _, err := m.EncodeBundled(); err == nil || !strings.Contains(err.Error(), "records no installer, chart, os or disks") {
+		if _, err := m.EncodeBundled(); err == nil || !strings.Contains(err.Error(), "records no installer, chart, os, disks or opentofu") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

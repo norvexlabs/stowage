@@ -27,6 +27,7 @@ var machineObjects = map[string]any{
 	"result":            Result{},
 	"updates":           Update{},
 	"resolve":           Resolution{},
+	"fetch":             Fetched{},
 	"vm-seed":           VMSeed{},
 	"vm-host-key":       VMHostKey{},
 	"kit-create":        IssuedKit{},

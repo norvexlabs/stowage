@@ -16,6 +16,7 @@ share; each shape's own fields and verbs are on its page:
 | `updates --json` on Docker and Kubernetes (the VM's object, `follows` theirs alone) | [below](#updates---json) |
 | `kit create --json` on every shape: a kit issued as one JSON object, no file | [kits.md](kits.md) |
 | `stowage resolve --json` — a version to its installer's digest, its signature checked, with no project and no install | [below](#stowage-resolve) |
+| `stowage fetch … opentofu DIR --json` — a release's OpenTofu package unpacked, by the digest its signed manifest names | [below](#stowage-fetch) |
 | A backup streamed out (`backup run --output`, `backup export`) and given back (`restore --input`) | [below](#a-backup-streamed-out) |
 | A secrets file's `export: true`: whether `--secrets` makes the install made again, read before it runs | [below](#a-secrets-files-export-mark) |
 | Exit status: `0` done, `1` failed, `2` unknown (`kit check`), `3` refused | [below](#exit-status) |
@@ -33,7 +34,7 @@ These objects are also files, made from the installer's own types by its tests, 
 differ from what this release prints, indentation included:
 [internal/install/testdata/machine/](../internal/install/testdata/machine/) — `describe`,
 `status-docker`, `status-k8s`, `status-vm`, `status-refused`, `result` (the verbs' `--json`),
-`updates`, `resolve`, `vm-seed`, `vm-seed-disk-only` (`vm seed --json --disk-only`),
+`updates`, `resolve`, `fetch`, `vm-seed`, `vm-seed-disk-only` (`vm seed --json --disk-only`),
 `vm-host-key`, `kit-create`, `health`, `schema`, and the VM's `vm-ssh-allow` (`ssh-allow --json`),
 `vm-network` (`network --json`), `vm-ps` (`ps --json`), `vm-event` (one line of `events --json`,
 compact, as each entry is printed), `backup-status`, `backup-settings` and `backup-list`
@@ -298,6 +299,7 @@ real `describe --json`, of [examples/full](../examples/full), is
     "release": { "version": "2.0.0", "revision": 1 },
     "channel": "stable",
     "installer": "ghcr.io/acme/notes/notes-installer@sha256:…",
+    "opentofu": "ghcr.io/acme/notes/notes-opentofu@sha256:…",
     "stowage_version": "0.57.0",
     "signed_by": "sha256:…",
     "yanked": false
@@ -310,7 +312,9 @@ real `describe --json`, of [examples/full](../examples/full), is
   nowhere; a signed one yanked counts, refused unless `--allow-yanked`, and named
   `(yanked there)` in the channels the refusal lists; yanked on each, the yank is the refusal); `installer` the installer image its
   signed release manifest names, by digest, in the repository given — the registry holds it;
-  `stowage_version` the Stowage that built the release, as its manifest records it (`""` when it
+  `opentofu` the release's OpenTofu package, `<prefix>/<name>-opentofu@sha256:…`, as its signed
+  manifest names it (`""` for a release without one; not read from the registry: `stowage fetch`
+  reads it); `stowage_version` the Stowage that built the release, as its manifest records it (`""` when it
   records none), what `describe --json` gives of its installer; `signed_by` `sha256:<hex>` of the
   DER public key (SubjectPublicKeyInfo) of the `--key` whose signature the release carries — what
   `openssl pkey -pubin -in FILE -outform DER | sha256sum` prints of that file —, so a program
@@ -326,6 +330,38 @@ real `describe --json`, of [examples/full](../examples/full), is
   (or no `--key` at all), a `--registry-ca` that is no PEM certificate, a key file that is no public key, an
   argument that names no installer repository, `--revision` under 1, a test release's flag:
   `--test-*` or `--shapes`).
+
+## stowage fetch
+
+- `stowage fetch <prefix>/<name>-installer <version> opentofu DIR --key FILE [--key FILE]…
+  [--channel C] [--revision N] [--registry-ca FILE] [--allow-yanked] --json` is the publisher's
+  ([publisher](publisher.md)), for a deploy tool that applies a product's OpenTofu roots: it
+  takes the release exactly as `stowage resolve` does (the same arguments, flags, refusals and
+  failures; the release need not name an installer), reads the OpenTofu package its signed
+  manifest names by that digest (the manifest's signature vouches for it, as for every artifact
+  an install reads), and unpacks it into `DIR`, then prints one object, nothing else on standard
+  output:
+  ```json
+  {
+    "format": 1,
+    "name": "notes",
+    "release": { "version": "2.0.0", "revision": 1 },
+    "channel": "stable",
+    "opentofu": "ghcr.io/acme/notes/notes-opentofu@sha256:…",
+    "dir": "deploy",
+    "signed_by": "sha256:…",
+    "yanked": false
+  }
+  ```
+  `format`, `name`, `release`, `channel`, `signed_by` and `yanked` are `resolve`'s; `opentofu`
+  the package unpacked, by digest; `dir` `DIR` as given. `opentofu` is the only artifact it
+  fetches (another word is an error). Exit `0` unpacked; `3` refused, the reason and what to do on
+  standard error and no object: `resolve`'s refusals but the one of a release without an
+  installer, a release published without an OpenTofu package, and a `DIR` that exists or does not
+  name a new one in an existing directory; `1` failed: `resolve`'s failures but the installer's,
+  `DIR`'s parent not readable, the package not in the registry, a manifest there that is not an
+  OpenTofu module package of one zip layer, a zip that does not unpack (see `fetch` in
+  [publisher](publisher.md)). On any failure `DIR` is not made.
 
 ## `--json` on the verbs that change an install
 

@@ -632,6 +632,43 @@ func TestGetLayerReadsTheOneLayerOfAManifestByDigest(t *testing.T) {
 	}
 }
 
+// GetPackage takes an artifact of its type whatever its config, and refuses any other.
+func TestGetPackageReadsTheZipOfAModulePackage(t *testing.T) {
+	host := serve(t, func(h http.Handler) http.Handler { return h })
+	c := New(authn.DefaultKeychain)
+	ctx := context.Background()
+	repo, _ := c.Repo(host + "/p/x-opentofu")
+	put := func(m Manifest) name.Digest {
+		t.Helper()
+		h, err := c.PutManifest(ctx, repo, m, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return repo.Digest(h.String())
+	}
+	zip := Blob{MediaType: "archive/zip", Data: []byte("PK")}
+	for _, cfg := range []Blob{{MediaType: EmptyMediaType, Data: []byte("{}")}, {MediaType: "other", Data: []byte("{}")}} {
+		d := put(Manifest{ArtifactType: "pkg", Config: cfg, Layers: []Blob{zip}})
+		if data, err := c.GetPackage(ctx, d, "pkg", "archive/zip", 2); err != nil || string(data) != "PK" {
+			t.Fatalf("config %s: %q %v", cfg.MediaType, data, err)
+		}
+	}
+	cfg := Blob{MediaType: EmptyMediaType, Data: []byte("{}")}
+	for _, m := range []Manifest{
+		{ArtifactType: "other", Config: cfg, Layers: []Blob{zip}},
+		{Config: cfg, Layers: []Blob{zip}},
+		{ArtifactType: "pkg", Config: cfg, Layers: []Blob{zip, zip}},
+		{ArtifactType: "pkg", Config: cfg, Layers: []Blob{{MediaType: "tgz", Data: []byte("PK")}}},
+	} {
+		if _, err := c.GetPackage(ctx, put(m), "pkg", "archive/zip", 2); err == nil || !strings.Contains(err.Error(), "is not a pkg artifact with one archive/zip layer") {
+			t.Errorf("%+v: %v", m, err)
+		}
+	}
+	if _, err := c.GetPackage(ctx, put(Manifest{ArtifactType: "pkg", Config: cfg, Layers: []Blob{zip}}), "pkg", "archive/zip", 1); err == nil || !strings.Contains(err.Error(), "exceeds 1") {
+		t.Errorf("over the cap: %v", err)
+	}
+}
+
 // pushDisk pushes an artifact of one layer data, of type kind, titled title.
 func pushDisk(t *testing.T, c *Client, host, title string, data []byte) name.Digest {
 	t.Helper()

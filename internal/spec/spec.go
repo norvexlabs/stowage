@@ -75,6 +75,17 @@ type Spec struct {
 	Endpoint string `yaml:"endpoint"`
 	// Handoffs are what this project issues to another install, sealed in a kit (`kit create`).
 	Handoffs []Handoff `yaml:"handoffs"`
+	// OpenTofu is the project's OpenTofu package: the root modules that deploy it, published with
+	// the release. The publisher's alone (RuntimeView drops it).
+	OpenTofu *OpenTofu `yaml:"opentofu"`
+}
+
+// OpenTofu is a directory of OpenTofu root modules, one per directory directly under Dir (child
+// modules under Dir/modules), and the module packages vendored beside them: Modules maps a name,
+// vendored at modules/<name>, to its OCI module package by digest (<host>/<repo>@sha256:…).
+type OpenTofu struct {
+	Dir     string            `yaml:"dir"`
+	Modules map[string]string `yaml:"modules"`
 }
 
 // Handoff is a kit this project issues. Run is a one-shot container whose stdout carries the hook's
@@ -249,9 +260,9 @@ func UntrackedFile(root, rel string) (clean, abs string, ok bool, err error) {
 var BuildNetworks = []string{"default", "host", "none"}
 
 // ReservedImageKeys are the image keys whose repository <prefix>/<name>-<key> Stowage publishes
-// its own artifacts to (release manifests, sequence records, OS bundle, disks, installer, front,
-// the VM's backup runner, the volume helper).
-var ReservedImageKeys = []string{"release", "release-seq", "os", "disk", "installer", front.Key, backup.Key, chown.Key, "audit" /* sbom.Key */}
+// its own artifacts to (release manifests, sequence records, OS bundle, disks, installer, OpenTofu
+// package, front, the VM's backup runner, the volume helper).
+var ReservedImageKeys = []string{"release", "release-seq", "os", "disk", "installer", "opentofu", front.Key, backup.Key, chown.Key, "audit" /* sbom.Key */}
 
 // Built reports whether Stowage builds this image (as opposed to pulling a pinned reference).
 func (i Image) Built() bool { return i.Ref == "" }
@@ -1245,6 +1256,8 @@ var keysNotEmpty = []struct {
 }{
 	{[]string{"services"}, "name a service"},
 	{[]string{"tune"}, "give its profile"},
+	{[]string{"opentofu"}, "give its dir"},
+	{[]string{"opentofu", "modules"}, "name a module"},
 	{[]string{"shapes", "kairos", "size"}, "give min, recommended or both"},
 	{[]string{"shapes", "kairos", "size", "min"}, "give cpus, memory or disk"},
 	{[]string{"shapes", "kairos", "size", "recommended"}, "give cpus, memory or disk"},
@@ -1466,6 +1479,7 @@ func (s *Spec) RuntimeView() Spec {
 	v.Version = VersionSpec{}
 	v.Audit = nil
 	v.Lint = nil
+	v.OpenTofu = nil
 	v.Changelog = Provider{}
 	v.Channels = nil
 	v.Registry.Push = Provider{}

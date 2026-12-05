@@ -12,6 +12,21 @@ follow [SemVer](https://semver.org/).
 - The machine interface's objects are files beside it, every key with a value of its type, made
   from the installer itself: a program's fake installer and its readers are tested against them.
 - The VM's `health --json` is documented: `{"ready", "reason"}`, exit 1 when not ready.
+- A project's OpenTofu roots ship with each release: the new `opentofu` key names a directory of
+  root modules (each with a lock file holding every operator platform's provider hashes) and the
+  OpenTofu module packages to vendor beside them, pinned by digest. `lint` checks the layout,
+  `ship` publishes it, signed, as an OpenTofu module package in `<name>-opentofu` under the
+  release's tag, and `verify`, `promote`, `yank` and `prune` carry it like the release's other
+  artifacts. State, variable values, backend settings, crash logs, the CLI's configuration and
+  credentials, override files and a vendored module's working copy are never packaged; a saved
+  plan, or a plan, a state, outputs or a run's log as JSON, is refused.
+- `stowage fetch <prefix>/<name>-installer <version> opentofu DIR --key FILE` unpacks a release's
+  OpenTofu package into a new directory, the release taken and its signature checked as
+  `resolve` does, with no project and no install; `--json` prints one object.
+- `stowage resolve --json` gives the release's OpenTofu package by digest (`opentofu`, empty for
+  a release without one).
+- `mirror export` carries a release's OpenTofu package, whatever `--shapes` says, and `mirror
+  import` takes it.
 
 ### Changed
 

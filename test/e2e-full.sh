@@ -71,6 +71,15 @@ OPS_PORT=$(free_port)
 STATUS_PORT=$(free_port)
 login_pull
 docker run --rm --pull always "$REG/atlas/atlas-installer:latest" >"$WORK/atlas.sh" || fail "docker run of the installer image"
+# The release's OpenTofu package, as an operator's deploy tool takes it: fetched with the pull
+# login by the digest the signed manifest names, its roots unpacked whole, no state file in them.
+"$STOWAGE" fetch "$REG/atlas/atlas-installer" "$V1" opentofu "$WORK/roots" --key "$P/keys/release-2026.pub" --json >"$WORK/fetch.json" 2>"$WORK/fetch.log" ||
+	{ cat "$WORK/fetch.log"; fail "fetch of $V1's OpenTofu package"; }
+[[ $(jq -r .opentofu "$WORK/fetch.json") == "$REG/atlas/atlas-opentofu@$(digest_of "atlas/atlas-opentofu:v$V1")" ]] ||
+	{ cat "$WORK/fetch.json"; fail "fetch names another package than the release's tag holds"; }
+for f in docker/main.tf docker/versions.tf docker/variables.tf docker/.terraform.lock.hcl; do
+	cmp -s "$P/deploy/opentofu/$f" "$WORK/roots/$f" || fail "the fetched package's $f differs from the project's"
+done
 unset DOCKER_CONFIG # for the next ships; the installer's environment never has it (OPERATOR)
 (cd "$WORK" && "${OPERATOR[@]}" sh atlas.sh --no-input --dir "$D" --ports "console=$CONSOLE_PORT,api=$API_PORT,ingest=$INGEST_PORT,ops=$OPS_PORT,status=$STATUS_PORT" \
 	--set ADMIN_EMAIL=admin@atlas.test --set ORG_NAME=Atlas) >"$WORK/install.log" 2>&1 || { cat "$WORK/install.log"; fail "install"; }

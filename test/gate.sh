@@ -87,10 +87,10 @@ for f in "${changed[@]}"; do
 		fi
 		;;
 	# The publisher: its commands, the project it reads, its lock, its build graph's inputs, the hook
-	# that ships on a push.
+	# that ships on a push, the OpenTofu package it ships and fetch unpacks.
 	internal/registry/* | internal/release/* | internal/publish/* | internal/cli/* | cmd/stowage/* | \
 		internal/hook/* | internal/lock/* | internal/project/* | internal/dockerfile/* | internal/digest/* | \
-		internal/changelog/* | internal/gitcmd/*)
+		internal/changelog/* | internal/gitcmd/* | internal/tofupkg/*)
 		need e2e "$f"
 		lifecycle "$f"
 		[[ $f == internal/publish/os.go ]] && need e2e-kairos "$f"

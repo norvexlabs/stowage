@@ -45,7 +45,7 @@ need: an operator can run `<short>-stow` alone, and an OpenTofu root can use the
 
 | Layer | Project | Its job | What it hands on |
 |---|---|---|---|
-| 1. Package and operate | [Stowage](https://github.com/norvexlabs/stowage) | `stowage ship` builds a product's release, signs it and publishes it to one OCI registry. The release's installer, `<short>-stow`, installs it on a Docker host, a Kubernetes cluster or a Kairos VM, then runs every later operation there. Every rule about a release is Stowage's: the order of its versions, its signatures, its lifecycle. | the installer's [machine interface](https://github.com/norvexlabs/stowage/blob/main/docs/machine-interface.md): `describe`, `status`, `updates` and each verb's `--json`, the exit status, `vm seed --json`; `stowage resolve --json` |
+| 1. Package and operate | [Stowage](https://github.com/norvexlabs/stowage) | `stowage ship` builds a product's release, signs it and publishes it to one OCI registry. The release's installer, `<short>-stow`, installs it on a Docker host, a Kubernetes cluster or a Kairos VM, then runs every later operation there. Every rule about a release is Stowage's: the order of its versions, its signatures, its lifecycle. | the installer's [machine interface](https://github.com/norvexlabs/stowage/blob/main/docs/machine-interface.md): `describe`, `status`, `updates` and each verb's `--json`, the exit status, `vm seed --json`; `stowage resolve --json`; a product's OpenTofu roots, shipped in its release as a signed package that `stowage fetch` unpacks |
 | 2. Declare | [terraform-provider-stowage](https://github.com/norvexlabs/terraform-provider-stowage) | Makes an install an OpenTofu resource beside the VM, cloud or cluster it runs on, inside a larger OpenTofu root. It fetches the installer, checks its signature, runs `<short>-stow` on the target (locally, or over SSH with the host key pinned) and reads its `--json`. | `stowage_vm_seed`, `stowage_docker_install`, `stowage_kubernetes_install`, `stowage_vm_install`, the kit resources, a data source per shape |
 | 3. One box | [terraform-stowage-vm](https://github.com/norvexlabs/terraform-stowage-vm) | One release as one VM, a *box*, on one cloud (Scaleway, TrueNAS SCALE): the cloud's resources, the provider's seed and install, written once for every product. | the `box` output that stowage-deploy's root contract reads |
 | 4. Stacks | [stowage-deploy](https://github.com/norvexlabs/stowage-deploy) | Runs a stack of products' OpenTofu roots from an operator's machine: in order, one root's outputs given to the next, state and credentials kept in its store. Runs what OpenTofu does not do (checks, backups, restores, handoff kits) over SSH, each a `<short>-stow` verb. | deployments an operator creates, upgrades, backs up, restores and removes |
@@ -53,7 +53,7 @@ need: an operator can run `<short>-stow` alone, and an OpenTofu root can use the
 | Stage | Layer | What happens |
 |---|---|---|
 | **Publish** | Stowage | `stowage lint`, then `stowage ship`: what changed is built, signed by digest and pushed; the channel moves. |
-| **Pick a release** | Stowage | `stowage resolve` gives a version's installer by digest, its signature checked. |
+| **Pick a release** | Stowage | `stowage resolve` gives a version's installer by digest, its signature checked; `stowage fetch` unpacks its OpenTofu roots. |
 | **Make the machine** | terraform-stowage-vm, or your own root | The cloud's provider makes the server from `stowage_vm_seed`'s disk and first-boot seed. |
 | **Install** | provider | `stowage_*_install` fetches the installer by digest, checks it and runs `<short>-stow install`. |
 | **Change, upgrade, roll back** | provider | An apply with new inputs or a new `version` re-runs the installer, or runs `upgrade` or `rollback`. |
@@ -90,7 +90,7 @@ sh notes.sh
   a Kairos VM appliance — an immutable OS image with A/B updates, built from your release and
   published as `qcow2`, `raw`, `ova`, `vhd` and `gce` disks.
 - **The registry is the only way in.** Images, the chart, the OS bundle, the disks, the
-  installer and a release manifest all live in one OCI registry under your prefix. Nothing
+  project's OpenTofu roots, the installer and a release manifest all live in one OCI registry under your prefix. Nothing
   reaches an operator any other way, and every install upgrades from there (or from a mirror).
 - **Incremental, reproducible releases.** Every artifact has a content digest of exactly what
   can change it. `stowage ship` rebuilds only what changed, re-tags the rest, and re-running it
@@ -119,7 +119,7 @@ sh notes.sh
 |---|---|---|
 | **Describe** | developer | `stowage.yaml` names the images, the compose file (the single service definition), the front's routes, the health check, the database, the volumes, the secrets to generate and the inputs to ask. `stowage lint` checks the whole project against the [contracts](docs/contracts.md) and names the `key` or `file:line` to fix; a warning the project weighed is accepted for a while in `lint.accept` ([publisher](docs/publisher.md)). |
 | **Version** | developer | The version comes from your changelog, a file, a git tag or a command; a scheme (CalVer, SemVer, regex, command) validates and orders it. Stowage never compares versions as strings. `stowage.lock` pins the Stowage that publishes. |
-| **Publish** | developer, CI | `stowage ship` builds what changed, pushes it by digest, signs it, builds the installer and the release manifest, then moves the channel's pointer. `verify`, `promote` (beta → stable without rebuilding), `yank`, `prune`, `releases`, `resolve` (a version to its installer's digest, signature checked, for a deploy tool). `stowage hook install` ships each version bump on commit. |
+| **Publish** | developer, CI | `stowage ship` builds what changed, pushes it by digest, signs it, builds the installer and the release manifest, then moves the channel's pointer. `verify`, `promote` (beta → stable without rebuilding), `yank`, `prune`, `releases`, `resolve` (a version to its installer's digest, signature checked, for a deploy tool), `fetch` (the release's OpenTofu roots, unpacked). `stowage hook install` ships each version bump on commit. |
 | **Install** | operator | `docker run --rm <prefix>/<name>-installer:latest > <name>.sh` gets the bootstrap script, which carries the installer, `<short>-stow`; then `sh <name>.sh` on Docker; `sh <name>.sh k8s install` on Kubernetes; for a VM, `sh <name>.sh vm seed --json` gives an OpenTofu root (the `norvexlabs/stowage` provider's examples: TrueNAS; libvirt, Proxmox VE, vSphere, AWS, Google Cloud, Azure and Scaleway as previews) the disk, the seed and the NICs to create it with, or `sh <name>.sh vm create` writes the disk and seed (ISO or cloud user-data) and prints the steps by hand; Stowage keeps no state of the VM. Inputs asked once, secrets generated once, provision hook run, portal URL printed. |
 | **Operate** | operator | `status`, a re-run to change inputs, ports or the TLS mode (the changes logged, the previous values kept), `provision`, `secrets rotate` (stage, swap, finish: the old value accepted meanwhile; a `replace: true` one in one pass, confirmed first, on Docker and the VM), `secrets set` (a chosen value for a `settable` secret), `secrets show` (a `settable` secret's value, on a terminal), `secrets export` (age-encrypted, to rebuild a machine), `reset-db`. |
 | **Upgrade** | operator | `upgrade --version V` fetches that release's installer, checks its signature against the keys the install trusts and brings the stack up on the new images (under a `command` version scheme, which no installer runs, another version needs `--unordered`, as does the VM's `reset-db --new-baseline --version`: [installer](docs/installer.md), [VM](docs/vm.md)) — on Docker after a `pg_dump` snapshot, on Kubernetes through Helm. `updates` says which release the channel offers after the one the install runs, signed by a key it trusts, with its changelog (or that there is none) — on Docker, on Kubernetes (`k8s updates`) and on the VM, where `upgrade` reboots into the new OS. |
@@ -243,6 +243,7 @@ Every command, verb and flag is described in the reference page each line links.
 | `ship` | builds what changed, pushes it by digest, signs it, audits it (a project that signs), moves the channel's pointer; `--disks` the VM's disks |
 | `verify`, `releases` | a published release and its signatures; the releases of a channel |
 | `resolve <prefix>/<name>-installer <version> --key FILE` | a version to its installer's digest, its signature checked against the keys given; no project, no install |
+| `fetch <prefix>/<name>-installer <version> opentofu DIR --key FILE` | a release's OpenTofu package (the project's roots, `opentofu` in the spec) unpacked into `DIR`, the release's signature checked; no project, no install |
 | `audit`, `sbom export` | a release's SBOMs scanned; the SBOMs, verified, as files |
 | `promote`, `yank`, `prune` | re-tag a release onto another channel; withdraw one; drop old ones |
 | `hook install`, `hook post-commit` | ship each version bump on commit |
@@ -262,7 +263,7 @@ Every command, verb and flag is described in the reference page each line links.
 install print one JSON object with a `format` number; a refusal exits `3`, a failure `1`.
 `kit create --json` issues a kit as one JSON object, its request read from `--request`
 ([docs/kits.md](docs/kits.md)). `stowage resolve --json` gives a version's installer by digest,
-its signature checked, from the registry alone. See
+its signature checked, from the registry alone; `stowage fetch --json` unpacks its OpenTofu package. See
 [docs/machine-interface.md](docs/machine-interface.md).
 
 ## Documentation
@@ -270,7 +271,7 @@ its signature checked, from the registry alone. See
 | Page | What it holds |
 |---|---|
 | [docs/guide.md](docs/guide.md) | packaging an application step by step, and stacks that are not only HTTP |
-| [docs/publisher.md](docs/publisher.md) | the publisher: the loop, `ship`, the audit gate, test releases, the hook, the registry layout, disks, signing, verification, SBOMs |
+| [docs/publisher.md](docs/publisher.md) | the publisher: the loop, `ship`, the audit gate, test releases, the hook, the registry layout, disks, the OpenTofu package, signing, verification, SBOMs, `resolve` and `fetch` |
 | [docs/contracts.md](docs/contracts.md) | every rule `lint` enforces, and the contract of each provider and hook |
 | [docs/spec.md](docs/spec.md) | every key of `stowage.yaml` |
 | [docs/installer.md](docs/installer.md) | the installer on a Docker host: install, re-run, the front and TLS, upgrade, rollback, secrets, backups, uninstall |
@@ -300,10 +301,11 @@ internal/changelog/   changelog providers, ranges between versions
 internal/digest/      content-addressed inputs digests (.dockerignore-aware)
 internal/dockerfile/  a Dockerfile's ARGs and FROM stages (BuildKit's parser)
 internal/graph/       the release build graph
+internal/tofupkg/     the OpenTofu package: its files, its roots' lock files checked, the zip, vendored modules, unpacking
 internal/registry/    OCI registry client (go-containerregistry), credentials, CAs, artifacts, manifests, OCI layout archives
 internal/helm/        the chart: load (.helmignore), check, package with the release's values
 internal/release/     the release manifest format
-internal/publish/     ship, verify, promote, yank, prune, releases; the Docker image builder; the OS bundle and disks
+internal/publish/     ship, verify, promote, yank, prune, releases; the Docker image builder; the OS bundle and disks; the OpenTofu package
 internal/kairos/      the OS bundle's recipe (Dockerfile, files) and the disk image builder
 internal/command/     the `command` provider contract
 internal/sigverify/   signature checks of sigstore bundles, in-process (the publisher's verify, every install)

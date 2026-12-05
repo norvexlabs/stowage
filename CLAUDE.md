@@ -188,8 +188,8 @@ a self-review against the code it describes is enough. Every other commit clears
    `internal/front` (the front every ship builds) e2e and the lifecycle suites; `internal/spec`,
    `internal/providers`, `internal/command` and `internal/chown` (read by the installer and the
    publisher) smoke-install, e2e and the lifecycle suites; the publisher's other packages
-   (`internal/hook`, `lock`, `project`, `dockerfile`, `digest`, `changelog`, `gitcmd`) e2e and the
-   lifecycle suites, as `internal/publish`; `internal/graph` (every ship's skip and re-tag
+   (`internal/hook`, `lock`, `project`, `dockerfile`, `digest`, `changelog`, `gitcmd`, `tofupkg`) e2e and
+   the lifecycle suites, as `internal/publish`; `internal/graph` (every ship's skip and re-tag
    decision) e2e, the lifecycle suites and e2e-kairos; `examples/full/audit-allow.yaml` e2e-full and
    e2e-full-k8s, and e2e-full-vm when an entry of artifact `os` or `"*"` changes; Stowage's own
    `audit-allow.yaml` and `test/selfaudit/` `make self-audit` after lint; `.github/workflows/`,

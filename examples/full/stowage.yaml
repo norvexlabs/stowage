@@ -236,6 +236,9 @@ backup:
     lean: { exclude: [events, "audit_*"] }
   volumes: [spool]                                           # archived beside each dump
 
+opentofu:
+  dir: deploy/opentofu   # ship publishes it as atlas-opentofu, an OpenTofu module package: each directory under it a root with its lock file
+
 shapes:
   docker: {}
   kubernetes:

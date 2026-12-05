@@ -963,3 +963,46 @@ func otherDigest(t *testing.T, pin string) string {
 	}
 	return pin[:j] + string(d) + pin[j+1:]
 }
+
+// The OpenTofu package's inputs are its files as packaged and its modules' references: a change
+// to either makes it and the installer (which names it) again, and nothing else.
+func TestOpenTofuFilesAndModulesAreItsInputs(t *testing.T) {
+	t.Parallel()
+	root := testutil.CopyExample(t, "minimal")
+	testutil.Write(t, root, "tofu/docker/main.tf", "output \"x\" { value = 1 }\n")
+	testutil.Write(t, root, "stowage.yaml", readSpec(t, root)+"opentofu: { dir: tofu }\n")
+	before := inputs(build(t, root))
+	if before["opentofu"] == "" {
+		t.Fatalf("no opentofu node: %v", before)
+	}
+	want := map[string]bool{"opentofu": true, "installer": true, "release": true}
+	testutil.Write(t, root, "tofu/docker/main.tf", "output \"x\" { value = 2 }\n")
+	edited := inputs(build(t, root))
+	if c := changed(before, edited); !maps.Equal(c, want) {
+		t.Errorf("a root's edit changed %v, want %v", c, want)
+	}
+	testutil.Edit(t, root, "stowage.yaml", "opentofu: { dir: tofu }", "opentofu: { dir: tofu, modules: { vm: registry.example/x/vm@sha256:"+strings.Repeat("a", 64)+" } }")
+	moduled := inputs(build(t, root))
+	if c := changed(edited, moduled); !maps.Equal(c, want) {
+		t.Errorf("a module changed %v, want %v", c, want)
+	}
+	// A file the package never holds is no input; one it holds is.
+	testutil.Write(t, root, "tofu/docker/terraform.tfstate", "{}\n")
+	if c := changed(moduled, inputs(build(t, root))); len(c) > 0 {
+		t.Errorf("a state file changed %v", c)
+	}
+	testutil.Write(t, root, "tofu/docker/state.tf", "{}\n")
+	if c := changed(moduled, inputs(build(t, root))); !c["opentofu"] {
+		t.Errorf("a packaged file changed %v", c)
+	}
+}
+
+// readSpec is the project's stowage.yaml.
+func readSpec(t *testing.T, root string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(root, "stowage.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

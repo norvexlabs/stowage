@@ -31,6 +31,9 @@ type Resolution struct {
 	Channel string  `json:"channel"`
 	// Installer is <prefix>/<name>-installer@sha256:…, the installer the release manifest names.
 	Installer string `json:"installer"`
+	// OpenTofu is <prefix>/<name>-opentofu@sha256:…, the OpenTofu package the release manifest
+	// names; "" for a release without one.
+	OpenTofu string `json:"opentofu"`
 	// StowageVersion is the Stowage that built the release, as its manifest records it.
 	StowageVersion string `json:"stowage_version"`
 	// SignedBy is the KeyID of the given key whose signature the release carries.
@@ -71,6 +74,9 @@ func KeyID(pemKey []byte) (string, error) {
 // installerSuffix ends an installer repository's name.
 const installerSuffix = "-installer"
 
+// openTofuSuffix ends the repository of a project's OpenTofu package, <prefix>/<name>-opentofu.
+const openTofuSuffix = "-opentofu"
+
 // SplitInstaller is the registry prefix and project name of an installer repository,
 // <prefix>/<name>-installer.
 func SplitInstaller(repo string) (prefix, name string, err error) {
@@ -97,6 +103,50 @@ func SplitInstaller(repo string) (prefix, name string, err error) {
 // refuses, and a version on more than one channel without q.Channel; any other error is a failure
 // (the registry not read, a release manifest that does not decode, the installer not there).
 func Resolve(ctx context.Context, c *registry.Client, q ResolveRequest) (*Resolution, error) {
+	r, err := resolveRelease(ctx, c, q)
+	if err != nil {
+		return nil, err
+	}
+	m := r.p.m
+	if m.Artifacts.Installer == "" {
+		return nil, refuse("choose a release published with its installer", "%s %s (revision %d, %s) was published without an installer: %s names none", r.name, m.ProjectVersion, m.Revision, m.Tag, q.Installer)
+	}
+	ref, err := c.Digest(r.prefix+"/"+r.name+installerSuffix, m.Artifacts.Installer)
+	if err != nil {
+		return nil, err
+	}
+	switch d, err := c.Head(ctx, ref); {
+	case err != nil:
+		return nil, err
+	case d == nil || d.Digest.String() != m.Artifacts.Installer:
+		return nil, fmt.Errorf("%s %s (revision %d, %s): its installer %s is not in the registry (a mirror holds the %s-release and %s-installer repositories)", r.name, m.ProjectVersion, m.Revision, m.Tag, ref, r.name, r.name)
+	}
+	by, err := r.signedBy(ctx, c, q.Keys)
+	if err != nil {
+		return nil, err
+	}
+	res := &Resolution{Format: MachineFormat, Name: r.name, Release: Version{m.ProjectVersion, m.Revision}, Channel: r.channel,
+		Installer: ref.String(), StowageVersion: m.StowageVersion, SignedBy: by, Yanked: m.Yanked != nil}
+	if m.Artifacts.OpenTofu != "" {
+		res.OpenTofu = r.prefix + "/" + r.name + openTofuSuffix + "@" + m.Artifacts.OpenTofu
+	}
+	if m.Yanked != nil {
+		res.YankReason = m.Yanked.Reason
+	}
+	return res, nil
+}
+
+// resolved is the release a request picked: its registry prefix, its project's name, its channel,
+// the channel's read and the manifest picked, its signature checked.
+type resolved struct {
+	prefix, name, channel string
+	read                  *channelRead
+	p                     picked
+}
+
+// resolveRelease picks the release q asks for, its signature checked against q.Keys, and refuses
+// a yanked one unless q.AllowYanked (Resolve's refusals and failures before the installer's).
+func resolveRelease(ctx context.Context, c *registry.Client, q ResolveRequest) (*resolved, error) {
 	prefix, name, err := SplitInstaller(q.Installer)
 	if err != nil {
 		return nil, err
@@ -126,33 +176,20 @@ func Resolve(ctx context.Context, c *registry.Client, q ResolveRequest) (*Resolu
 	if err != nil {
 		return nil, err
 	}
-	m := p.m
-	if m.Yanked != nil && !q.AllowYanked {
+	if m := p.m; m.Yanked != nil && !q.AllowYanked {
 		return nil, yankRefusal(name, m, channel, q.Revision)
 	}
-	if m.Artifacts.Installer == "" {
-		return nil, refuse("choose a release published with its installer", "%s %s (revision %d, %s) was published without an installer: %s names none", name, m.ProjectVersion, m.Revision, m.Tag, q.Installer)
-	}
-	ref, err := c.Digest(prefix+"/"+name+installerSuffix, m.Artifacts.Installer)
+	return &resolved{prefix: prefix, name: name, channel: channel, read: read, p: p}, nil
+}
+
+// signedBy is the KeyID of the given key whose signature the release picked carries.
+func (r *resolved) signedBy(ctx context.Context, c *registry.Client, keys map[string][]byte) (string, error) {
+	m := r.p.m
+	by, err := signer(ctx, c, r.read.repo.Digest(r.p.h.String()), keys)
 	if err != nil {
-		return nil, err
+		return "", fmt.Errorf("%s %s (revision %d, %s): %w", r.name, m.ProjectVersion, m.Revision, m.Tag, err)
 	}
-	switch d, err := c.Head(ctx, ref); {
-	case err != nil:
-		return nil, err
-	case d == nil || d.Digest.String() != m.Artifacts.Installer:
-		return nil, fmt.Errorf("%s %s (revision %d, %s): its installer %s is not in the registry (a mirror holds the %s-release and %s-installer repositories)", name, m.ProjectVersion, m.Revision, m.Tag, ref, name, name)
-	}
-	by, err := signer(ctx, c, read.repo.Digest(p.h.String()), q.Keys)
-	if err != nil {
-		return nil, fmt.Errorf("%s %s (revision %d, %s): %w", name, m.ProjectVersion, m.Revision, m.Tag, err)
-	}
-	res := &Resolution{Format: MachineFormat, Name: name, Release: Version{m.ProjectVersion, m.Revision}, Channel: channel,
-		Installer: ref.String(), StowageVersion: m.StowageVersion, SignedBy: by, Yanked: m.Yanked != nil}
-	if m.Yanked != nil {
-		res.YankReason = m.Yanked.Reason
-	}
-	return res, nil
+	return by, nil
 }
 
 // signer is the KeyID of the first key of keys, in name order, whose signature d carries: each key

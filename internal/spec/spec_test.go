@@ -186,6 +186,8 @@ func TestParseRefusesEmptyKeys(t *testing.T) {
 		{"services:\n", "services: { api: { memory: 10 } }\n", "stowage.yaml:3: services is written with nothing under it: name a service, or remove services"},
 		{"services: {}\n", "", "stowage.yaml:3: services is written with nothing under it"},
 		{"tune: ~\n", "tune: { profile: network }\n", "stowage.yaml:3: tune is written with nothing under it: give its profile, or remove tune"},
+		{"opentofu:\n", "opentofu: { dir: d }\n", "stowage.yaml:3: opentofu is written with nothing under it: give its dir, or remove opentofu"},
+		{"opentofu: { dir: d, modules: {} }\n", "opentofu: { dir: d }\n", "stowage.yaml:3: opentofu.modules is written with nothing under it: name a module, or remove modules"},
 		{"shapes:\n  kubernetes:\n    chart: c\n    unserved:\n", "shapes:\n  kubernetes:\n    chart: c\n    unserved: [a]\n", "stowage.yaml:6: shapes.kubernetes.unserved is written with nothing under it: list the front routes the chart does not serve, or remove unserved"},
 		{"shapes:\n  kubernetes:\n    chart: c\n    guarded: ~\n", "shapes:\n  kubernetes:\n    chart: c\n    guarded: [a]\n", "stowage.yaml:6: shapes.kubernetes.guarded is written with nothing under it: list the front routes whose guards the chart's ingress or the operator's enforces, or remove guarded"},
 		{"shapes:\n  kubernetes:\n    chart: c\n    unserved: []\n", "shapes:\n  kubernetes:\n    chart: c\n    unserved: [a]\n", "stowage.yaml:6: shapes.kubernetes.unserved is written with nothing under it"},

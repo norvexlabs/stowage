@@ -256,6 +256,7 @@ func TestEachRuleFires(t *testing.T) {
 		{"unknown STOWAGE_ var", []edit{{composeFile, "${LOG_LEVEL:-info}", "${STOWAGE_NOPE:-x}"}}, nil, "not a variable Stowage provides"},
 		{"reserved image key", []edit{{specFile, "  web: { context: web", "  release: { context: web"}, {composeFile, "${STOWAGE_IMAGE_WEB}", "${STOWAGE_IMAGE_RELEASE}"}}, nil, "is reserved"},
 		{"backup image key", []edit{{specFile, "  web: { context: web", "  backup: { context: web"}, {composeFile, "${STOWAGE_IMAGE_WEB}", "${STOWAGE_IMAGE_BACKUP}"}}, nil, `"backup" is reserved`},
+		{"opentofu image key", []edit{{specFile, "  web: { context: web", "  opentofu: { context: web"}, {composeFile, "${STOWAGE_IMAGE_WEB}", "${STOWAGE_IMAGE_OPENTOFU}"}}, nil, `"opentofu" is reserved`},
 		{"chown image key", []edit{{specFile, "  web: { context: web", "  chown: { context: web"}, {composeFile, "${STOWAGE_IMAGE_WEB}", "${STOWAGE_IMAGE_CHOWN}"}}, nil, `"chown" is reserved`},
 		{"front image key", []edit{{specFile, "  web: { context: web", "  front: { context: web"}, {composeFile, "${STOWAGE_IMAGE_WEB}", "${STOWAGE_IMAGE_FRONT}"}}, nil, `"front" is reserved`},
 		{"unpinned ref", []edit{{specFile, "postgres:18-alpine@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395", "postgres:17-alpine"}}, nil, "pinned by digest"},
@@ -343,6 +344,13 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		write map[string]string
 		want  string
 	}{
+		{"opentofu dir missing", []edit{{sp, "dir: deploy/opentofu   #", "dir: deploy/nothere   #"}}, nil, "opentofu.dir: deploy/nothere does not exist"},
+		{"opentofu dir key", []edit{{sp, "dir: deploy/opentofu   #", "dirs: deploy/opentofu   #"}}, nil, "field dirs not found"},
+		{"opentofu root without lock", nil, map[string]string{"deploy/opentofu/k8s/main.tf": "output \"x\" { value = 1 }\n"}, "opentofu.dir: deploy/opentofu: k8s: no .terraform.lock.hcl"},
+		{"opentofu root hashes", []edit{{"deploy/opentofu/docker/.terraform.lock.hcl", "    \"h1:9lTd6oWyfBDZlGoePTFsUlxEoKHE5hXViKYufAXwao0=\",\n", ""}}, nil, "docker: provider registry.opentofu.org/norvexlabs/stowage has 3 h1 hashes"},
+		{"opentofu not a root", nil, map[string]string{"deploy/opentofu/notes/README.md": "notes\n"}, "notes: no .tf or .tofu file"},
+		{"opentofu module by tag", []edit{{sp, "dir: deploy/opentofu   #", "modules: { vm: registry.example/x/vm:1.0 }\n  dir: deploy/opentofu   #"}}, nil, `opentofu.modules.vm: "registry.example/x/vm:1.0" is not an OCI module package by digest`},
+		{"opentofu module name", []edit{{sp, "dir: deploy/opentofu   #", "modules: { Vm: registry.example/x/vm@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa }\n  dir: deploy/opentofu   #"}}, nil, "opentofu.modules.Vm:"},
 		{"as_file rotation", []edit{{sp, "gen: hex32, rotation: true }", "gen: hex32, rotation: true, as_file: true }"}}, nil, "secrets[2].as_file: INTERNAL_SERVICE_SECRET rotates"},
 		{"as_file no secret", []edit{{sp, `prompt: "Organisation name",        required: true }`, `prompt: "Organisation name",        required: true, as_file: true }`}}, nil, "as_file: ORG_NAME is no secret input"},
 		{"as_file file input", []edit{{sp, "type: pem, optional: true }", "type: pem, optional: true, secret: true, as_file: true }"}}, nil, "as_file: API_CA_BUNDLE is a file input already: a service mounts ${STOWAGE_INPUT_FILE_API_CA_BUNDLE}"},
@@ -687,12 +695,12 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"backup exclude pattern", []edit{{sp, "lean: { exclude: [events", "lean: { exclude: [events-x"}}, nil, "is not a table pattern"},
 		{"backup profile name", []edit{{sp, "    config: [organisations", "    con-fig: [organisations"}}, nil, "lowercase letters and digits"},
 		{"postgres mode", []edit{{sp, "postgres_modes: [embedded, external]", "postgres_modes: [rds]"}}, nil, "unknown mode \"rds\""},
-		{"guarded empty", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: []"}}, nil, "stowage.yaml:246: shapes.kubernetes.guarded is written with nothing under it"},
+		{"guarded empty", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: []"}}, nil, "stowage.yaml:249: shapes.kubernetes.guarded is written with nothing under it"},
 		{"guarded twice", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [api, api]"}}, nil, "shapes.kubernetes.guarded[1]: api is given twice"},
 		{"guarded no route", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [metrics]"}}, nil, "shapes.kubernetes.guarded[0]: metrics is neither a front route (front.routes[].name) nor an L4 route"},
 		{"guarded no guard", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [console]"}}, nil, "shapes.kubernetes.guarded[0]: console: the route has no guard"},
 		{"guarded key", []edit{{sp, "guarded: [api, ops, echo-udp]", "guard: [api, ops, echo-udp]"}}, nil, "field guard not found"},
-		{"unserved empty", []edit{{sp, "unserved: [ingest]", "unserved: []"}}, nil, "stowage.yaml:245: shapes.kubernetes.unserved is written with nothing under it"},
+		{"unserved empty", []edit{{sp, "unserved: [ingest]", "unserved: []"}}, nil, "stowage.yaml:248: shapes.kubernetes.unserved is written with nothing under it"},
 		{"unserved twice", []edit{{sp, "unserved: [ingest]", "unserved: [ingest, ingest]"}}, nil, "shapes.kubernetes.unserved[1]: ingest is given twice"},
 		{"unserved no route", []edit{{sp, "unserved: [ingest]", "unserved: [metrics]"}}, nil, "shapes.kubernetes.unserved[0]: metrics is neither a front route (front.routes[].name) nor an L4 route"},
 		{"unserved no guard", []edit{{sp, "unserved: [ingest]", "unserved: [status]"}}, nil, "shapes.kubernetes.unserved[0]: status: the route has no guard"},
@@ -3469,5 +3477,28 @@ func TestAResetVolumeMissingFromComposeIsReportedOnce(t *testing.T) {
 	}
 	if len(got) != 1 || !strings.Contains(got[0], `data.volumes.cache: "cache" is not a volume deploy/compose.yaml declares: data volumes are the compose file's`) {
 		t.Fatalf("errors: %q", got)
+	}
+}
+
+// opentofu.dir reached through a symbolic link is refused: the package never takes a file from
+// outside the project.
+func TestOpenTofuDirThroughALinkIsRefused(t *testing.T) {
+	t.Parallel()
+	root := testutil.CopyExample(t, "full")
+	outside := t.TempDir()
+	if err := os.Rename(filepath.Join(root, "deploy/opentofu"), filepath.Join(outside, "opentofu")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "opentofu"), filepath.Join(root, "deploy/opentofu")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Run(root, filepath.Join(root, "stowage.yaml"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(res.Findings, func(f Finding) bool {
+		return f.Severity == Error && f.Where == "opentofu.dir" && strings.Contains(f.Message, "deploy/opentofu goes through a symbolic link")
+	}) {
+		t.Errorf("findings: %+v", res.Findings)
 	}
 }

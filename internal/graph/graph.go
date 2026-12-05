@@ -3,6 +3,8 @@
 //	images ──► os-bundle ──► disks
 //	   │           │
 //	   └──► chart  └──► installer ──► release
+//	                         ▲
+//	opentofu ────────────────┘
 //
 // A node's inputs digest covers everything that can change what the node produces. A node whose
 // pushed artifact already carries the same digest is skipped (an image is re-tagged, not rebuilt).
@@ -35,6 +37,7 @@ import (
 	"github.com/norvexlabs/stowage/internal/release"
 	"github.com/norvexlabs/stowage/internal/sbom"
 	"github.com/norvexlabs/stowage/internal/spec"
+	"github.com/norvexlabs/stowage/internal/tofupkg"
 )
 
 // Platform is the platform every built image targets: the one an install runs on
@@ -57,6 +60,7 @@ const (
 	KindDisks     = "disks"
 	KindInstaller = "installer"
 	KindRelease   = "release"
+	KindOpenTofu  = "opentofu"
 )
 
 // FrontID is the node of the front Stowage builds for every release from its own recipe
@@ -232,6 +236,33 @@ func Build(p *project.Project, r Release) (*Graph, error) {
 		all.Field(n.ID, n.Inputs)
 	}
 
+	// The OpenTofu package: its files as they are packaged, the modules vendored in it by digest,
+	// and how it is made. It reads nothing of the release, so a promotion re-tags it.
+	var tofu *Node
+	if o := s.OpenTofu; o != nil {
+		b := digest.New(KindOpenTofu)
+		b.Field("format", tofupkg.Format)
+		_, dir, err := spec.ContextDir(p.Root, o.Dir)
+		if err != nil {
+			return nil, fmt.Errorf("opentofu.dir: %w", err)
+		}
+		files, err := tofupkg.Files(dir, slices.Sorted(maps.Keys(o.Modules)))
+		if err != nil {
+			return nil, fmt.Errorf("opentofu.dir: %w", err)
+		}
+		for _, f := range files {
+			sum := sha256.Sum256(f.Data)
+			b.Field("file", fmt.Sprintf("%s\x00%o\x00%s", f.Path, f.Mode, hex.EncodeToString(sum[:])))
+		}
+		b.Field("files", fmt.Sprint(len(files)))
+		for _, n := range slices.Sorted(maps.Keys(o.Modules)) {
+			b.Field("module", n+"\x00"+o.Modules[n])
+		}
+		tofu = &Node{ID: KindOpenTofu, Kind: KindOpenTofu, Inputs: b.Sum(), Fields: b.Fields()}
+		g.Nodes = append(g.Nodes, *tofu)
+		all.Field(tofu.ID, tofu.Inputs)
+	}
+
 	// The installer and the OS bundle's <short>-stow carry the release manifest: what it records
 	// beyond the tree's files.
 	text, _, err := p.Changelog.Section(projectVersion)
@@ -291,6 +322,11 @@ func Build(p *project.Project, r Release) (*Graph, error) {
 		all.Field(disks.ID, disks.Inputs)
 		installerDeps = append(installerDeps, osNode.ID)
 		installer.Field("os", osNode.Inputs)
+	}
+	// The installer carries the release manifest, which names the OpenTofu package.
+	if tofu != nil {
+		installerDeps = append(installerDeps, tofu.ID)
+		installer.Field("opentofu", tofu.Inputs)
 	}
 
 	installer.Field("version", projectVersion)

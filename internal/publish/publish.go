@@ -951,7 +951,19 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 			return nil, err
 		}
 	}
-	// The images', the bundle's and the disks' release tags move, and the cloud images are
+	// The OpenTofu package is built, pushed by digest and signed before any tag moves too.
+	var tofu *artifact
+	if p.hasOpenTofu() {
+		n, _ := g.Node(graph.KindOpenTofu)
+		var immutable *Ref
+		if existing != nil && !ch.Mutable {
+			immutable = existing
+		}
+		if tofu, err = p.planOpenTofu(ctx, o, tag, ch.Mutable || existing == nil, n, sources, immutable); err != nil {
+			return nil, err
+		}
+	}
+	// The images', the bundle's, the disks' and the OpenTofu package's release tags move, and the cloud images are
 	// registered, once the audit gate passed: a refused release leaves every tag as it was (it
 	// consumes its release number, claimed before the installer that carries it is made).
 	moveTags := func() error {
@@ -974,6 +986,11 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 				if err := p.tagArtifact(ctx, a); err != nil {
 					return err
 				}
+			}
+		}
+		if tofu != nil {
+			if err := p.tagArtifact(ctx, tofu); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -1025,6 +1042,9 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 		StowageVersion: p.StowageVersion,
 		Artifacts:      release.Artifacts{Images: images, Configs: configs, Manifests: manifests, OS: osDigest, Disks: disks, BootDisks: boot},
 		Changelog:      release.Changelog{Project: g.Changelog},
+	}
+	if tofu != nil {
+		m.Artifacts.OpenTofu = tofu.digest
 	}
 	if src := o.Promoted; src != nil {
 		m.Changelog = src.Manifest.Changelog
@@ -1250,13 +1270,13 @@ func sameBoot(a, b *release.BootDisks) bool {
 }
 
 // sameRelease reports whether a published manifest already describes the release m would: the
-// same inputs, images, OS bundle and disks (the installer is compared by making it again). The publishing
+// same inputs, images, OS bundle, disks and OpenTofu package (the installer is compared by making it again). The publishing
 // stowage's own version is not compared: what it ships to operators — the installer executable,
 // the stowage.lock pins — is an input, so a newer publisher shipping the same never rewrites a
 // published release.
 func sameRelease(a, b *release.Manifest) bool {
 	if a.Inputs != b.Inputs || len(a.Artifacts.Images) != len(b.Artifacts.Images) ||
-		a.Artifacts.OS != b.Artifacts.OS || !maps.Equal(a.Artifacts.Disks, b.Artifacts.Disks) ||
+		a.Artifacts.OS != b.Artifacts.OS || a.Artifacts.OpenTofu != b.Artifacts.OpenTofu || !maps.Equal(a.Artifacts.Disks, b.Artifacts.Disks) ||
 		!sameBoot(a.Artifacts.BootDisks, b.Artifacts.BootDisks) {
 		return false
 	}
@@ -1272,7 +1292,7 @@ func skippedNodes(g *graph.Graph) []string {
 	var out []string
 	for _, n := range g.Nodes {
 		switch n.Kind {
-		case graph.KindImage, graph.KindChart, graph.KindOSBundle, graph.KindDisks, graph.KindInstaller, graph.KindRelease:
+		case graph.KindImage, graph.KindChart, graph.KindOSBundle, graph.KindDisks, graph.KindOpenTofu, graph.KindInstaller, graph.KindRelease:
 		default:
 			out = append(out, n.ID)
 		}
@@ -1661,6 +1681,11 @@ func (p *Publisher) verifyRelease(ctx context.Context, rel *Ref, tag string) err
 	}
 	if o := rel.Manifest.Artifacts.OS; o != "" {
 		if err := checkTag(p.osRepo(), rel.Manifest.Tag, o); err != nil {
+			return err
+		}
+	}
+	if o := rel.Manifest.Artifacts.OpenTofu; o != "" {
+		if err := checkTag(p.openTofuRepo(), rel.Manifest.Tag, o); err != nil {
 			return err
 		}
 	}
@@ -2195,6 +2220,9 @@ func (p *Publisher) releaseTags(m *release.Manifest) []repoTag {
 	}
 	if m.Artifacts.OS != "" {
 		tags = append(tags, repoTag{p.osRepo(), m.Tag, m.Artifacts.OS})
+	}
+	if m.Artifacts.OpenTofu != "" {
+		tags = append(tags, repoTag{p.openTofuRepo(), m.Tag, m.Artifacts.OpenTofu})
 	}
 	return tags
 }

@@ -78,6 +78,9 @@ func (p *Publisher) releaseRefs(rel *Ref) ([]name.Reference, error) {
 	if c := m.Artifacts.Chart; c != nil {
 		all = append(all, at{p.chartRepo(m.Channel), c.Digest})
 	}
+	if m.Artifacts.OpenTofu != "" {
+		all = append(all, at{p.openTofuRepo(), m.Artifacts.OpenTofu})
+	}
 	if m.Artifacts.Installer != "" {
 		all = append(all, at{p.installerRepo(), m.Artifacts.Installer})
 	}
@@ -120,6 +123,9 @@ func (p *Publisher) shipRepos(plans []*imagePlan, channel string) []string {
 	}
 	if p.hasChart() {
 		repos = append(repos, p.chartRepo(channel))
+	}
+	if p.hasOpenTofu() {
+		repos = append(repos, p.openTofuRepo())
 	}
 	return append(repos, p.installerRepo(), p.releaseRepo())
 }

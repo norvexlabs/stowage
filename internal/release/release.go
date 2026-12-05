@@ -89,6 +89,9 @@ type Artifacts struct {
 	// the newest one its channel published when it was shipped (nil when there was none, and on a
 	// release with Disks). That set's release boots, then takes this release's OS bundle.
 	BootDisks *BootDisks `json:"boot_disks,omitempty"`
+	// OpenTofu is the OpenTofu package's digest, at <prefix>/<name>-opentofu under the release's
+	// tag, for a project that declares one: an OpenTofu module package of its root modules.
+	OpenTofu string `json:"opentofu,omitempty"`
 }
 
 // BootDisks is another release's disk set: its tag (the disks are under DiskTag of it), the
@@ -255,8 +258,8 @@ func (m *Manifest) checkBundled() error {
 	switch {
 	case !m.Bundled(), m.ReleaseSeq != 0, !m.Date.IsZero(), m.Yanked != nil:
 		return errors.New("release manifest: an OS bundle's carries no channel, tag, release_seq, date or yank")
-	case a.Installer != "", a.Chart != nil, a.OS != "", len(a.Disks) > 0, a.BootDisks != nil:
-		return errors.New("release manifest: an OS bundle's records no installer, chart, os or disks")
+	case a.Installer != "", a.Chart != nil, a.OS != "", len(a.Disks) > 0, a.BootDisks != nil, a.OpenTofu != "":
+		return errors.New("release manifest: an OS bundle's records no installer, chart, os, disks or opentofu")
 	}
 	// Everything else is checked as a published manifest's.
 	c := *m
@@ -307,6 +310,9 @@ func (m *Manifest) check() error {
 	}
 	if o := m.Artifacts.OS; o != "" && !sha256Digest.MatchString(o) {
 		return fmt.Errorf("release manifest: os %q is not a sha256 digest", o)
+	}
+	if o := m.Artifacts.OpenTofu; o != "" && !sha256Digest.MatchString(o) {
+		return fmt.Errorf("release manifest: opentofu %q is not a sha256 digest", o)
 	}
 	if len(m.Artifacts.Disks) > 0 && m.Artifacts.OS == "" {
 		return errors.New("release manifest: disks without an os bundle")

@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "name": "name",
+  "release": {
+    "version": "version",
+    "revision": 1
+  },
+  "channel": "channel",
+  "opentofu": "opentofu",
+  "dir": "dir",
+  "signed_by": "signed_by",
+  "yanked": true
+}

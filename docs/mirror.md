@@ -15,7 +15,8 @@ carries it:
   linked to its name once whole; on a filesystem without links, FAT or exFAT, it is renamed
   after a last check; a mode the filesystem refuses is logged, not an error). It holds the release manifest under its tag and under the channel's tag, every image
   (`<name>-<key>`, every platform of an index), the installer (`<name>-installer`), the chart
-  (`charts/<name>-<channel>`, under its chart version), the OS bundle (`<name>-os`) and the disks
+  (`charts/<name>-<channel>`, under its chart version), the OpenTofu package (`<name>-opentofu`,
+  a project that declares `opentofu`), the OS bundle (`<name>-os`) and the disks
   its installs boot (`<name>-disk`, under `<tag>-<format>` of the release that published them: its
   own, or the set its manifest records; `--disks` limits them to the formats given, `none`
   exports none; a format the release has no disk of is refused, as is a disk a newer set
@@ -27,7 +28,7 @@ carries it:
   <file>` with the manifests, blobs and bytes written.
   `--shapes S,…` (`docker`, `kubernetes`, `kairos`; default every shape the project has) exports
   only what the site runs: without `kubernetes` no chart, without `kairos` no OS bundle and no
-  disk (`--disks` is then refused). The release manifest still names them: an install of a shape
+  disk (`--disks` is then refused); the OpenTofu package is exported whatever `--shapes` says. The release manifest still names them: an install of a shape
   left out says, from the mirror, what is missing. The channel's tag in the archive is on the
   release exported, so importing an earlier release into a mirror whose channel holds a later one
   takes `mirror import --older` — but when the channel went back from a yank: the export of a
@@ -63,7 +64,7 @@ carries it:
   The release manifest and the channel's tag are pushed last, so the mirror never names a release
   whose artifacts it lacks. A blob or manifest whose content is not its digest's, a repository
   path or tag that is not one (`..`), or a repository that is not the release's own
-  (`<name>-release`, `-installer`, `-os`, `-disk`, `<name>-<key>` for each image, and the chart's
+  (`<name>-release`, `-installer`, `-os`, `-disk`, `-opentofu`, `<name>-<key>` for each image, and the chart's
   `charts/<name>-<channel>`; checked for the whole archive before anything is pushed) is
   refused. So is an archive whose `<name>-release` does not hold the release's tag and its
   channel's, on one manifest of a `<name>` release, and beside them only the tags of that channel's

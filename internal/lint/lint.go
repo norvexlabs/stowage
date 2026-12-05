@@ -32,6 +32,7 @@ import (
 	"github.com/norvexlabs/stowage/internal/providers"
 	"github.com/norvexlabs/stowage/internal/sbom"
 	"github.com/norvexlabs/stowage/internal/spec"
+	"github.com/norvexlabs/stowage/internal/tofupkg"
 	"github.com/norvexlabs/stowage/internal/tune"
 	"github.com/norvexlabs/stowage/internal/version"
 )
@@ -145,6 +146,7 @@ func Run(root, specPath string, now time.Time) (*Result, error) {
 	l.secretsAndInputs()
 	l.hooks()
 	l.shapes()
+	l.openTofu()
 	l.hookReturns()
 	l.lockFile(filepath.Join(filepath.Dir(specPath), lock.FileName))
 	l.accept()
@@ -2501,6 +2503,44 @@ func (l *linter) k8sSchema(k *spec.K8sShape) {
 	}
 	if c, err := providers.SQL(l.s.DB().SchemaCompat, l.s.Images); err == nil && c.ReadsNewerImage == "" {
 		l.errf(w, "needs database.schema_compat.reads_newer_image: the workload running it gives the environment")
+	}
+}
+
+// openTofu checks the OpenTofu package as ship builds it: its files, its roots and their lock
+// files, and each vendored module's name and reference (pulled by ship, not here).
+func (l *linter) openTofu() {
+	o := l.s.OpenTofu
+	if o == nil {
+		return
+	}
+	for _, n := range slices.Sorted(maps.Keys(o.Modules)) {
+		w := "opentofu.modules." + n
+		if !tofupkg.ModuleRef.MatchString(o.Modules[n]) {
+			l.errf(w, "%q is not an OCI module package by digest (<host>/<repository>@sha256:<64 hex digits>)", o.Modules[n])
+		}
+	}
+	if o.Dir == "" {
+		l.errf("opentofu.dir", "is required")
+		return
+	}
+	clean, dir, err := spec.ContextDir(l.root, o.Dir)
+	if err != nil {
+		l.errf("opentofu.dir", "%v", err)
+		return
+	}
+	files, err := tofupkg.Files(dir, slices.Sorted(maps.Keys(o.Modules)))
+	if err != nil {
+		l.errf("opentofu.dir", "%s: %v", clean, err)
+		return
+	}
+	for _, err := range tofupkg.CheckRoots(clean, files, slices.Sorted(maps.Keys(o.Modules))) {
+		l.errf("opentofu.dir", "%s: %v", clean, err)
+	}
+	// The name and the room for it under modules/, as ship vendors the module.
+	for _, n := range slices.Sorted(maps.Keys(o.Modules)) {
+		if _, err := tofupkg.Vendor(files, n, nil); err != nil {
+			l.errf("opentofu.modules."+n, "%v", err)
+		}
 	}
 }
 

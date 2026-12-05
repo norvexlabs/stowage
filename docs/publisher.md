@@ -60,6 +60,7 @@ stowage -C <project> prune --channel C [<version>]    # mutable channels only
 stowage -C <project> prune --channel C --keep N      # any channel: all but its N latest and the pointer's
 stowage -C <project> releases [--channel C] [--json]
 stowage resolve <prefix>/<name>-installer <version> --key FILE [--key FILE]… [--channel C] [--revision N] [--registry-ca FILE] [--allow-yanked] [--json]   # no project
+stowage fetch <prefix>/<name>-installer <version> opentofu DIR --key FILE [--key FILE]… [--channel C] [--revision N] [--registry-ca FILE] [--allow-yanked] [--json]   # no project
 stowage -C <project> hook install [--channel C] [--disks]       # write git's post-commit hook for this project
 stowage -C <project> hook post-commit [--channel C] [--disks]   # what that hook runs: ship a version bump in the background
 stowage --version
@@ -73,7 +74,7 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
 - `changelog` without `--from` prints the one section of `--to`. With `--from`, it prints every
   section after `--from` up to `--to`. `--to` defaults to the current version.
 - `plan` lists every node of the build graph with its inputs digest, including the OS bundle and
-  disks nodes of the `kairos` shape. It warns when this `stowage` carries no installer, when `stowage.lock` pins another version
+  disks nodes of the `kairos` shape and the `opentofu` node of a project that declares `opentofu`. It warns when this `stowage` carries no installer, when `stowage.lock` pins another version
   (or is missing, a lint error), or when the pull account's password variable is unset (`ship` would refuse).
 - `lock` writes `stowage.lock` next to the spec, pinning this `stowage`'s version (see the
   contracts below). When the file already pins this version it changes nothing. When it pins
@@ -222,7 +223,8 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   with the Docker client's login (`docker login`, `DOCKER_CONFIG`), never a secret on the command
   line, and trusts `--registry-ca` besides the system's CAs (a mirror's, as the installer's
   `--registry-ca`). Without `--json` it prints `<name> <version> (revision N), channel C`, then
-  `installer  <prefix>/<name>-installer@sha256:…`, `stowage    <version>` (left out when the
+  `installer  <prefix>/<name>-installer@sha256:…`, `opentofu   <prefix>/<name>-opentofu@sha256:…`
+  (a release with an OpenTofu package), `stowage    <version>` (left out when the
   manifest records none), `signed by  sha256:…` and, for a yanked release, `yanked     <reason>`;
   `--json` prints one object ([machine interface](machine-interface.md#stowage-resolve)). Exit `0`
   resolved, `3` refused, its reason and what to do on standard error: no revision signed by a key
@@ -234,6 +236,30 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   read, or one gone between two reads of it), a `--key` or `--registry-ca` file that cannot be read
   (or no `--key` at all), a `--registry-ca` that is no PEM certificate, a `--key` that is
   no public key, an argument that names no installer repository, `--revision` under 1, a test release's flag.
+- `fetch <prefix>/<name>-installer <version> opentofu DIR` unpacks a release's OpenTofu package
+  (see "The OpenTofu package" below) into `DIR`, for a deploy tool that applies the product's
+  roots: it takes the release exactly as `resolve` does — the same arguments and flags, the same
+  `--key` trust, refusals and failures, but a release need not name an installer — then reads
+  the package by the digest its signed release manifest names (the manifest's signature vouches
+  for it, as for every artifact an install reads; the package's own signature is not read), and
+  unpacks it into `DIR`, which must not exist yet (its parent must): it is made whole. The zip
+  is checked whole before anything is written (every entry a clean relative path, no `..`,
+  absolute path, backslash or drive letter, regular files only, no duplicate, at most 10000
+  entries and 64 MiB unpacked, counted as read); it is written into a temporary directory beside `DIR` (files 0644, or 0755 for an executable
+  one; directories 0755), then renamed to `DIR` in one step, refused when `DIR` has appeared since (`<DIR> exists`):
+  two runs for the same `DIR` leave one whole package there, the other refused; a failure it
+  returns leaves no `DIR` and nothing behind, and a killed run (`kill -9`, the machine stopping)
+  may leave its temporary `.<DIR>.partial-*` beside it, to delete. `opentofu` is the only artifact it fetches. Without `--json`
+  it prints `<name> <version> (revision N), channel C`, `opentofu   <ref>`, `unpacked   DIR`,
+  `signed by  sha256:…` and, for a yanked release, `yanked     <reason>`; `--json` prints one
+  object ([machine interface](machine-interface.md#stowage-fetch)). Exit `0` unpacked, `3`
+  refused: `resolve`'s refusals (but a release without an installer), a release published without
+  an OpenTofu package (`… was published without an OpenTofu package`), `DIR` not given (empty), already
+  there (`<DIR> exists`: a directory, empty or not, a file or a symbolic link, never followed),
+  under a parent that is no directory, or that does not exist (`to go on: create <parent>
+  first`); `1` failed: `DIR`'s parent not readable, `resolve`'s
+  failures (but the installer's), the package not in the registry, a manifest there that is not
+  an OpenTofu module package with one zip layer, a zip that does not unpack.
 - `ship`, `promote` and `verify` print, besides the release line and its digest (not with
   `--json`), one line per shape the spec declares, saying what the release can install:
   `docker: installable`, `kubernetes: installable` (`kubernetes: no chart — k8s install
@@ -395,7 +421,8 @@ release for a test run, never the project's, without editing the spec:
 | `changelog` | `[{"version", "text"}]` |
 | `ship`, `verify`, `promote` | `{"digest", "manifest"}` |
 | `releases` | `[{"digest", "manifest"}]` |
-| `resolve` | `{"format", "name", "release": {"version", "revision"}, "channel", "installer", "stowage_version", "signed_by", "yanked"}` ([machine interface](machine-interface.md#stowage-resolve)) |
+| `resolve` | `{"format", "name", "release": {"version", "revision"}, "channel", "installer", "opentofu", "stowage_version", "signed_by", "yanked"}` ([machine interface](machine-interface.md#stowage-resolve)) |
+| `fetch` | `{"format", "name", "release": {"version", "revision"}, "channel", "opentofu", "dir", "signed_by", "yanked"}` ([machine interface](machine-interface.md#stowage-fetch)) |
 
 The release manifest (artifact type `application/vnd.stowage.release.v1+json`) holds:
 
@@ -416,6 +443,11 @@ The release manifest (artifact type `application/vnd.stowage.release.v1+json`) h
   - `os` and `disks` (a project with the `kairos` shape): the OS bundle's digest, and each disk
     image's digest by format (a format this `stowage` does not know is kept, not refused, when its
     name is 1 to 16 lowercase letters, digits, `.`, `_` or `-`);
+  - `opentofu` (a project that declares `opentofu`): the OpenTofu package's digest, at
+    `<prefix>/<name>-opentofu` under the release's tag; absent otherwise (`schemaVersion` is
+    unchanged, and a manifest is read strictly: an earlier Stowage, an installed `<short>-stow`
+    among them, reads a release that names a package as another Stowage's, and says to run that
+    release's installer, as for any field a later Stowage adds);
 - `changelog.project`: the version's changelog section;
 - `yanked`: `{reason, date}`, or `null`.
 
@@ -431,6 +463,7 @@ The release manifest (artifact type `application/vnd.stowage.release.v1+json`) h
 | `<name>-installer` | the installer image (an index of one image per platform), by the release tag, and `:latest` |
 | `<name>-os` | the Kairos OS bundle (an image), by the release tag |
 | `<name>-disk` | each disk image by `<tag>-<format>` (one disk set per channel), and `latest-<format>` |
+| `<name>-opentofu` | the OpenTofu package (an OpenTofu module package, `opentofu`), by the release tag; never `latest` |
 | `charts/<name>-<channel>` | the channel's Helm charts (OCI), each by its version `0.<release_seq>.0`. The release manifests are the channel's offer: a yank deletes nothing, so the repository's highest version may be a yanked release's — install the version a release names (`--version`), never the latest |
 | `<name>-release` | the release tag; `:<channel>` (the channel pointer) |
 | `<name>-release-seq` | `:<channel>`: the last sequence number claimed, written before the release so a number is never reused, even after a prune or a failure |
@@ -530,7 +563,7 @@ package's settings, or an account given to `registry.pull`), then `ship again`:
   answer an anonymous read of its digest (a repository the push just created). The images were
   pushed untagged, so the next run builds them again (Docker's cache makes that quick);
 - after the release is written, before a channel points at it: every artifact it records (images,
-  bundle, disks, the channel's chart, the installer, the release manifest) must answer an anonymous
+  bundle, disks, the channel's chart, the OpenTofu package, the installer, the release manifest) must answer an anonymous
   read of its digest. The release is published, no channel points at it yet, and a run of the same
   inputs once they are public carries on and moves the channel.
 
@@ -557,7 +590,7 @@ the cache. What `ship` does, in order:
    new `--revision`. A release built again with other inputs is refused naming what differs:
    `<name> <tag> is already published on the immutable channel <channel> with other inputs
    (<node>: <field>, …; …); publish a new revision (--revision N)`, each node of the build whose
-   inputs differ (`installer`, `os-bundle`, `image/<key>`, `chart`, `disks`) with the fields of
+   inputs differ (`installer`, `os-bundle`, `image/<key>`, `chart`, `disks`, `opentofu`) with the fields of
    its digest that do (`changelog`, `spec`, `lock`, `pull`, `file` for its files, a dependency's
    node id, …), a node `new` or `gone`, and the release's own fields when no node differs. It
    reads the annotation `dev.stowage.node-inputs` every ship records on the release manifest's
@@ -583,7 +616,26 @@ the cache. What `ship` does, in order:
    tags `<prefix>/<name>-os:<tag>` and `<prefix>/<name>-disk:<tag>-<format>` move with the
    images'. A failure leaves every tag as it was (a bundle built before a disk failed is built
    again by the next ship). On an immutable channel, a published release whose bundle or a disk
-   would now differ is refused — publish a new `--revision`;
+   would now differ is refused — publish a new `--revision`.
+   **The OpenTofu package** (a project that declares `opentofu`, see the spec key): kept when
+   `<prefix>/<name>-opentofu:<tag>` already holds a package of its inputs digest (its packaged files,
+   their modes, its `modules` references and how a package is made — nothing of the release, so
+   a promotion re-tags it, building nothing), re-tagged from a release of the same inputs, else
+   built: `opentofu.dir`'s files (less what is never packaged), its roots checked as `lint`
+   checks them, each `opentofu.modules` entry pulled by its digest with the Docker client's
+   login (as a pinned upstream image is) and vendored at `modules/<name>/`, written as one
+   deterministic zip (entries in path order, fixed dates, mode 0644 or 0755, no directory
+   entries: the same files make the same digest) and pushed by digest as OpenTofu's module
+   package — an OCI image manifest of artifact type `application/vnd.opentofu.modulepkg`, the
+   empty config `application/vnd.oci.empty.v1+json` and one `archive/zip` layer, the format
+   OpenTofu 1.10 and later reads from an `oci://` module source — annotated with its inputs
+   digest, and signed. Its tag moves with the images' once the audit gate passed (it carries no
+   SBOM, and the audit does not scan it). On an immutable channel, a published release whose
+   package would now differ (or that has none) is refused: `opentofu: <name> <tag> is published
+   on the immutable channel <channel> with the package <digest or none>, and it would now differ;
+   publish a new revision (--revision N)`; a promotion whose tree makes another package is
+   refused: `opentofu: no published package has these inputs (…); the tree differs from the
+   release being promoted`;
 5. the installer image `<prefix>/<name>-installer:<tag>` is made: an OCI index of one image per
    platform (linux/amd64, linux/arm64, darwin/amd64, darwin/arm64), each holding one file,
    `<short>-stow` built for that platform, with the release appended (the manifest less its own
@@ -592,7 +644,8 @@ the cache. What `ship` does, in order:
    It has no timestamp, so the same release makes the same digest (a re-ship rewrites nothing,
    and puts back a lost tag); it is pushed by digest with its images, each image and the index
    signed, then tagged;
-6. the release manifest, naming the installer, the chart, the OS bundle and the disks, is pushed to
+6. the release manifest, naming the installer, the chart, the OS bundle, the disks and the
+   OpenTofu package, is pushed to
    `<prefix>/<name>-release:<tag>`, verified, and only then the channel pointer
    `<prefix>/<name>-release:<channel>` moves — never backwards to an earlier release, never to
    a yanked one. On the channel with `latest: true` the installer's `:latest` follows the pointer
@@ -679,7 +732,7 @@ An upload given up (lost, failed, or replaced by the one stream) is deleted, unl
 byte: its commit may be under way.
 
 **Signing** (`signing: { provider: cosign-key, key: …, public_keys: [...] }`): every image, chart,
-OS bundle, disk image, installer (its index and each of its images) and release manifest is signed
+OS bundle, disk image, OpenTofu package, installer (its index and each of its images) and release manifest is signed
 by digest before its tag moves, with the `cosign` CLI (v3, on
 `PATH`, or `STOWAGE_COSIGN`); a signature already made by a listed public key is not made again.
 `key` is a file (relative to the project root), `env://VAR` or a KMS/Vault URI; an encrypted key
@@ -845,18 +898,18 @@ built with `cargo auditable build`, ELF and Windows PE alike (plain `cargo build
 Run one publisher at a time per project (in CI, one concurrency group): a registry offers no
 compare-and-swap.
 
-`promote` re-tags a published release onto another channel without building (the OS bundle and
-its disks name no channel, so they are re-tagged too); the tree must be
+`promote` re-tags a published release onto another channel without building (the OS bundle, its
+disks and the OpenTofu package name no channel, so they are re-tagged too); the tree must be
 exactly what was published (same release inputs: images, compose, spec, changelog,
 `stowage.lock`, and the same `stowage` and pull account password, which make the installer
 and the front),
 checked before anything is written. Re-shipping a yanked release fails: publish a new revision (the channel never moves forward to it; a pointer an interrupted yank left on it moves back). Image keys `release`,
-`release-seq`, `os`, `disk`, `installer`, `front`, `backup`, `chown` and `audit` are reserved for Stowage's own repositories. `yank` marks a release (its artifacts stay; on a registry that deletes no tag alone, the
+`release-seq`, `os`, `disk`, `installer`, `opentofu`, `front`, `backup`, `chown` and `audit` are reserved for Stowage's own repositories. `yank` marks a release (its artifacts stay; on a registry that deletes no tag alone, the
 manifest a retired pointer or `:latest` held is deleted once no other tag holds it, as below) and
 moves the pointer back to the latest
 release that is not yanked and verifies, removing it when none is left; a broken release can
-always be yanked. `prune` deletes tags (the release's images, installer, chart, OS bundle and
-disk tags first, its manifest last; disks as "Disk sets" says): a registry that deletes no tag
+always be yanked. `prune` deletes tags (the release's images, installer, chart, OS bundle,
+OpenTofu package and disk tags first, its manifest last; disks as "Disk sets" says): a registry that deletes no tag
 alone has a manifest deleted by digest through `registry.delete` when no other tag holds it; when
 another does (the channel pointer, `:latest`, another release's tag of the same image), the tag is
 retired as step 6 of `ship` says and logged `<tag> retired: the registry deletes no tag alone; its
@@ -877,7 +930,7 @@ index of the run is gone: a manifest two deleted indexes name goes once, after b
 and mirrors skip it; it stays in the registry.
 
 A mutable release shipped again over its tag whose earlier build had an image key, an installer or
-an OS bundle the new one lacks (a key or a shape dropped from the spec) loses that tag (logged
+an OS bundle or an OpenTofu package the new one lacks (a key, a shape or `opentofu` dropped from the spec) loses that tag (logged
 `<tag> removed: release <tag> no longer has it`), as a prune would remove it, before the new
 manifest is written: the content is marked `held-` first and deleted by the ship's sweep once
 the new release is out and no other tag holds it. A ship stopped before the new manifest is

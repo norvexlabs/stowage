@@ -519,6 +519,20 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   makes only that disk (and the first `ship` after 0.5.0 makes every disk again, compressed). A disk holds the EFI,
   OEM and recovery partitions; its first boot resets from recovery, creating the active system and
   the persistent partition.
+- **OpenTofu package** (`opentofu`): `ship` publishes `opentofu.dir` as `<prefix>/<name>-opentofu`,
+  an OpenTofu module package (one zip). Each directory directly under `dir` but `modules` is a
+  root module holding at least one `.tf` or `.tofu` file and its `.terraform.lock.hcl`, every
+  provider of which has at least as many distinct `h1:` hashes as there are operator platforms
+  (four: `darwin_amd64`, `darwin_arm64`, `linux_amd64`, `linux_arm64`; a lock file names no
+  platform, so the count is what `lint` checks: `tofu -chdir=<dir>/<root> init -backend=false`, then `providers lock
+  -platform=…` with each, writes them); child
+  modules go under `modules/`, and each `opentofu.modules` entry (an OCI module package pinned by
+  digest) is vendored at `modules/<name>/`, in place of any working copy the directory holds there. Regular
+  files only (a symbolic link is refused), at most 10000 files and 64 MiB; `.terraform`, `.git`,
+  state, `*.tfvars`, backend settings, crash logs, the CLI's configuration and credentials,
+  override files and a vendored module's working copy are never packaged, and a saved plan, or a
+  plan, a state, outputs or a run's log as JSON, is refused. The key's full text and `lint`'s
+  errors: [spec](spec.md), `opentofu`.
 - **Reserved keys**: secret, input and safe-default keys are environment variable names, unique
   across all three. They may not start with `STOWAGE_`, `COMPOSE_` or `DOCKER_`. They also may not
   be a variable the Docker client reads from its own environment (`PATH`, `HOME`, `USER`, `TMPDIR`,

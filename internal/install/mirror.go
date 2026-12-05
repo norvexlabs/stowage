@@ -332,8 +332,8 @@ func (in *Installer) MirrorExport(ctx context.Context, r MirrorExportRequest) er
 	return nil
 }
 
-// artifactEntries are the archive entries of m's images, its installer, and its chart and OS
-// bundle when shapes has theirs; each image of the installer's index is signed and attested on
+// artifactEntries are the archive entries of m's images, its installer, its OpenTofu package, and
+// its chart and OS bundle when shapes has theirs; each image of the installer's index is signed and attested on
 // its own (Children).
 func artifactEntries(name string, m *release.Manifest, shapes map[string]bool) []registry.Entry {
 	var entries []registry.Entry
@@ -348,6 +348,9 @@ func artifactEntries(name string, m *release.Manifest, shapes map[string]bool) [
 	}
 	if m.Artifacts.OS != "" && shapes["kairos"] {
 		entries = append(entries, registry.Entry{Repo: name + "-os", Tag: m.Tag, Digest: m.Artifacts.OS})
+	}
+	if m.Artifacts.OpenTofu != "" {
+		entries = append(entries, registry.Entry{Repo: name + "-opentofu", Tag: m.Tag, Digest: m.Artifacts.OpenTofu})
 	}
 	return entries
 }
@@ -386,7 +389,7 @@ func (in *Installer) MirrorImport(ctx context.Context, file, prefix string, olde
 	}
 	// The release's own repositories, and no other project's: its images are the ones this
 	// installer's project names (an image another release adds needs that release's installer).
-	ours := map[string]bool{name + "-release": true, name + "-installer": true, name + "-os": true, name + "-disk": true}
+	ours := map[string]bool{name + "-release": true, name + "-installer": true, name + "-os": true, name + "-disk": true, name + "-opentofu": true}
 	known := map[string]bool{front.Key: true, backup.Key: true, chown.Key: true, sbom.Key: true}
 	for _, k := range in.R.Spec.ImageNames() {
 		known[k] = true
@@ -627,6 +630,9 @@ func releaseTags(a *registry.Archive, m *release.Manifest, h v1.Hash, yanks map[
 	}
 	if m.Artifacts.OS != "" {
 		want[name+"-os:"+m.Tag] = m.Artifacts.OS
+	}
+	if m.Artifacts.OpenTofu != "" {
+		want[name+"-opentofu:"+m.Tag] = m.Artifacts.OpenTofu
 	}
 	bootTag, disks := m.Artifacts.Boot(m.Tag)
 	for f, d := range disks {

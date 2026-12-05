@@ -889,19 +889,33 @@ func (c *Client) readLayer(ctx context.Context, ref name.Reference, l v1.Descrip
 // a single layer of type layer no larger than max: the manifest is checked against d's digest (by
 // the read itself), the layer against the manifest. It returns nil when d does not exist.
 func (c *Client) GetLayer(ctx context.Context, d name.Digest, config, layer types.MediaType, max int64) ([]byte, error) {
+	return c.oneLayer(ctx, d, layer, max, fmt.Sprintf("a %s manifest", config), func(m oneLayerManifest) bool { return m.Config.MediaType == config })
+}
+
+// GetPackage is GetLayer for an artifact of artifactType, whatever its config (an OpenTofu module
+// package: its zip).
+func (c *Client) GetPackage(ctx context.Context, d name.Digest, artifactType, layer types.MediaType, max int64) ([]byte, error) {
+	return c.oneLayer(ctx, d, layer, max, fmt.Sprintf("a %s artifact", artifactType), func(m oneLayerManifest) bool { return m.ArtifactType == artifactType })
+}
+
+type oneLayerManifest struct {
+	ArtifactType types.MediaType `json:"artifactType"`
+	Config       v1.Descriptor   `json:"config"`
+	Layers       []v1.Descriptor `json:"layers"`
+}
+
+// oneLayer reads the one layer of type layer of the manifest at d that is what (is tells).
+func (c *Client) oneLayer(ctx context.Context, d name.Digest, layer types.MediaType, max int64, what string, is func(oneLayerManifest) bool) ([]byte, error) {
 	desc, err := c.Get(ctx, d)
 	if err != nil || desc == nil {
 		return nil, err
 	}
-	var m struct {
-		Config v1.Descriptor   `json:"config"`
-		Layers []v1.Descriptor `json:"layers"`
-	}
+	var m oneLayerManifest
 	if err := json.Unmarshal(desc.Manifest, &m); err != nil {
 		return nil, fmt.Errorf("%s: manifest: %w", d, err)
 	}
-	if m.Config.MediaType != config || len(m.Layers) != 1 || m.Layers[0].MediaType != layer {
-		return nil, fmt.Errorf("%s is not a %s manifest with one %s layer", d, config, layer)
+	if !is(m) || len(m.Layers) != 1 || m.Layers[0].MediaType != layer {
+		return nil, fmt.Errorf("%s is not %s with one %s layer", d, what, layer)
 	}
 	return c.readLayer(ctx, d, m.Layers[0], max)
 }
