@@ -1,0 +1,17 @@
+{
+  "configured": true,
+  "destination": "destination",
+  "rclone_config_set": true,
+  "rclone_config_from": "rclone_config_from",
+  "recipients": [
+    "recipients"
+  ],
+  "retention_days": 1,
+  "schedule": "schedule",
+  "profile": "profile",
+  "keep_local": 1,
+  "locked": true,
+  "profiles": [
+    "profiles"
+  ]
+}

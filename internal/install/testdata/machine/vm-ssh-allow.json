@@ -1,0 +1,17 @@
+{
+  "message": "message",
+  "sources": [
+    "sources"
+  ],
+  "from": "from",
+  "rules": "rules",
+  "pending": {
+    "previous": [
+      "previous"
+    ],
+    "deadline": "2026-01-02T03:04:05Z",
+    "secs_left": 1,
+    "ended": true,
+    "ended_by": "ended_by"
+  }
+}

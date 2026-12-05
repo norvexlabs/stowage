@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "refused": {
+    "reason": "reason",
+    "fix": "fix",
+    "absent": true
+  }
+}

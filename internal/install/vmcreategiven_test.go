@@ -309,7 +309,7 @@ func TestVMCreateByHandGivesAByoCertificateAndASecretThroughAFile(t *testing.T) 
 	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the file stays: %v", err)
 	}
-	if !strings.Contains(v.out2(), givenRetired) {
+	if !strings.Contains(v.out2(), givenOldSSH+"\n"+givenRetired) {
 		t.Errorf("no word of a retired key in:\n%s", v.out2())
 	}
 	if strings.Contains(step, "BatchMode") {

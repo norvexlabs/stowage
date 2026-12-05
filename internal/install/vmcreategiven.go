@@ -216,6 +216,9 @@ func (g *Given) givenMode(mode string) string {
 // host key, and ssh then refuses it, the file staying.
 const givenRetired = "If the install began and the VM rebooted since, the one-time key is retired and ssh refuses it: check the VM's own key on its console (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), run the same command without its HostKeyAlias, StrictHostKeyChecking, UserKnownHostsFile, GlobalKnownHostsFile and HashKnownHosts options, and remove the file."
 
+// givenOldSSH says how the printed step runs on an ssh before OpenSSH 8.5.
+const givenOldSSH = "An ssh before OpenSSH 8.5 refuses the KnownHostsCommand option, which it never runs: leave that option out."
+
 // writeGiven writes g where its owner alone reads it, with the known_hosts file naming the one-time
 // host key beside it, for givenSteps.
 func writeGiven(path, pin string, g *Given, hostKey *seedHostKey) error {

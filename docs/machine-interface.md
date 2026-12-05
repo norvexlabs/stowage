@@ -19,11 +19,30 @@ share; each shape's own fields and verbs are on its page:
 | A backup streamed out (`backup run --output`, `backup export`) and given back (`restore --input`) | [below](#a-backup-streamed-out) |
 | A secrets file's `export: true`: whether `--secrets` makes the install made again, read before it runs | [below](#a-secrets-files-export-mark) |
 | Exit status: `0` done, `1` failed, `2` unknown (`kit check`), `3` refused | [below](#exit-status) |
+| `kit check`'s verdict: its line and its exit `0` proven, `1` not proven (the status its check exited with said in its line), `2` unknown; `vm kit check` over SSH | [kits.md](kits.md) |
+| `secrets export -o -`: the secrets, encrypted to age keys, on standard output (`install --secrets -` takes them back) | [installer.md](installer.md), `secrets export` |
+| The VM's `health`: whether the install is ready, as the health gate judges it | [vm.md](vm.md), `health` |
+| The installer image: one `<short>-stow` per platform, the release's payload appended to it (its tar, its length, `STOWAGE-PAYLOAD1`) | [publisher.md](publisher.md), "To verify an image" |
 | `k8s status --json` and the `k8s` verbs' `--json` | [kubernetes.md](kubernetes.md) |
 | `vm seed --json`, `vm host-key --json`, `<short>-stow host-key --json` | [vm-create.md](vm-create.md) |
 | The VM's `status --json`, its verbs' `--json`, exit status on the VM, the host daemon's API | [vm.md](vm.md) |
 | Following a VM's upgrade or rollback from `status --json` alone | [below](#following-a-vms-boot) |
 | The `command` provider contract (programs Stowage calls, not this interface) | [contracts.md](contracts.md) |
+
+These objects are also files, made from the installer's own types by its tests, so they never
+differ from what this release prints, indentation included:
+[internal/install/testdata/machine/](../internal/install/testdata/machine/) — `describe`,
+`status-docker`, `status-k8s`, `status-vm`, `status-refused`, `result` (the verbs' `--json`),
+`updates`, `resolve`, `vm-seed`, `vm-seed-disk-only` (`vm seed --json --disk-only`),
+`vm-host-key`, `kit-create`, `health`, `schema`, and the VM's `vm-ssh-allow` (`ssh-allow --json`),
+`vm-network` (`network --json`), `vm-ps` (`ps --json`), `vm-event` (one line of `events --json`,
+compact, as each entry is printed), `backup-status`, `backup-settings` and `backup-list`
+(`backup list --json`). A list holds one element. The audit's report is not among them:
+`audit --json` is described with `audit` in [installer](installer.md) and [publisher](publisher.md). Every key is there, each with a
+value of its type (a string holds its own key's name, a number `1`, a list one element, a map one
+key `key`): what a program's fake installer answers, and what its reader is tested against. A
+real `describe --json`, of [examples/full](../examples/full), is
+[internal/install/testdata/describe-full.json](../internal/install/testdata/describe-full.json).
 
 ## status --json
 
@@ -173,6 +192,13 @@ share; each shape's own fields and verbs are on its page:
   - `stowage_version`: the Stowage release that built the installer, as its release manifest
     records it (`""` when it records none), as `--version` prints it: a program tells what an
     installer offers by it without running another verb.
+  - `capabilities`: what this Stowage offers that a program would otherwise tell by comparing
+    Stowage versions, sorted names: the Stowage's, whatever shapes the release declares (a name
+    for the VM says what its VM would do, on a release with no `kairos` shape too); a program tests a name, never orders versions. A name is added
+    with its feature and is not removed while `format` stays; an installer from before Stowage
+    0.58.0 gives no `capabilities` key, which tells nothing (go by `stowage_version` there).
+    `ssh-allow`: a VM of this release keeps the SSH sources `ssh-allow set` gave over its seed's
+    at every boot. `vm seed --json` gives the same list ([vm create](vm-create.md)).
   - `short_name`: the `<short>` of `<short>-stow`, the installer's name, so a program finds the
     installer an install keeps, `<dir>/<short>-stow`.
   - `shapes`: the shapes the spec declares, in the order `docker`, `kubernetes`, `kairos`.

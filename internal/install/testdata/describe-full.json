@@ -392,6 +392,9 @@
   ],
   "registry": "registry.example.com/atlas",
   "stowage_version": "",
+  "capabilities": [
+    "ssh-allow"
+  ],
   "routes": [
     {
       "name": "console",

@@ -1,0 +1,13 @@
+[
+  {
+    "service": "service",
+    "state": "state",
+    "health": "health",
+    "image": "image",
+    "exit_code": 1,
+    "id": "id",
+    "oom_killed": true,
+    "mem_limit_bytes": 1,
+    "restarts": 1
+  }
+]

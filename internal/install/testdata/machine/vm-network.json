@@ -1,0 +1,88 @@
+{
+  "live": {
+    "interface": "interface",
+    "mac": "mac",
+    "addresses": [
+      "addresses"
+    ],
+    "gateway": "gateway",
+    "gateways6": [
+      "gateways6"
+    ],
+    "dns": [
+      "dns"
+    ]
+  },
+  "source": "source",
+  "override": {
+    "mode": "mode",
+    "address": "address",
+    "gateway": "gateway",
+    "ipv6": true,
+    "address6": "address6",
+    "gateway6": "gateway6",
+    "dns": [
+      "dns"
+    ]
+  },
+  "install": {
+    "mode": "mode",
+    "address": "address",
+    "gateway": "gateway",
+    "ipv6": true,
+    "address6": "address6",
+    "gateway6": "gateway6",
+    "dns": [
+      "dns"
+    ]
+  },
+  "roles": [
+    {
+      "role": "role",
+      "mac": "mac",
+      "addresses": [
+        "addresses"
+      ],
+      "override": {
+        "mode": "mode",
+        "address": "address",
+        "gateway": "gateway",
+        "ipv6": true,
+        "address6": "address6",
+        "gateway6": "gateway6",
+        "dns": [
+          "dns"
+        ]
+      },
+      "error": "error"
+    }
+  ],
+  "unnamed": [
+    {
+      "name": "name",
+      "mac": "mac",
+      "addresses": [
+        "addresses"
+      ]
+    }
+  ],
+  "pending": {
+    "role": "role",
+    "previous": {
+      "mode": "mode",
+      "address": "address",
+      "gateway": "gateway",
+      "ipv6": true,
+      "address6": "address6",
+      "gateway6": "gateway6",
+      "dns": [
+        "dns"
+      ]
+    },
+    "deadline": "2026-01-02T03:04:05Z",
+    "secs_left": 1
+  },
+  "hosts": [
+    "hosts"
+  ]
+}

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -34,6 +35,9 @@ type vmLink struct {
 	known, alias    string
 	// line is the known_hosts line --known-hosts-line gave, as givenKnownHosts wrote it.
 	line string
+	// probed is set once ssh here took the link's options (probe); noKnownHostsCommand once it
+	// did not know KnownHostsCommand, which it then never runs (before OpenSSH 8.5).
+	probed, noKnownHostsCommand bool
 }
 
 // VMReach names a VM and how SSH reaches it: vm create's defaults, the host name. KnownHostsLine,
@@ -120,18 +124,66 @@ func (o *Options) givenKnownHosts(name, line string) (file, alias, written strin
 // args are ssh's arguments running command on the VM; ssh joins command's words for the VM's
 // shell, so each word is a constant or quoted.
 func (l *vmLink) args(command ...string) []string {
-	return sshArgsChecking("yes", l.alias, l.known, l.user, l.addr, l.pub, command...)
+	args := sshArgsChecking("yes", l.alias, l.known, l.user, l.addr, l.pub, command...)
+	if l.noKnownHostsCommand {
+		args = withoutKnownHostsCommand(args)
+	}
+	return args
 }
 
 // run runs command on the VM, its output returned.
 func (l *vmLink) run(ctx context.Context, command ...string) ([]byte, error) {
-	return l.ssh.Run(ctx, Cmd{Args: l.args(command...)})
+	return l.do(ctx, Cmd{}, command...)
+}
+
+// do runs command on the VM with c's input and outputs, once probe has passed on this link: its
+// arguments are made after the probe, which may leave an option out.
+func (l *vmLink) do(ctx context.Context, c Cmd, command ...string) ([]byte, error) {
+	if err := l.probe(ctx); err != nil {
+		return nil, err
+	}
+	c.Args = l.args(command...)
+	return l.ssh.Run(ctx, c)
+}
+
+// probe has ssh read the link's options without connecting (ssh -G), once a link. An ssh that does
+// not know KnownHostsCommand (before OpenSSH 8.5) runs none, so the option is left out for it; any
+// other option ssh does not read refuses the run here, naming the fix, before a run whose failure
+// would read as the VM's, or as no answer.
+func (l *vmLink) probe(ctx context.Context) error {
+	if l.probed {
+		return nil
+	}
+	read := func() error {
+		_, err := l.ssh.Run(ctx, Cmd{Args: append([]string{"-G"}, l.args("true")...)})
+		return err
+	}
+	err := read()
+	if err != nil && ctx.Err() == nil && !l.noKnownHostsCommand && strings.Contains(strings.ToLower(err.Error()), "bad configuration option: knownhostscommand") {
+		l.noKnownHostsCommand = true
+		err = read()
+	}
+	switch {
+	case err == nil:
+		l.probed = true
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, exec.ErrNotFound):
+		return fmt.Errorf("ssh is not installed on this machine, and the VM is reached over SSH: %w", err)
+	}
+	return refuse("fix what ssh says: its configuration (~/.ssh/config, /etc/ssh/ssh_config) or an ssh too old for these options, then run the same command again",
+		"this machine's ssh does not read the options that make the VM's pinned host key the only one it trusts (%v)", err)
 }
 
 // try runs `sudo -n <ctl> --help` on the VM: the link as strict as a run's, and the very sudo
 // each run's command takes (a sudoers rule naming the ctl alone included), before anything is
 // asked.
 func (l *vmLink) try(ctx context.Context, ctl string) error {
+	// Probed here, not through run alone: its refusal is returned as it is, not as the VM's.
+	if err := l.probe(ctx); err != nil {
+		return err
+	}
 	if _, err := l.run(ctx, "sudo", "-n", shellQuote(ctl), "--help"); err != nil {
 		return fmt.Errorf("%s does not answer over SSH, or does not run sudo without a password: %w (--host, --user and --ssh-key reach it; its key is the one in %s, which --known-hosts-line gave; or its sudoers does not let the user run `%s` without a password)", l.at(), err, l.known, ctl)
 	}
@@ -201,7 +253,7 @@ func (in *Installer) sshKitVerbs(reach *VMReach, stderr io.Writer, prepare func(
 			}
 			var out bytes.Buffer
 			in.O.logf("running the handoff %s on %s", req.Handoff, l.at())
-			_, err = l.ssh.Run(cmd.Context(), Cmd{Args: l.args("sudo", shellQuote(ctl), "kit", "create", shellQuote(req.Handoff), "--json"), Stdin: bytes.NewReader(body), Stdout: &limitedWriter{w: &out, n: maxKitAnswer + 1}, Stream: stderr})
+			_, err = l.do(cmd.Context(), Cmd{Stdin: bytes.NewReader(body), Stdout: &limitedWriter{w: &out, n: maxKitAnswer + 1}, Stream: stderr}, "sudo", shellQuote(ctl), "kit", "create", shellQuote(req.Handoff), "--json")
 			if err != nil {
 				return nil, fmt.Errorf("%s: %s kit create: %w; if its run went that far, what it issued is lost: the project's script decides whether it can be issued again", l.at(), ctl, err)
 			}
@@ -232,7 +284,7 @@ func (in *Installer) sshKitVerbs(reach *VMReach, stderr io.Writer, prepare func(
 			// shown. A status the VM's check gives counts only with the verdict it prints: sudo or
 			// ssh failing exit 1 or 255 too, and that is no answer, never not proven.
 			var out bytes.Buffer
-			_, err = l.ssh.Run(cmd.Context(), Cmd{Args: l.args("sudo", shellQuote(ctl), "kit", "check", shellQuote(handoff), shellQuote(instance)), Stdout: &limitedWriter{w: &out, n: maxKitVerdict}, Stream: stderr})
+			_, err = l.do(cmd.Context(), Cmd{Stdout: &limitedWriter{w: &out, n: maxKitVerdict}, Stream: stderr}, "sudo", shellQuote(ctl), "kit", "check", shellQuote(handoff), shellQuote(instance))
 			said := func(verdict string) bool {
 				return slices.Contains(strings.Split(out.String(), "\n"), handoff+" "+instance+": "+verdict)
 			}
@@ -361,7 +413,7 @@ func (in *Installer) TakeKitVM(ctx context.Context, t *VMKitTake, stdin io.Reade
 	}
 	ctl := in.R.Ctl()
 	o.logf("installing on %s over SSH with %s", l.at(), g.names())
-	if _, err := l.ssh.Run(ctx, Cmd{Args: l.args("sudo", shellQuote(ctl), "install", "--given", "-", "--no-input"), Stdin: bytes.NewReader(raw), Stream: o.Log}); err != nil {
+	if _, err := l.do(ctx, Cmd{Stdin: bytes.NewReader(raw), Stream: o.Log}, "sudo", shellQuote(ctl), "install", "--given", "-", "--no-input"); err != nil {
 		return fmt.Errorf("%s: the install over SSH: %w; `%s` tells where it stopped, and the same `vm kit take` command, with the same flags, gives the kit again", l.at(), err, l.command("sudo", shellQuote(ctl), "status"))
 	}
 	return nil

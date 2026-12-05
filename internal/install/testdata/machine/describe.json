@@ -1,0 +1,103 @@
+{
+  "format": 1,
+  "name": "name",
+  "short_name": "short_name",
+  "release": {
+    "version": "version",
+    "revision": 1
+  },
+  "channel": "channel",
+  "shapes": [
+    "shapes"
+  ],
+  "inputs": [
+    {
+      "key": "key",
+      "type": "type",
+      "secret": true,
+      "required": true,
+      "optional": true,
+      "shapes": [
+        "shapes"
+      ],
+      "when": "when",
+      "advanced": true,
+      "as_file": true,
+      "profile": "profile",
+      "prompt": "prompt",
+      "default": "default"
+    }
+  ],
+  "tls_inputs": [
+    {
+      "key": "key",
+      "type": "type",
+      "secret": true,
+      "required": true,
+      "optional": true,
+      "shapes": [
+        "shapes"
+      ],
+      "when": "when",
+      "advanced": true,
+      "as_file": true,
+      "profile": "profile",
+      "prompt": "prompt",
+      "default": "default",
+      "tls_modes": [
+        "tls_modes"
+      ]
+    }
+  ],
+  "first_install_only": [
+    "first_install_only"
+  ],
+  "registry": "registry",
+  "stowage_version": "stowage_version",
+  "capabilities": [
+    "capabilities"
+  ],
+  "routes": [
+    {
+      "name": "name",
+      "loopback_port": 1
+    }
+  ],
+  "l4_routes": [
+    {
+      "name": "name",
+      "protocol": "protocol",
+      "port": 1
+    }
+  ],
+  "handoffs": [
+    {
+      "name": "name",
+      "for": "for",
+      "instance": "instance",
+      "ask": [
+        {
+          "key": "key",
+          "prompt": "prompt",
+          "secret": true
+        }
+      ],
+      "gives": [
+        "gives"
+      ],
+      "check": true
+    }
+  ],
+  "secrets": [
+    {
+      "key": "key",
+      "rotate": {
+        "key": "rotate"
+      },
+      "settable": {
+        "key": true
+      },
+      "as_file": true
+    }
+  ]
+}

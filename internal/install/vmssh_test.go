@@ -256,3 +256,26 @@ func TestEverySSHVerbTakesTheVMsHostKey(t *testing.T) {
 		t.Errorf("verbs %v, want %v", verbs, want)
 	}
 }
+
+// The VM's key is the known file's alone: every other source of trust ssh has is turned off.
+func TestSSHArgsTrustTheKnownFileAlone(t *testing.T) {
+	t.Parallel()
+	a := sshArgsChecking("yes", "vm", "known", "ops", "192.0.2.10", "", "true")
+	for _, o := range []string{"BatchMode=yes", "HashKnownHosts=no", "StrictHostKeyChecking=yes", "HostKeyAlias=vm", `UserKnownHostsFile="known"`,
+		"GlobalKnownHostsFile=/dev/null", "KnownHostsCommand=none", "CheckHostIP=no", "UpdateHostKeys=no",
+		"VerifyHostKeyDNS=no", "ControlMaster=no", "ControlPath=none"} {
+		n := slices.Index(a, o)
+		if n < 1 || a[n-1] != "-o" {
+			t.Errorf("ssh %q: no -o %s", a, o)
+		}
+	}
+}
+
+// Leaving KnownHostsCommand out changes ssh's options alone, never the command's words.
+func TestWithoutKnownHostsCommandKeepsTheCommand(t *testing.T) {
+	t.Parallel()
+	a := withoutKnownHostsCommand(sshArgsChecking("yes", "vm", "known", "ops", "192.0.2.10", "", "echo", "-o", "KnownHostsCommand=none"))
+	if !slices.Equal(a[len(a)-4:], []string{"--", "echo", "-o", "KnownHostsCommand=none"}) || slices.Index(a, "KnownHostsCommand=none") != len(a)-1 {
+		t.Errorf("ssh %q", a)
+	}
+}

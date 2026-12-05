@@ -358,7 +358,7 @@ func (in *Installer) CreateVM(ctx context.Context, c *VMCreate) error {
 			return err
 		}
 		fmt.Fprintf(o.Out, "\nIts first install waits for %s, which the cloud-config never carries. %s holds them, for you alone: once the first boot is done (a VM boots its recovery system, then reboots), run, with its address for <address>:\n  %s\n", given.names(), givenFile, givenSteps(mach.User, "<address>", ctl, givenFile, givenPin, c.SSHKey))
-		fmt.Fprintf(o.Out, "%s\n", givenRetired)
+		fmt.Fprintf(o.Out, "%s\n%s\n", givenOldSSH, givenRetired)
 		if st.Release != nil {
 			fmt.Fprintf(o.Out, "Its disk carries %s: its first boot also writes %s's OS and reboots into it, and the step is for that OS (`%s status` over SSH names it).\n", boot.release, m.Tag, ctl)
 		}

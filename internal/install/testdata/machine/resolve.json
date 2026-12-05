@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "name": "name",
+  "release": {
+    "version": "version",
+    "revision": 1
+  },
+  "channel": "channel",
+  "installer": "installer",
+  "stowage_version": "stowage_version",
+  "signed_by": "signed_by",
+  "yanked": true
+}

@@ -1,0 +1,11 @@
+{
+  "migration": "migration",
+  "kept": {
+    "project_version": "project_version",
+    "revision": 1,
+    "schema": "schema",
+    "snapshot": "snapshot"
+  },
+  "after": "after",
+  "barriers": "barriers"
+}

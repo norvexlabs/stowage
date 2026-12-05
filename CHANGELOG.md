@@ -3,6 +3,27 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.58.0]
+
+### Added
+
+- `describe --json` and `vm seed --json` give `capabilities`, the names of what this Stowage
+  offers (`ssh-allow` first), so a program tests a name instead of comparing Stowage versions.
+- The machine interface's objects are files beside it, every key with a value of its type, made
+  from the installer itself: a program's fake installer and its readers are tested against them.
+- The VM's `health --json` is documented: `{"ready", "reason"}`, exit 1 when not ready.
+
+### Changed
+
+- ssh to a VM takes the VM's pinned key alone: no known-hosts command, SSHFP record, key rotation
+  or connection another ssh shares can stand in for it, as in the OpenTofu provider. ssh reads
+  these options first, without connecting: an ssh before OpenSSH 8.5, which runs no known-hosts
+  command, is given the others (and the `install --given` step `vm create` prints says to leave
+  that option out there); one that cannot read them is refused before anything runs.
+
+- `kit create --json` and `schema --json` print their object indented, as every other `--json`
+  does (the same keys and values).
+
 ## [0.57.0] - 2026-12-04
 
 ### Added

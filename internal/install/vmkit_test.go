@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -29,13 +30,29 @@ type kitSSH struct {
 	// precheckErr.
 	prechecks   int
 	precheckErr error
-	calls       [][]string
-	stdins      []string
-	stdout      string
-	err         error
+	// probes counts the runs of `ssh -G` that check ssh takes the link's options, which answer
+	// probeErrs in turn, then probeErr; probeArgs are the last one's arguments.
+	probes    int
+	probeErrs []error
+	probeErr  error
+	probeArgs []string
+	calls     [][]string
+	stdins    []string
+	stdout    string
+	err       error
 }
 
 func (s *kitSSH) Run(_ context.Context, c Cmd) ([]byte, error) {
+	if len(c.Args) > 0 && c.Args[0] == "-G" {
+		s.probes++
+		s.probeArgs = c.Args
+		if len(s.probeErrs) > 0 {
+			err := s.probeErrs[0]
+			s.probeErrs = s.probeErrs[1:]
+			return nil, err
+		}
+		return nil, s.probeErr
+	}
 	if n := len(c.Args); n > 4 && slices.Equal(c.Args[n-4:], []string{"sudo", "-n", "notes-stow", "--help"}) {
 		s.prechecks++
 		return nil, s.precheckErr
@@ -299,7 +316,7 @@ func TestVMKitTakeFailureNamesTheLink(t *testing.T) {
 	}
 	err = runVMKit(t, in, bytes.NewReader(sealed), "take", "notes-1", "-", "--no-input", "--user", "ops")
 	if err == nil || !strings.Contains(err.Error(), "`ssh -o HostKeyAlias=notes-1 -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o ") ||
-		!strings.Contains(err.Error(), " -o GlobalKnownHostsFile=/dev/null -o HashKnownHosts=no ops@notes-1 -- sudo notes-stow status` tells where it stopped") ||
+		!strings.Contains(err.Error(), " -o ControlMaster=no -o ControlPath=none ops@notes-1 -- sudo notes-stow status` tells where it stopped") ||
 		strings.Contains(err.Error(), "BatchMode") || strings.Contains(err.Error(), "-o -o") ||
 		!strings.HasSuffix(err.Error(), "and the same `vm kit take` command, with the same flags, gives the kit again") {
 		t.Errorf("err = %v", err)
@@ -362,7 +379,7 @@ func TestKitCreateJSON(t *testing.T) {
 	c := kitCommand(kitRelease(), &raw, io.Discard, func(bool) Prompter { return nil }, g.verbs())
 	c.SetArgs([]string{"create", "client", "--json"})
 	c.SetIn(strings.NewReader(`{"instance":"s","answers":{"SITE":"x"}}`))
-	if err := c.ExecuteContext(context.Background()); err != nil || !strings.Contains(raw.String(), `"log":""`) {
+	if err := c.ExecuteContext(context.Background()); err != nil || !strings.Contains(raw.String(), `"log": ""`) {
 		t.Errorf("no log: %v %s", err, raw.String())
 	}
 	// --json never asks: --no-input and --accessible with it change nothing, and are taken.
@@ -421,4 +438,69 @@ type askCounter struct{ n int }
 func (a *askCounter) Ask(context.Context, Form) (map[string]string, error) {
 	a.n++
 	return nil, errors.New("asked")
+}
+
+// The link's options are read by ssh once a link, before any run: an ssh that does not know
+// KnownHostsCommand (before OpenSSH 8.5, which runs none) is given the others; one refusing another
+// option is refused with the fix, nothing run; a run cut short or no ssh at all is said as such.
+func TestVMLinkProbesSSHOptions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	link := func(ssh *kitSSH) (*Installer, *vmLink) {
+		in, _, _ := vmKitRun(t, ssh, nil)
+		l, err := in.link(VMReach{Host: "notes-1", User: "ops", KnownHostsLine: testKnownLine})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in, l
+	}
+	old := &kitSSH{probeErrs: []error{errors.New("ssh -G: exit status 255: command-line line 0: Bad configuration option: knownhostscommand")}}
+	_, l := link(old)
+	if err := l.try(ctx, "notes-stow"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.run(ctx, "true"); err != nil || old.probes != 2 || old.prechecks != 1 || len(old.calls) != 1 ||
+		slices.Contains(old.calls[0], "KnownHostsCommand=none") || !slices.Contains(old.calls[0], "ControlPath=none") || slices.Contains(old.probeArgs, "KnownHostsCommand=none") {
+		t.Errorf("an ssh before 8.5: %v, probes %d, runs %q", err, old.probes, old.calls)
+	}
+	// A run as the link's first use, and vm host-key, take the probe's answer too.
+	knhc := errors.New("ssh -G: exit status 255: command-line line 0: Bad configuration option: knownhostscommand")
+	first := &kitSSH{probeErrs: []error{knhc}}
+	_, l = link(first)
+	if _, err := l.run(ctx, "true"); err != nil || len(first.calls) != 1 || slices.Contains(first.calls[0], "KnownHostsCommand=none") {
+		t.Errorf("a first run on an ssh before 8.5: %v, runs %q", err, first.calls)
+	}
+	hkOld := &kitSSH{probeErrs: []error{knhc}, stdout: "x"}
+	in, _ := link(hkOld)
+	_, _ = in.HostKey(ctx, VMReach{Host: "notes-1", User: "ops", KnownHostsLine: testKnownLine})
+	if len(hkOld.calls) != 1 || slices.Contains(hkOld.calls[0], "KnownHostsCommand=none") {
+		t.Errorf("vm host-key on an ssh before 8.5: runs %q", hkOld.calls)
+	}
+	current := &kitSSH{}
+	_, l = link(current)
+	if _, err := l.run(ctx, "true"); err != nil || current.probes != 1 || !slices.Contains(current.calls[0], "KnownHostsCommand=none") {
+		t.Errorf("a current ssh: %v, probes %d, runs %q", err, current.probes, current.calls)
+	}
+	broken := &kitSSH{probeErr: errors.New("ssh -G: exit status 255: /home/ops/.ssh/config line 3: Bad configuration option: bogus")}
+	_, l = link(broken)
+	if err := l.try(ctx, "notes-stow"); !isRefused(err) || !strings.Contains(err.Error(), "bogus") || strings.Contains(err.Error(), "sudo") ||
+		!strings.Contains(fixOf(err), "its configuration") || broken.prechecks != 0 || broken.probes != 1 {
+		t.Errorf("err = %v (fix %q), prechecks %d, probes %d", err, fixOf(err), broken.prechecks, broken.probes)
+	}
+	cut, cancel := context.WithCancel(ctx)
+	cancel()
+	_, l = link(&kitSSH{probeErr: errors.New("ssh -G: signal: killed")})
+	if _, err := l.run(cut, "true"); !errors.Is(err, context.Canceled) || isRefused(err) {
+		t.Errorf("a run cut short: %v", err)
+	}
+	_, l = link(&kitSSH{probeErr: fmt.Errorf("ssh -G: %w", exec.ErrNotFound)})
+	if _, err := l.run(ctx, "true"); isRefused(err) || !strings.Contains(err.Error(), "ssh is not installed") {
+		t.Errorf("no ssh: %v", err)
+	}
+	// vm host-key reaches the VM through the link: refused the same way, nothing run.
+	hk := &kitSSH{probeErr: broken.probeErr}
+	in, _ = link(hk)
+	if _, err := in.HostKey(ctx, VMReach{Host: "notes-1", User: "ops", KnownHostsLine: testKnownLine}); !isRefused(err) || len(hk.calls) != 0 {
+		t.Errorf("vm host-key: %v, runs %q", err, hk.calls)
+	}
 }

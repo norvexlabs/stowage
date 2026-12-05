@@ -165,8 +165,8 @@ func TestSchemaOnDocker(t *testing.T) {
 		t.Fatalf("a release kept: %v %q", err, e.out)
 	}
 	e.out.Reset()
-	if err := in.Schema(ctx, "", true); err != nil || strings.TrimSpace(e.out.String()) !=
-		`{"migration":"12","kept":{"project_version":"0.9.0","revision":2,"schema":"10"},"after":"10","barriers":"a rollback barrier after migration 10"}` {
+	if err := in.Schema(ctx, "", true); err != nil || e.out.String() !=
+		"{\n  \"migration\": \"12\",\n  \"kept\": {\n    \"project_version\": \"0.9.0\",\n    \"revision\": 2,\n    \"schema\": \"10\"\n  },\n  \"after\": \"10\",\n  \"barriers\": \"a rollback barrier after migration 10\"\n}\n" {
 		t.Fatalf("--json: %v %q", err, e.out)
 	}
 	none := newEnv(t)

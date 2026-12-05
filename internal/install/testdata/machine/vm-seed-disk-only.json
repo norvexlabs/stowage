@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "platform": "platform",
+  "disk": {
+    "key": {
+      "format": "format",
+      "image": "image",
+      "os_gib": 1,
+      "image_gib": 1,
+      "disk_gib": 1,
+      "cloud_image": "cloud_image"
+    }
+  },
+  "app_gib": 1
+}

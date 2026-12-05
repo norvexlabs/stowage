@@ -3,7 +3,6 @@ package install
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -163,7 +162,7 @@ func (in *Installer) Schema(ctx context.Context, after string, asJSON bool) erro
 		}
 	}
 	if asJSON {
-		return json.NewEncoder(in.O.Out).Encode(rep)
+		return printJSON(in.O.Out, rep)
 	}
 	w := in.O.Out
 	fmt.Fprintf(w, "migration  %s\n", rep.Migration)

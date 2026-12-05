@@ -96,6 +96,9 @@ func TestVMSeedMachineMaterial(t *testing.T) {
 	if s.MetaData != "instance-id: notes-1\nlocal-hostname: notes-1\n" {
 		t.Errorf("meta_data %q", s.MetaData)
 	}
+	if !slices.Equal(s.Capabilities, capabilityNames) {
+		t.Errorf("capabilities %q, want %q", s.Capabilities, capabilityNames)
+	}
 	osGiB := int((23000 + diskSlackMiB + 1023) / 1024)
 	if s.AppGiB != 20 {
 		t.Errorf("app_gib %d", s.AppGiB)

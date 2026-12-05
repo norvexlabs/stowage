@@ -1,0 +1,44 @@
+{
+  "format": 1,
+  "name": "name",
+  "installed": {
+    "version": "version",
+    "revision": 1,
+    "installer": "installer"
+  },
+  "channel": "channel",
+  "installing": true,
+  "install_failed": "install_failed",
+  "previous": {
+    "version": "version",
+    "revision": 1,
+    "installer": "installer"
+  },
+  "inputs": [
+    "inputs"
+  ],
+  "registry": "registry",
+  "values": {
+    "inputs": {
+      "key": "inputs"
+    },
+    "tls": "tls",
+    "domains": {
+      "key": "domains"
+    },
+    "ports": {
+      "key": 1
+    },
+    "http_port": 1,
+    "https_port": 1,
+    "acme_ca": "acme_ca",
+    "acme_ca_root": "acme_ca_root",
+    "acme_ca_root_error": "acme_ca_root_error",
+    "pull_login": true,
+    "pull_login_error": "pull_login_error"
+  },
+  "helm": {
+    "revision": 1,
+    "status": "status"
+  }
+}

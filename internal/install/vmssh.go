@@ -33,14 +33,19 @@ func sshPathOK(dir string) error {
 // key of that public one alone (ssh's other keys would spend the VM's few authentication tries),
 // and StrictHostKeyChecking set to checking. The VM's key is the file known's alone: the
 // operator's global known hosts are never read, and a key ssh records is written in the clear
-// (HashKnownHosts=no), which the operator can read and check.
+// (HashKnownHosts=no), which the operator can read and check. No other source of trust is taken:
+// no known-hosts command, no SSHFP record in DNS, no key the server offers to rotate in, no address
+// check against another file, and no multiplexed connection another ssh opened and checked against
+// other files.
 //
 // alias is the name the VM's key has in known (HostKeyAlias): every link names it, so ssh never
 // looks the key up under its own idea of the host (an ssh_config HostName or Port).
 func sshArgsChecking(checking, alias, known, user, addr, pubKey string, command ...string) []string {
 	// Quoted: ssh splits an option's value at white space, into several files.
 	args := []string{"-o", "HostKeyAlias=" + alias, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=" + checking,
-		"-o", `UserKnownHostsFile="` + known + `"`, "-o", "GlobalKnownHostsFile=/dev/null", "-o", "HashKnownHosts=no"}
+		"-o", `UserKnownHostsFile="` + known + `"`, "-o", "GlobalKnownHostsFile=/dev/null", "-o", "HashKnownHosts=no",
+		"-o", "KnownHostsCommand=none", "-o", "CheckHostIP=no", "-o", "UpdateHostKeys=no", "-o", "VerifyHostKeyDNS=no",
+		"-o", "ControlMaster=no", "-o", "ControlPath=none"}
 	pub := expandHome(pubKey)
 	if priv, ok := strings.CutSuffix(pub, ".pub"); ok {
 		if _, err := os.Stat(priv); err == nil {
@@ -50,6 +55,24 @@ func sshArgsChecking(checking, alias, known, user, addr, pubKey string, command 
 		}
 	}
 	return append(append(args, user+"@"+addr, "--"), command...)
+}
+
+// withoutKnownHostsCommand is args without -o KnownHostsCommand=none among ssh's options (before
+// "--": the command's words are kept as they are), for an ssh that does not know the option
+// (before OpenSSH 8.5) and so runs no known-hosts command.
+func withoutKnownHostsCommand(args []string) []string {
+	out := make([]string, 0, len(args))
+	for n := 0; n < len(args); n++ {
+		if args[n] == "--" {
+			return append(out, args[n:]...)
+		}
+		if args[n] == "-o" && n+1 < len(args) && args[n+1] == "KnownHostsCommand=none" {
+			n++
+			continue
+		}
+		out = append(out, args[n])
+	}
+	return out
 }
 
 // seedHostAlias is the name a pinned known_hosts file gives the VM's one-time host key.

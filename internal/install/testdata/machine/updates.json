@@ -1,0 +1,25 @@
+{
+  "channel": "channel",
+  "current": {
+    "version": "version",
+    "revision": 1
+  },
+  "target": {
+    "version": "version",
+    "revision": 1
+  },
+  "available": true,
+  "left_by_rollback": true,
+  "rewrite": true,
+  "installed": {
+    "version": "version",
+    "revision": 1
+  },
+  "passive": true,
+  "follows": "follows",
+  "no_installer": true,
+  "changelog": "changelog",
+  "needs_unordered": true,
+  "checks_installer": true,
+  "takes_inputs": true
+}

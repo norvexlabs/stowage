@@ -1,0 +1,110 @@
+{
+  "format": 1,
+  "name": "name",
+  "os": {
+    "version": "version",
+    "revision": 1
+  },
+  "installed": {
+    "version": "version",
+    "revision": 1
+  },
+  "previous": {
+    "version": "version",
+    "revision": 1,
+    "installer": "installer"
+  },
+  "inputs": [
+    "inputs"
+  ],
+  "values": {
+    "inputs": {
+      "key": "inputs"
+    },
+    "tls": "tls",
+    "domains": {
+      "key": "domains"
+    },
+    "ports": {
+      "key": 1
+    },
+    "http_port": 1,
+    "https_port": 1,
+    "acme_ca": "acme_ca",
+    "acme_ca_root": "acme_ca_root",
+    "acme_ca_root_error": "acme_ca_root_error",
+    "pull_login": true,
+    "pull_login_error": "pull_login_error"
+  },
+  "installing": true,
+  "install_failed": "install_failed",
+  "restore_awaited": true,
+  "front_waits": true,
+  "made_again": true,
+  "volumes_split": true,
+  "channel": "channel",
+  "registry": "registry",
+  "short_name": "short_name",
+  "address": "address",
+  "registry_ca": "registry_ca",
+  "tune": "tune",
+  "disk": {
+    "path": "path",
+    "total_bytes": 1,
+    "available_bytes": 1,
+    "used_bytes": 1
+  },
+  "disk_pressure": {
+    "level": "level",
+    "used_pct": 1,
+    "soft_pct": 1,
+    "hard_pct": 1,
+    "last_post": {
+      "at": "2026-01-02T03:04:05Z",
+      "level": "level",
+      "used_pct": 1,
+      "result": "result",
+      "ok": true
+    }
+  },
+  "cert": {
+    "subject": "subject",
+    "not_after": "2026-01-02T03:04:05Z",
+    "days_left": 1,
+    "warning": "warning"
+  },
+  "boot": "boot",
+  "reset_failed": "reset_failed",
+  "fallback": true,
+  "on_trial": true,
+  "failed_boot": {
+    "release": {
+      "version": "version",
+      "revision": 1
+    },
+    "at": "2026-01-02T03:04:05Z",
+    "reason": "reason",
+    "kept": "kept",
+    "dir": "dir",
+    "seq": 1
+  },
+  "reboot_pending": true,
+  "boot_id": "boot_id",
+  "boot_settled": true,
+  "boot_judged": {
+    "seq": 1,
+    "verdict": "verdict",
+    "on_trial": true,
+    "reboots": true,
+    "reason": "reason",
+    "kept": "kept",
+    "error": "error"
+  },
+  "boot_judged_error": "boot_judged_error",
+  "registry_login": "registry_login",
+  "registry_login_error": "registry_login_error",
+  "job": "job",
+  "events": 1,
+  "events_error": "events_error",
+  "network_warning": "network_warning"
+}

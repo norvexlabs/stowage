@@ -1,0 +1,34 @@
+{
+  "settings": {
+    "configured": true,
+    "destination": "destination",
+    "rclone_config_set": true,
+    "rclone_config_from": "rclone_config_from",
+    "recipients": [
+      "recipients"
+    ],
+    "retention_days": 1,
+    "schedule": "schedule",
+    "profile": "profile",
+    "keep_local": 1,
+    "locked": true,
+    "profiles": [
+      "profiles"
+    ]
+  },
+  "next": "next",
+  "running": true,
+  "last": {
+    "object": "object",
+    "profile": "profile",
+    "release": {
+      "version": "version",
+      "revision": 1
+    },
+    "started": "2026-01-02T03:04:05Z",
+    "finished": "2026-01-02T03:04:05Z",
+    "bytes": 1,
+    "error": "error",
+    "prune_error": "prune_error"
+  }
+}

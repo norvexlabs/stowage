@@ -616,7 +616,9 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   (<error>)`, or `; putting the boot assessment back failed too, so the next boot may choose the
   passive system (<grubenv>): <error>` — read with `<short>-stow events`. It is refused for a release other than the one confirmed.
 - `health` answers whether the install is ready, as the health gate judges it (every service up,
-  the health provider's answer); not ready, it fails with the reason. Until the boot is over, as
+  the health provider's answer); not ready, it fails with the reason (`error: not ready: <reason>`,
+  exit 1). Ready, it prints `ready` (exit 0); with `--json`, `{"ready": bool, "reason": "..."}`
+  either way, `reason` left out when ready, the exit status as without it. Until the boot is over, as
   `status --json`'s `boot_settled` judges it ([machine interface](machine-interface.md)), it is not
   ready, with no check: while `<name>.service` runs (`the boot is still bringing the install up
   (<name>.service is <state>)`), then until `<name>-health.service` ended (`the health gate has

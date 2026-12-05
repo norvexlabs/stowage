@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "result": "result",
+  "release": {
+    "version": "version",
+    "revision": 1
+  },
+  "refused": {
+    "reason": "reason",
+    "fix": "fix",
+    "absent": true
+  }
+}

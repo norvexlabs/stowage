@@ -96,6 +96,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
     "format": 1,
     "platform": "truenas",
     "stowage_version": "0.57.0",
+    "capabilities": ["ssh-allow"],
     "user_data": "#cloud-config\n…",
     "known_hosts_line": "vm-seed-host-key ssh-ed25519 AAAA…",
     "fingerprint": "SHA256:…",
@@ -135,7 +136,9 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   program gates what it asks of the VM by it (`ssh-allow` needs an OS built by Stowage 0.50.0 or
   later) instead of an input the operator could set wrong. It tells the OS right after that first
   install only: an `upgrade` or a `rollback` later changes it, which the VM's own `describe --json`
-  gives.
+  gives. `capabilities` are that OS's, the names `describe --json` gives
+  ([machine interface](machine-interface.md)) — `ssh-allow` among them —, which a program tests
+  instead of comparing `stowage_version`; an installer from before Stowage 0.58.0 gives no key.
   `user_data` is the cloud-config for `--platform` (a NoCloud seed's `user-data`, or a cloud's
   user data); it carries no secret input, but the one-time SSH host key it makes the VM serve
   until its install and the reboot after it, as `vm create`'s does for what it gives over SSH.
@@ -764,7 +767,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   root). It carries no secret,
   but with `--secrets` or given material (see "Given over SSH") the one-time host key (its header says so).
 - **Given over SSH.** A secret input in `--answers` (`--set` and `--set-file` of one are still refused, as a command line is no place for it) and the front's `byo` certificate, key and CA and its client CA (`--cert`, `--key`, `--ca`, `--client-ca`, or the answers file's `tls` section, `--tls byo` asking the paths on a terminal) never enter the cloud-config. `vm create` checks each before a VM exists (the pair, its expiry, its chain, that it covers each route's domain, the input's own check, 1 MiB in all), the review names them and never a value, the seed says only `await_secrets: true`, carries no `tls` for `byo`, and writes `/etc/<name>/install.yaml.given` (`byo`, else `given`), and the first boot waits. A chain without `--ca` is checked against this machine's trusted CAs, and again by the install against the VM's, so give `--ca` for a private CA. A required secret input the file does not give is refused, as the install over SSH has no terminal to ask it, and so is `--secrets` with any of them, by the rule `vm seed --await-secrets` follows (`--secrets and <names>: the first install waits for one of them over SSH, …`; its fix names the inputs to remove from the answers file, the TLS material to leave out — `--cert`, `--key`, `--ca`, `--client-ca` and the answers file's `tls` section — or `--secrets`): it restores an install, so create the VM with `--secrets` alone and give them by a re-run over SSH.
-  By hand, `vm create` writes `<out>/<hostname>.given` (0600) and `<out>/<hostname>.given.known_hosts` beside the seed, refuses a `.given` already there, and prints the step, for `<address>` the VM's: `ssh -o HostKeyAlias=vm-seed-host-key -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o 'UserKnownHostsFile="<file>.known_hosts"' -o GlobalKnownHostsFile=/dev/null -o HashKnownHosts=no [-i KEY -o IdentitiesOnly=yes] <user>@<address> -- sudo <short>-stow install --given - --no-input < <file> && rm <file> <file>.known_hosts`. Run again after a failure, it finishes the install, and only success removes the file; a VM that rebooted since the install began has retired the one-time key, so ssh refuses it: check the VM's own key on its console, run the command without its `HostKeyAlias`, `StrictHostKeyChecking`, `UserKnownHostsFile`, `GlobalKnownHostsFile` and `HashKnownHosts` options, and remove the file. An `--out` with a character ssh reads in a path (`%`, a backslash, `"`) is refused for this file. With a disk of another release the first boot also writes this release's OS and reboots: the step is for that OS, and `vm create` says so. An install finished by this step leaves the one-time key served until the VM's next reboot, and `known_hosts` empty. `install --given` is refused on Kairos's recovery system, as the reset wipes what it installs: the step works once the first boot rebooted.
+  By hand, `vm create` writes `<out>/<hostname>.given` (0600) and `<out>/<hostname>.given.known_hosts` beside the seed, refuses a `.given` already there, and prints the step, for `<address>` the VM's: `ssh -o HostKeyAlias=vm-seed-host-key -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o 'UserKnownHostsFile="<file>.known_hosts"' -o GlobalKnownHostsFile=/dev/null -o HashKnownHosts=no -o KnownHostsCommand=none -o CheckHostIP=no -o UpdateHostKeys=no -o VerifyHostKeyDNS=no -o ControlMaster=no -o ControlPath=none [-i KEY -o IdentitiesOnly=yes] <user>@<address> -- sudo <short>-stow install --given - --no-input < <file> && rm <file> <file>.known_hosts`, and under it `An ssh before OpenSSH 8.5 refuses the KnownHostsCommand option, which it never runs: leave that option out.`, which holds for every run of the step. Run again after a failure, it finishes the install, and only success removes the file; a VM that rebooted since the install began has retired the one-time key, so ssh refuses it: check the VM's own key on its console, run the command without its `HostKeyAlias`, `StrictHostKeyChecking`, `UserKnownHostsFile`, `GlobalKnownHostsFile` and `HashKnownHosts` options, and remove the file. An `--out` with a character ssh reads in a path (`%`, a backslash, `"`) is refused for this file. With a disk of another release the first boot also writes this release's OS and reboots: the step is for that OS, and `vm create` says so. An install finished by this step leaves the one-time key served until the VM's next reboot, and `known_hosts` empty. `install --given` is refused on Kairos's recovery system, as the reset wipes what it installs: the step works once the first boot rebooted.
   A handoff kit goes to a VM made: `vm kit take HOSTNAME FILE --known-hosts-line LINE` opens it
   here and gives what it holds to the VM's install over SSH (see [kits](kits.md)).
 
@@ -800,7 +803,13 @@ first reboot after the install, or `vm host-key`), then the VM's own, which `vm 
 prints (`known_hosts_line`) or which its console shows (`ssh-keygen -lf
 /etc/ssh/ssh_host_ed25519_key.pub`). That key alone is accepted (ssh's `StrictHostKeyChecking=yes`
 against a file holding that line alone, under `$XDG_STATE_HOME/<name>/known-hosts/`, never your
-own known hosts); without it a verb is refused before any connection (exit 3: `<host>: the VM's
+own known hosts, a `KnownHostsCommand`, an SSHFP record in DNS, or a connection another ssh shares:
+the runs set `KnownHostsCommand=none`, `CheckHostIP=no`, `UpdateHostKeys=no`, `VerifyHostKeyDNS=no`,
+`ControlMaster=no` and `ControlPath=none`; ssh reads them first, without connecting (`ssh -G`), once a
+run: an ssh before OpenSSH 8.5, which runs no known-hosts command, is given the others, and one
+that does not read them — its configuration, say — is refused before any run, exit 3: `this
+machine's ssh does not read the options that make the VM's pinned host key the only one it
+trusts (…)`); without it a verb is refused before any connection (exit 3: `<host>: the VM's
 host key is not known: --known-hosts-line gives it`). A line that is not one host name or address
 and one key (a pattern, a list, a hashed name, `[host]:port`, a `@` marker) is refused. The verbs
 on the VM itself (`backup`, `upgrade`, `rollback`, `reset-db`, `network …`) run there, over your

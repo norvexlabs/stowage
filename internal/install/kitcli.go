@@ -251,7 +251,7 @@ func kitJSON(cmd *cobra.Command, s *spec.Spec, handoff, request string, verbs ki
 	if err != nil {
 		return err
 	}
-	if err := json.NewEncoder(stdout).Encode(issued); err != nil {
+	if err := printJSON(stdout, issued); err != nil {
 		return fmt.Errorf("the kit could not be written to standard output: %w; what the handoff issued is lost: the project's script decides whether it can be issued again", err)
 	}
 	return nil

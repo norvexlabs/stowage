@@ -1,0 +1,91 @@
+{
+  "format": 1,
+  "platform": "platform",
+  "stowage_version": "stowage_version",
+  "capabilities": [
+    "capabilities"
+  ],
+  "user_data": "user_data",
+  "meta_data": "meta_data",
+  "known_hosts_line": "known_hosts_line",
+  "fingerprint": "fingerprint",
+  "host_key_private": "host_key_private",
+  "disk": {
+    "key": {
+      "format": "format",
+      "image": "image",
+      "os_gib": 1,
+      "image_gib": 1,
+      "disk_gib": 1,
+      "cloud_image": "cloud_image"
+    }
+  },
+  "app_gib": 1,
+  "disk_file": {
+    "path": "path",
+    "format": "format",
+    "sha256": "sha256",
+    "image_gib": 1,
+    "disk_gib": 1
+  },
+  "netboot": {
+    "base_url": "base_url",
+    "script_name": "script_name",
+    "boot_script": "boot_script",
+    "config_url": "config_url",
+    "user_data_name": "user_data_name",
+    "kernel_name": "kernel_name",
+    "initrd_name": "initrd_name",
+    "rootfs_name": "rootfs_name",
+    "ca_name": "ca_name",
+    "ca_pem": "ca_pem",
+    "files": {
+      "key": "files"
+    }
+  },
+  "await_secrets": true,
+  "await_tls": true,
+  "await_given": [
+    "await_given"
+  ],
+  "waiting": [
+    "waiting"
+  ],
+  "registry_login": "registry_login",
+  "interfaces": [
+    {
+      "role": "role",
+      "mac": "mac",
+      "attach": "attach",
+      "primary": true
+    }
+  ],
+  "size": {
+    "cpus": {
+      "min": 1,
+      "recommended": 1
+    },
+    "memory_mib": {
+      "min": 1,
+      "recommended": 1
+    },
+    "app_gib": {
+      "min": 1,
+      "recommended": 1
+    }
+  },
+  "firewall": {
+    "ssh_sources": [
+      "ssh_sources"
+    ],
+    "open_ports": [
+      {
+        "protocol": "protocol",
+        "port": 1,
+        "sources": [
+          "sources"
+        ]
+      }
+    ]
+  }
+}
