@@ -80,9 +80,20 @@ jobs:
       # and the tag, and the signature is recorded in Sigstore's public transparency log.
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
         with:
-          cosign-release: v3.0.2
+          cosign-release: v3.1.6
+      # With an ephemeral P-384 key (SHA-384), as Stowage's own signatures; the bundle is verified as
+      # a user verifies it, and its certificate's key checked P-384, before anything is published.
       - name: sign the checksums
-        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+        run: |
+          cosign sign-blob --yes --signing-algorithm=ecdsa-sha2-384-nistp384 --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+          cosign verify-blob dist/SHA256SUMS --bundle dist/SHA256SUMS.sigstore.json \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          [ "$(jq -r .messageSignature.messageDigest.algorithm dist/SHA256SUMS.sigstore.json)" = SHA2_384 ] ||
+            { echo "the signature's digest is not SHA-384"; exit 1; }
+          jq -r '.verificationMaterial | (.certificate // .x509CertificateChain.certificates[0]).rawBytes' dist/SHA256SUMS.sigstore.json | base64 -d |
+            openssl x509 -inform DER -noout -text | grep -q 'NIST CURVE: P-384' ||
+            { echo "the signing certificate's key is not P-384"; exit 1; }
       # GitHub's attestations need a public repository (or Enterprise): a private one skips them.
       - if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

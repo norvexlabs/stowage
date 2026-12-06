@@ -3,6 +3,14 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.58.2]
+
+### Changed
+
+- Stowage's release checksums are signed with an ECDSA P-384 key and SHA-384, as Stowage's own
+  signatures are, and the release is published only once that signature verifies; the command
+  that checks it is unchanged.
+
 ## [0.58.1] - 2026-12-05
 
 ### Fixed

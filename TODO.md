@@ -150,6 +150,16 @@ notes; each item's test turns the probe into a gate.
    issue found) or stop a VM before its devices are deleted (`truenas_vm_power`'s delete does
    nothing, and `truenas_vm_device`'s delete refuses a running VM). Each goes once the provider
    covers it: drop the verb and its step from the example, and `internal/truenas` with the last.
+6. **Post-quantum signatures (ML-DSA, FIPS 204) once Sigstore signs with them; checked at each
+   release.** Every signature of the stack is classic today: the release checksums of Stowage and
+   stowage-deploy (keyless, ECDSA P-384 with SHA-384), the module's package (keyless, P-256: `cosign
+   sign` takes no algorithm) and a project's releases (`signing: cosign-key`, P-256 to P-521, checked
+   in-process with sigstore-go). Checked 2026-12-06: cosign v3.0.2's `--signing-algorithm` offers
+   ECDSA and RSA alone, and Fulcio issues no ML-DSA certificate. At each release, check the latest
+   cosign, sigstore-go and the public Fulcio and Rekor for ML-DSA (or a hybrid ML-DSA + ECDSA); once
+   they sign and verify it, add it beside today's signature, by the rule above: an ML-DSA (or hybrid)
+   publisher key that `signing` accepts and the verifier checks, the release workflows signing with it
+   too, every existing key and signature still accepted.
 
 ## Should
 

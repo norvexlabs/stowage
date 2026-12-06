@@ -134,8 +134,10 @@ not on `main` or is not CHANGELOG.md's top entry, an entry without its date (`##
 YYYY-MM-DD`), and a runner that is not x86-64; runs `make check`, `make build`, `lint` on the three
 examples with the binary it publishes, all with a read-only token; the end-to-end suites run
 locally, in `make gate`, not on GitHub. A second job, which runs none of the repository's code,
-signs `SHA256SUMS` keyless with cosign (`SHA256SUMS.sigstore.json`; the certificate names the
-workflow and the tag, and the signature is recorded in Sigstore's public transparency log), attests
+signs `SHA256SUMS` keyless with cosign (`SHA256SUMS.sigstore.json`; an ephemeral P-384 key, SHA-384;
+the certificate names the workflow and the tag, and the signature is recorded in Sigstore's public
+transparency log), verifies that bundle as a user does and refuses one whose digest is not SHA-384 or whose key is
+not P-384, attests
 the binary's build provenance when the repository is public (GitHub's attestations need a public
 repository), and publishes the GitHub release `Stowage <x.y.z>` with `stowage-linux-amd64`, its
 SBOM `stowage-linux-amd64.spdx.json` (SPDX, made by the build job with the syft every release's

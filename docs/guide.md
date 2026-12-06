@@ -11,8 +11,8 @@ and is the place to copy from once the basics work.
 
 - **Stowage itself.** Download `stowage-linux-amd64`, `SHA256SUMS` and
   `SHA256SUMS.sigstore.json` from the project's GitHub release, check that the checksums were
-  signed by this repository's release workflow from the release's tag (cosign v3), then the
-  binary against them:
+  signed by this repository's release workflow from the release's tag (cosign v3; the signature
+  is ECDSA P-384 with SHA-384 from release 0.58.2 on), then the binary against them:
 
   ```bash
   cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
