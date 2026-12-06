@@ -260,7 +260,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   the key `--known-hosts-line` gives (the seed's `known_hosts_line`, or the VM's own), and retires the seed's one-time key at once — its file and sshd drop-in
   removed, its retirement marked on the OEM partition, sshd reloaded — so the VM serves its own
   key alone from then on (as its first boot after the install would). It takes `--user`,
-  `--ssh-key`, `--host` (the address, default HOSTNAME) and `--known-hosts-line`, and prints
+  `--ssh-key` (the public key file, refused as `vm kit` refuses it: see [kits](kits.md)), `--host` (the address, default HOSTNAME) and `--known-hosts-line`, and prints
   `{"format": 1, "public_key": "ssh-ed25519 AAAA…", "known_hosts_line": "<host name> ssh-ed25519
   AAAA…", "fingerprint": "SHA256:…", "public_key_p384": "ecdsa-sha2-nistp384 AAAA…",
   "known_hosts_line_p384": "<host name> ecdsa-sha2-nistp384 AAAA…", "fingerprint_p384": "SHA256:…",

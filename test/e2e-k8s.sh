@@ -274,13 +274,16 @@ session=$(kubectl get -n "$NS" secret notes-stowage -o jsonpath='{.data.SESSION_
 hookpw=$(returned)
 grep -q '^ *SESSION_SECRET: ' "$OP/secrets.yaml" && grep -qF -- "$session" "$OP/secrets.yaml" || fail "the export does not hold the Secret's SESSION_SECRET"
 grep -q '^ *ADMIN_PASSWORD: ' "$OP/secrets.yaml" && grep -qF -- "$hookpw" "$OP/secrets.yaml" || fail "the export does not hold what the hook returned"
-! grep -qE '^ +ADMIN_EMAIL:|dockerconfigjson' "$OP/secrets.yaml" || fail "the export holds an input that is no secret, or the pull login"
+email=$(kubectl get -n "$NS" secret notes-stowage -o jsonpath='{.data.ADMIN_EMAIL}' | base64 -d)
+! grep -qE '^    ADMIN_EMAIL:|dockerconfigjson' "$OP/secrets.yaml" || fail "the export holds an input that is no secret among its secrets, or the pull login"
+grep -qE "^        ADMIN_EMAIL: ['\"]?${email//./\\.}['\"]?\$" "$OP/secrets.yaml" || fail "the export's given inputs do not hold ADMIN_EMAIL"
 for v in "$session" "$hookpw"; do
 	! grep -qF -- "$v" "$WORK/k8s-secrets.age" "$WORK/k8s-secrets.log" || fail "a value is in the clear in the export or its log"
 done
-ctl v1.sh k8s install --namespace notes2 --release notes2 --secrets secrets.yaml --no-input --set ADMIN_EMAIL=admin@notes.test --timeout 3m >"$WORK/restore.log" 2>&1 ||
+ctl v1.sh k8s install --namespace notes2 --release notes2 --secrets secrets.yaml --no-input --timeout 3m >"$WORK/restore.log" 2>&1 ||
 	{ cat "$WORK/restore.log"; cluster_logs >&2; fail "k8s install --secrets of a second release"; }
 [[ $(kubectl get -n notes2 secret notes2-stowage -o jsonpath='{.data.SESSION_SECRET}' | base64 -d) == "$session" ]] || fail "the second release's Secret does not hold the exported SESSION_SECRET"
+[[ $(kubectl get -n notes2 secret notes2-stowage -o jsonpath='{.data.ADMIN_EMAIL}' | base64 -d) == "$email" ]] || fail "the second release does not take ADMIN_EMAIL from the export's given inputs"
 [[ $(kubectl get -n notes2 secret notes2-stowage-provision -o jsonpath='{.data.ADMIN_PASSWORD}' | base64 -d) == "$hookpw" ]] || fail "the second release's outputs Secret does not hold what the hook returned"
 [[ $(kubectl get -n notes2 secret notes2-stowage-provision -o jsonpath='{.metadata.labels.stowage\.dev/restore-awaited}') == true ]] || fail "the outputs Secret is not marked as awaiting a backup"
 grep -qF 'not provisioned: the provision hook' "$WORK/restore.log" || { cat "$WORK/restore.log"; fail "the install with --secrets ran the hook on an empty database"; }

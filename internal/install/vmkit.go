@@ -66,6 +66,9 @@ func (in *Installer) link(r VMReach) (*vmLink, error) {
 	if err := checkUser(l.user); err != nil {
 		return nil, fmt.Errorf("--user %s: %w", l.user, err)
 	}
+	if err := checkLinkKey(r.SSHKey); err != nil {
+		return nil, err
+	}
 	if strings.HasPrefix(l.addr, "-") || strings.ContainsAny(l.addr, " \t\r\n%@\"'\\") {
 		return nil, fmt.Errorf("--host %q: a host name or an address", l.addr)
 	}
@@ -196,6 +199,36 @@ func (l *vmLink) command(command ...string) string { return sshCommandLine(l.arg
 
 // at names the VM as an ssh destination, in messages.
 func (l *vmLink) at() string { return l.user + "@" + l.addr }
+
+// checkLinkKey refuses a given --ssh-key ssh would not log in with: ssh is given the private key
+// beside a public key file (its name without .pub), so a path that is not a .pub, or one with
+// neither file, would leave ssh to its default keys, which the VM need not admit.
+func checkLinkKey(key string) error {
+	if key == "" {
+		return nil
+	}
+	pub := expandHome(key)
+	// ssh expands % tokens and ${…} in -i's path: a key there would be another file.
+	if i := strings.IndexAny(pub, "%$"); i >= 0 {
+		return refuse("give --ssh-key a key in a path without % or $",
+			"--ssh-key %s: ssh reads %q in a key's path", key, pub[i])
+	}
+	priv, ok := strings.CutSuffix(pub, ".pub")
+	if !ok {
+		fix := "give --ssh-key the public key file (.pub) of a key this machine holds, its private key beside it"
+		if _, err := os.Stat(pub); err == nil {
+			fix = "give --ssh-key " + key + ".pub (ssh logs in with " + key + ", beside it; the .pub need not exist)"
+		}
+		return refuse(fix, "--ssh-key %s: not a public key file (.pub): ssh logs in with the private key beside it", key)
+	}
+	for _, f := range []string{priv, pub} {
+		if _, err := os.Stat(f); err == nil {
+			return nil
+		}
+	}
+	return refuse("give --ssh-key the public key file of a key this machine holds",
+		"--ssh-key %s: neither it nor %s exists", key, priv)
+}
 
 // reachFlags are --user, --ssh-key, --host and --known-hosts-line: how SSH reaches a VM, as every
 // verb that does takes them.

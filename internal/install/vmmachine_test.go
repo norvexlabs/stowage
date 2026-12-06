@@ -1098,3 +1098,64 @@ func TestVMDryRunText(t *testing.T) {
 		}
 	}
 }
+
+// --ssh-key names a public key file and ssh logs in with the private key beside it: a path that is
+// not a .pub, or one with neither file, is refused rather than leaving ssh to its default keys;
+// a .pub beside its private key, or alone (an agent holds the private key), gives ssh that key.
+func TestALinksKeyIsAPublicKeyFileThisMachineHolds(t *testing.T) {
+	t.Parallel()
+	const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEAIlrmYko7n75rw1in9PSsqvQQwoVBxv2WjCA2q6yuS"
+	state, dir := t.TempDir(), t.TempDir()
+	in := &Installer{R: kitRelease(), O: Options{Log: io.Discard, SSH: &kitSSH{}, Getenv: func(k string) string {
+		if k == "XDG_STATE_HOME" {
+			return state
+		}
+		return ""
+	}}}
+	priv, lone := filepath.Join(dir, "id"), filepath.Join(dir, "agent")
+	for _, f := range []string{priv, priv + ".pub", lone + ".pub"} {
+		if err := os.WriteFile(f, []byte("k"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reach := func(k string) VMReach {
+		return VMReach{Host: "notes-1", User: "ops", Address: "192.0.2.10", SSHKey: k, KnownHostsLine: "notes-1 " + key}
+	}
+	for k, want := range map[string]string{priv + ".pub": priv, lone + ".pub": lone + ".pub"} {
+		l, err := in.link(reach(k))
+		if err != nil {
+			t.Fatalf("%s: %v", k, err)
+		}
+		if args := l.args("true"); !slices.Contains(args, want) || !slices.Contains(args, "IdentitiesOnly=yes") {
+			t.Errorf("%s: %q, want -i %s", k, args, want)
+		}
+	}
+	for k, want := range map[string]string{
+		priv:                           "not a public key file (.pub)",
+		filepath.Join(dir, "none.pub"): "neither it nor " + filepath.Join(dir, "none") + " exists",
+		filepath.Join(dir, "a%h.pub"):  `ssh reads '%' in a key's path`,
+	} {
+		_, err := in.link(reach(k))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", k, err, want)
+		}
+		if _, ok := Refusal(err); !ok {
+			t.Errorf("%s: %v is no refusal", k, err)
+		}
+	}
+	// The fix names the .pub beside a private key only when it is there: followed, it works.
+	pem := filepath.Join(dir, "ops.pem")
+	if err := os.WriteFile(pem, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{priv: "give --ssh-key " + priv + ".pub", pem: "give --ssh-key " + pem + ".pub", filepath.Join(dir, "gone"): "of a key this machine holds"} {
+		_, err := in.link(reach(k))
+		if r, _ := Refusal(err); !strings.Contains(r.Fix, want) {
+			t.Errorf("%s: fix %q, want %q", k, r.Fix, want)
+		}
+	}
+	// Followed, the fix for a private key with no .pub beside it is a link.
+	if l, err := in.link(reach(pem + ".pub")); err != nil || !slices.Contains(l.args("true"), pem) {
+		t.Errorf("%s.pub: %v", pem, err)
+	}
+}

@@ -3,6 +3,16 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.59.1]
+
+### Fixed
+
+- `vm kit` and `vm host-key` refuse an `--ssh-key` that is not a public key file (`.pub`), one
+  with neither it nor its private key on this machine, or one whose path holds `%` or `$` (which
+  ssh expands there), where ssh was left to the user's default keys, which the VM may refuse.
+  stowage-deploy before 0.2.2 gives a take the private key's path, which a release built with this
+  one refuses: use stowage-deploy 0.2.2 or later.
+
 ## [0.59.0] - 2026-12-06
 
 ### Added
