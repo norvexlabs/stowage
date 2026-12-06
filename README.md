@@ -27,9 +27,12 @@ Licence: Apache 2.0 · Design: [docs/DESIGN.md](docs/DESIGN.md) · Release notes
 
 ## The stack, end to end
 
-<p align="center">
-  <img src="docs/img/stack.svg" alt="Four projects, one job each, each used by the next: Stowage packages a product once and runs it anywhere; the OpenTofu provider declares an install as infrastructure; terraform-stowage-vm makes one ready machine on a cloud; stowage-deploy deploys and cares for whole stacks of products" width="960">
-</p>
+<p align="center"><a href="https://github.com/norvexlabs/stowage"><img src="docs/img/stack-1.svg" alt="1. Stowage, package and run (you are here): builds a product once, signs it and publishes it; its installer runs it on Docker, Kubernetes or a VM, and keeps caring for it" width="210"></a><a href="https://github.com/norvexlabs/terraform-provider-stowage"><img src="docs/img/stack-2.svg" alt="2. OpenTofu provider, declare it: makes an install part of your infrastructure code, beside the machine or cluster it runs on" width="210"></a><a href="https://github.com/norvexlabs/terraform-stowage-vm"><img src="docs/img/stack-3.svg" alt="3. VM module, one machine: turns a product into one ready VM on a cloud, written once for every product and every cloud" width="210"></a><a href="https://github.com/norvexlabs/stowage-deploy"><img src="docs/img/stack-4.svg" alt="4. stowage-deploy, whole stacks: deploys several products together from one command, then backs them up, upgrades and restores them" width="172"></a><br><sub>Each box links to its project. Use only what you need: each project works alone, on top of the ones before it.</sub></p>
+
+**Stowage is the first layer, and the only one a product needs.** A publisher describes a product
+once and ships it as a signed release to an OCI registry; an operator runs its installer, which
+installs the product on a Docker host, a Kubernetes cluster or a VM appliance and then upgrades,
+rolls back, backs up and restores it. Every layer above drives that same installer.
 
 | Project | Its job | Use it when |
 |---|---|---|
