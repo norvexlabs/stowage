@@ -19,7 +19,7 @@ const restoreAwaitedLabel = "stowage.dev/restore-awaited"
 
 // K8sExportSecrets is the release's secrets as `secrets export` writes them on Docker (one
 // format, SecretsFile): the spec's secrets and the secret inputs on Kubernetes its Secrets hold,
-// and what the provision hook returned, encrypted to recipients. The pull Secret, the operator's
+// its other inputs (given), and what the provision hook returned, encrypted to recipients. The pull Secret, the operator's
 // credential, is never in it; the front's CA neither (the chart's ingress owns the certificate).
 func (in *Installer) K8sExportSecrets(ctx context.Context, recipients []string) ([]byte, error) {
 	in.kube = true
@@ -37,6 +37,18 @@ func (in *Installer) K8sExportSecrets(ctx context.Context, recipients []string) 
 			f.Secrets[k] = v
 		}
 	}
+	// Its other inputs too; no TLS material: the chart's ingress owns the certificate, and the
+	// client CA is the Docker front's alone.
+	// One whose recorded value is its default naming other inputs, expanded, is left out: the
+	// release made again derives it again (Kubernetes records no DerivedVar).
+	if inputs := in.exportedInputs(func(k string) string {
+		if i, ok := in.R.Spec.Input(k); ok && refInDefault.MatchString(i.Default) && rec[k] == expandDefault(i.Default, func(n string) string { return rec[n] }) {
+			return ""
+		}
+		return rec[k]
+	}); inputs != nil {
+		f.Given = &Given{Project: in.R.Spec.Name, Inputs: inputs}
+	}
 	outs, err := in.readSecret(ctx, in.O.K8s.provisionName())
 	if err != nil {
 		return nil, err
@@ -48,7 +60,7 @@ func (in *Installer) K8sExportSecrets(ctx context.Context, recipients []string) 
 		f.Provision[k] = outs[k]
 	}
 	in.O.logf("exporting %d secret(s) of release %s in %s and %d value(s) the provision hook returned", len(f.Secrets), in.O.K8s.Release, in.O.K8s.Namespace, len(f.Provision))
-	return encryptSecrets(f, in.R.Ctl()+" k8s", recipients)
+	return encryptSecrets(f, in.R.Ctl()+" k8s", recipients, in.exportShrink())
 }
 
 // k8sUseSecrets reads --secrets for a first install on Kubernetes, as Docker's install does
@@ -64,8 +76,21 @@ func (in *Installer) k8sUseSecrets() error {
 	if f.FrontCA != nil {
 		in.O.logf("--secrets: front_ca left out: on Kubernetes the chart's ingress owns the certificate")
 	}
+	if f.Front != nil {
+		in.O.logf("--secrets: front left out: on Kubernetes the chart's ingress owns TLS")
+	}
 	in.useSecrets(f)
-	return nil
+	return in.takeExportGiven(f, in.k8sExportInputLeft, false, in.useK8sGiven)
+}
+
+// k8sExportInputLeft is why the Kubernetes install leaves out the input key of an export's given
+// section, "" when it takes it: one this release does not declare, or not on Kubernetes (a route's
+// domain is the chart's).
+func (in *Installer) k8sExportInputLeft(key string) string {
+	if i, ok := in.R.Spec.Input(key); !ok || !i.OnKubernetes() {
+		return fmt.Sprintf("is no input of %s %s on Kubernetes", in.R.Spec.Name, in.R.Manifest.ProjectVersion)
+	}
+	return ""
 }
 
 // k8sRestoredOutputs is the merge of the provision hook's outputs Secret --secrets makes: each

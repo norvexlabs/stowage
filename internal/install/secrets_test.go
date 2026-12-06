@@ -111,7 +111,7 @@ func TestASecretsFileLackingAKeyOrCarryingAnotherIsTold(t *testing.T) {
 func TestASecretsFileIsRefusedBeforeAnythingIsWritten(t *testing.T) {
 	t.Parallel()
 	key, _ := age.GenerateX25519Identity()
-	enc, err := encryptSecrets(&SecretsFile{Project: "notes", Secrets: map[string]string{"SESSION_SECRET": "x"}}, "notes-stow", []string{key.Recipient().String()})
+	enc, err := encryptSecrets(&SecretsFile{Project: "notes", Secrets: map[string]string{"SESSION_SECRET": "x"}}, "notes-stow", []string{key.Recipient().String()}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,6 +406,7 @@ func TestASeededSecretsFileMakesAPlainInstall(t *testing.T) {
 		"provision":              []byte("project: notes\nsecrets:\n  SESSION_SECRET: seeded\nprovision:\n  ADMIN_KEY: x\n"),
 		"front_ca":               ca,
 		"provision and front_ca": append(append([]byte{}, ca...), []byte("provision:\n  ADMIN_KEY: x\n")...),
+		"given":                  []byte("project: notes\nsecrets: {}\ngiven:\n  project: notes\n  inputs: {ADMIN_EMAIL: a@example.org}\n"),
 	} {
 		e2 := newEnv(t)
 		err := e2.install(func(o *Options) { o.Secrets = file })
@@ -473,7 +474,7 @@ func TestTheSecretsExportTakesPostQuantumKeys(t *testing.T) {
 	t.Parallel()
 	a, _ := age.GenerateHybridIdentity()
 	b, _ := age.GenerateHybridIdentity()
-	enc, err := encryptSecrets(&SecretsFile{Project: "notes", Secrets: map[string]string{"SESSION_SECRET": "x"}}, "notes-stow", []string{a.Recipient().String(), b.Recipient().String()})
+	enc, err := encryptSecrets(&SecretsFile{Project: "notes", Secrets: map[string]string{"SESSION_SECRET": "x"}}, "notes-stow", []string{a.Recipient().String(), b.Recipient().String()}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

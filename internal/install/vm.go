@@ -302,7 +302,8 @@ func (in *Installer) applySettings(path string, st *Settings) error {
 	case st.AwaitGiven == "" && o.Secrets == nil:
 		return fmt.Errorf("%s: the first install waits for its secrets (`vm create --secrets`): `sudo %s install --secrets FILE` gives them; without them it would generate new ones the backups do not match (--new-secrets does, the file lost)", path, in.R.Ctl())
 	}
-	if st.TLS == "byo" {
+	// byo is named only beside a secrets export awaited, whose given section brings the certificate.
+	if st.TLS == "byo" && !(st.AwaitSecrets && st.AwaitGiven == "") {
 		return fmt.Errorf("%s: tls byo copies a certificate's private key: give it over SSH, with `sudo %s install --tls byo`", path, in.R.Ctl())
 	}
 	// Every mode's secrets: the mode is decided later, from the domains too.
@@ -324,12 +325,12 @@ func (in *Installer) applySettings(path string, st *Settings) error {
 		_, given := in.domainGiven(k)
 		domain = domain || given
 	}
-	if o.Cert == "" && o.Key == "" && !(domain && st.TLS == Loopback) {
-		o.TLS = cmp.Or(o.TLS, st.TLS)
+	if o.Cert == "" && o.Key == "" && !(domain && st.TLS == Loopback) && o.TLS == "" && st.TLS != "" {
+		o.TLS, o.modeFrom = st.TLS, "the VM's settings decide"
 	}
 	// A VM created to serve its own certificate never moves to another mode for lack of it.
-	if st.AwaitGiven == "byo" {
-		o.TLS = cmp.Or(o.TLS, "byo")
+	if st.AwaitGiven == "byo" && o.TLS == "" {
+		o.TLS, o.modeFrom = "byo", "the VM's settings decide"
 	}
 	o.HTTPPort = cmp.Or(o.HTTPPort, st.HTTPPort)
 	o.HTTPSPort = cmp.Or(o.HTTPSPort, st.HTTPSPort)

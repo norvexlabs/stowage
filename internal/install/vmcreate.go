@@ -564,34 +564,30 @@ func (in *Installer) seedSettings(ctx context.Context, c *VMCreate, p Platform, 
 // "": none); the secret inputs and TLS material (`install --given -`) when given holds any (the
 // --answers file's secret inputs, a certificate) or byo (a seed's --tls byo, whose certificate
 // goes after the boot), the install then taking byo when a certificate goes, else its own mode.
-// A secrets export beside given material is refused: the install waits for one of them.
+// A secrets export beside given material is refused: the install waits for one of them. A seed's
+// byo beside a secrets export waits for the export, whose given section brings the certificate:
+// the settings name byo (tls), the mode the install takes.
 func awaitOverSSH(st *Settings, secrets string, byo bool, given *Given) error {
-	if secrets != "" && (byo || given != nil) {
-		var what, fix []string
+	if secrets != "" && given != nil {
+		var fix []string
+		if len(given.Inputs) > 0 {
+			fix = append(fix, "remove "+strings.Join(sortedKeys(given.Inputs), ", ")+" from the --answers file")
+		}
 		// A certificate goes in byo mode alone, which is what is left out: without it, its
 		// certificate is refused as being for byo, naming the flags.
-		cert := byo
-		if given != nil {
-			what = append(what, given.names())
-			if len(given.Inputs) > 0 {
-				fix = append(fix, "remove "+strings.Join(sortedKeys(given.Inputs), ", ")+" from the --answers file")
-			}
-			cert = cert || given.TLS != nil && given.TLS.Cert != ""
-			if given.TLS != nil && given.TLS.ClientCA != "" {
-				fix = append(fix, "leave out the client CA (--client-ca and the --answers file's tls client_ca)")
-			}
-		}
-		if byo {
-			what = append(what, "--tls byo")
-		}
-		if cert {
+		if given.TLS != nil && given.TLS.Cert != "" {
 			fix = append(fix, "leave out --tls byo (choose another --tls mode)")
 		}
+		if given.TLS != nil && given.TLS.ClientCA != "" {
+			fix = append(fix, "leave out the client CA (--client-ca and the --answers file's tls client_ca)")
+		}
 		return refuse(strings.Join(fix, " and ")+", or leave out "+secrets,
-			"%s and %s: the first install waits for one of them over SSH, a secrets export (install --secrets -) or what install --given - gives", secrets, strings.Join(what, ", "))
+			"%s and %s: the first install waits for one of them over SSH, a secrets export (install --secrets -) or what install --given - gives", secrets, given.names())
 	}
 	st.AwaitSecrets = secrets != "" || byo || given != nil
 	switch {
+	case byo && secrets != "":
+		st.TLS = "byo"
 	case byo:
 		st.AwaitGiven = "byo"
 	case given != nil:
@@ -1589,7 +1585,8 @@ func (in *Installer) vmSettings(ctx context.Context) (*Settings, []string, *Give
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	// A certificate decides the mode the VM's install takes; the settings never name byo.
+	// A certificate decides the mode the VM's install takes; the settings name byo only beside a
+	// secrets export awaited (awaitOverSSH).
 	shown := mode
 	if mode == "byo" {
 		shown = ""

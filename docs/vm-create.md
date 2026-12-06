@@ -67,11 +67,11 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   inputs): whether a VM of that platform can be made from the registry (`--registry`), refused
   (exit 3) as `vm seed` refuses a platform the registry holds no disk for — a program's check
   before it destroys a VM it may need to make again.
-  `--await-secrets` with `--tls byo` or with a secret input the answers file holds is refused by
+  `--await-secrets` with a secret input or a client CA the answers file holds is refused by
   `vm create`'s one rule (`--await-secrets and <names>: the first install waits for one of them
   over SSH, a secrets export (install --secrets -) or what install --given - gives`, `<names>` the
-  inputs, then `--tls byo`; its fix: `remove <inputs> from the --answers file and leave out --tls
-  byo, or leave out --await-secrets`, naming only what was given), as is a
+  inputs; its fix: `remove <inputs> from the --answers file, or leave out --await-secrets`, naming
+  only what was given), as is a
   `--disk-dir` that is no directory, and a certificate, key, CA or client CA an answers file's
   `tls` section gives (`none` aside; the seed takes none of `--cert`, `--key`, `--ca`,
   `--client-ca`): the seed carries none (a path the file names that does not exist fails first,
@@ -85,7 +85,12 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   (`--set`, `--set-file`), is refused, naming them (`<names>: a seed carries no secret input and
   no TLS material; they go after the boot, over SSH`), never printing a value: they go once the
   VM answers, `sudo <short>-stow install --given - --no-input` over SSH. The first install waits
-  over SSH by `vm create`'s one rule: for a secrets export with `--await-secrets`; for the secret
+  over SSH by `vm create`'s one rule: for a secrets export with `--await-secrets` (with `--tls
+  byo` too, the settings then saying `tls: byo` beside `await_secrets: true`, and no
+  `install.yaml.given`: the export's `given` section brings the certificate, its key and CA, see
+  `secrets export` in [installer](installer.md); an export holding none is refused by the install,
+  naming `--cert FILE --key FILE` beside `--secrets`; the settings' mode and inputs win over the
+  export's `front` and `given`, said); for the secret
   inputs `--answers` holds (named in `await_given`) and, with `--tls byo`, the certificate, in one
   `install --given -` file (`project: <name>`, `inputs: {KEY: value}`, and its `tls` section),
   past the first boot's switch to this release's OS when its disk carries another; the seed never
@@ -219,7 +224,9 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   `await_secrets` (`--await-secrets`) and `await_tls` (`--tls byo`) say what the first install
   waits for over SSH, left out when false; `await_given` names, sorted, the secret inputs the
   `--answers` file holds (never a value; left out when none), which it waits for too, given over
-  SSH (`sudo <short>-stow install --given - --no-input`, with the certificate when `await_tls`). `registry_login` (`--registry-login-file`) is the
+  SSH (`sudo <short>-stow install --given - --no-input`, with the certificate when `await_tls`);
+  both `await_secrets` and `await_tls` say the secrets export brings the certificate in its
+  `given` section (`sudo <short>-stow install --secrets -`). `registry_login` (`--registry-login-file`) is the
   host the login is for, never the login; left out without it. `waiting` names, sorted,
   the keys of the required secret inputs nothing gives (never a value; left out when there are
   none): the VM's first install waits for them, as `vm create` says, until they are given over
@@ -637,7 +644,11 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   `--secrets FILE` (`-` for standard input) is a decrypted `secrets export` file, a machine made
   again (or a new install's secrets file without `export: true`, a plain install): checked as `install --secrets` checks it before anything else, it is never written into
   the cloud-config, whose settings say the first install waits for it (`await_secrets: true`); a
-  secret input it holds is not named as due. The secrets go over SSH to a host key known
+  secret input it holds is not named as due. `vm create` decides the VM's TLS mode and inputs
+  itself, from its own flags and answers, and never reads the file's `given` or `front` section;
+  the VM's install takes them over SSH under its settings, which win (an export's `byo`
+  certificate beside another mode the settings name is left out, said: a `byo` VM is made again
+  with `vm seed --await-secrets --tls byo`). The secrets go over SSH to a host key known
   beforehand: `vm create` generates a one-time ed25519 host key, which the cloud-config carries
   (the seed, `seed.iso` or `user-data.yaml`, is then written 0600). While the install does not
   exist (`/usr/local/<name>/.env`) and the key was never retired, each boot writes it to

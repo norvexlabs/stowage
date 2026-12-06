@@ -205,7 +205,7 @@ func TestVMSeedNamesItsNICs(t *testing.T) {
 }
 
 // --await-secrets makes the first install wait for a secrets export; --tls byo for its certificate,
-// given over SSH: the seed carries neither, and refuses both at once.
+// given over SSH: the seed carries neither. Both wait for the export, which brings the certificate.
 func TestVMSeedAwaits(t *testing.T) {
 	t.Parallel()
 	v := newVMCreate(t, "qcow2")
@@ -226,14 +226,23 @@ func TestVMSeedAwaits(t *testing.T) {
 	if s.AwaitSecrets || !s.AwaitTLS || !st.AwaitSecrets || st.TLS != "" || awaitedGiven(cc) != "byo" {
 		t.Errorf("byo: %+v %+v %q", s, st, awaitedGiven(cc))
 	}
-	// Refused by vm create's one rule, its fix followed literally: either flag left out passes.
-	_, err = seedOf(t, v, byo, SeedOptions{AwaitSecrets: true})
-	if r, ok := Refusal(err); !ok || !strings.HasPrefix(r.Reason, "--await-secrets and --tls byo: the first install waits for one of them over SSH") ||
-		r.Fix != "leave out --tls byo (choose another --tls mode), or leave out --await-secrets" {
-		t.Errorf("both: %v", err)
+	// Both: the install waits for the export, whose given section brings the certificate; the
+	// settings name byo, the mode it takes, and no given wait.
+	if s, err = seedOf(t, v, byo, SeedOptions{AwaitSecrets: true}); err != nil {
+		t.Fatalf("both: %v\n%s", err, v.log)
+	}
+	st, cc = cloudSettings(t, s.UserData)
+	if !s.AwaitSecrets || !s.AwaitTLS || !st.AwaitSecrets || st.TLS != "byo" || awaitedGiven(cc) != "" {
+		t.Errorf("both: %+v %+v %q", s, st, awaitedGiven(cc))
+	}
+	// A secret input the answers give beside it is still refused: the install waits for one file.
+	v.r.Spec.Inputs = append(v.r.Spec.Inputs, spec.Input{Key: "ACCESS_TOKEN", Secret: true})
+	_, err = seedOf(t, v, func(o *Options) { byo(o); o.Answers = map[string]string{"ACCESS_TOKEN": "tok"} }, SeedOptions{AwaitSecrets: true})
+	if r, ok := Refusal(err); !ok || !strings.HasPrefix(r.Reason, "--await-secrets and ACCESS_TOKEN: the first install waits for one of them over SSH") ||
+		r.Fix != "remove ACCESS_TOKEN from the --answers file, or leave out --await-secrets" {
+		t.Errorf("both and an answer: %v", err)
 	}
 	// byo and a secret input the answers give: one wait, for the certificate and the input.
-	v.r.Spec.Inputs = append(v.r.Spec.Inputs, spec.Input{Key: "ACCESS_TOKEN", Secret: true})
 	if s, err = seedOf(t, v, func(o *Options) { byo(o); o.Answers = map[string]string{"ACCESS_TOKEN": "tok"} }, SeedOptions{}); err != nil {
 		t.Fatalf("byo and an answer: %v\n%s", err, v.log)
 	}
@@ -504,7 +513,7 @@ func TestAwaitOverSSHRefusal(t *testing.T) {
 	given := &Given{Project: "notes", TLS: &GivenTLS{Cert: "c", Key: "k"}, Inputs: map[string]string{"B": "2", "A": "1"}}
 	err := awaitOverSSH(&Settings{}, "--secrets", true, given)
 	r, ok := Refusal(err)
-	if !ok || r.Reason != "--secrets and the certificate and its key, A, B, --tls byo: the first install waits for one of them over SSH, a secrets export (install --secrets -) or what install --given - gives" ||
+	if !ok || r.Reason != "--secrets and the certificate and its key, A, B: the first install waits for one of them over SSH, a secrets export (install --secrets -) or what install --given - gives" ||
 		r.Fix != "remove A, B from the --answers file and leave out --tls byo (choose another --tls mode), or leave out --secrets" {
 		t.Errorf("%v (fix %q)", err, r.Fix)
 	}
@@ -521,5 +530,10 @@ func TestAwaitOverSSHRefusal(t *testing.T) {
 	st := &Settings{}
 	if err := awaitOverSSH(st, "", false, given); err != nil || !st.AwaitSecrets || st.AwaitGiven == "" {
 		t.Errorf("given alone: %v %+v", err, st)
+	}
+	// A seed's byo beside the export: accepted, the settings naming byo, no given wait.
+	st = &Settings{}
+	if err := awaitOverSSH(st, "--await-secrets", true, nil); err != nil || !st.AwaitSecrets || st.AwaitGiven != "" || st.TLS != "byo" {
+		t.Errorf("byo and the export: %v %+v", err, st)
 	}
 }

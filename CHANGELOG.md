@@ -3,6 +3,22 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.59.0]
+
+### Added
+
+- `secrets export` also carries what the install was given beyond its secrets, which no kit gives
+  a machine made again: its other inputs (a file input included), and the front's `byo`
+  certificate, key and CA and its client CA, on every shape where they apply. `install --secrets`
+  takes them back as `--given` would, under the flags, so a `byo` install, or one a handoff kit
+  fed, is made again from its export alone; an input the install would not take is left out and
+  said, never refused. The export also carries the front's TLS mode and ACME directory, so a
+  machine made again serves as the old one did unless a flag or the VM's settings say otherwise,
+  and it is refused when it would be larger than `install --secrets` takes, naming its largest
+  values.
+- `vm seed --await-secrets --tls byo` is accepted: the VM's first install takes the certificate
+  from the awaited export, and refuses one without a certificate, naming `--cert` and `--key`.
+
 ## [0.58.2] - 2026-12-06
 
 ### Changed

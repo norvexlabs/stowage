@@ -75,7 +75,7 @@ func (h *Hostd) exportSecrets(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, err)
 		return
 	}
-	raw, err := encryptSecrets(f, in.R.Ctl(), req.Recipients)
+	raw, err := encryptSecrets(f, in.R.Ctl(), req.Recipients, in.exportShrink())
 	if err != nil {
 		replyErr(w, err)
 		return

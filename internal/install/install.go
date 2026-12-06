@@ -135,6 +135,11 @@ type Options struct {
 	// PEM the TLS options read when they name it (readPEM).
 	Given    *Given
 	givenTLS *GivenTLS
+	// modeFrom says what set TLS when no flag did, as a clause ("the VM's settings decide"); empty
+	// when a flag did or nothing has. acmeRootPEM is the ACME root ACMECARoot names when it is
+	// exportACMERoot: an export's (takeExportFront).
+	modeFrom    string
+	acmeRootPEM []byte
 	// kitWork is the work factor a kit is sealed at; zero is kit.WorkFactor (a test's lower one).
 	kitWork int
 	// Prompt asks for an input nothing else gave; nil takes its default.
@@ -330,6 +335,12 @@ type Installer struct {
 	remote bool
 	// restored is the SecretsFile O.Secrets gives (useSecrets); nil when none.
 	restored *SecretsFile
+	// exportAnswers are the inputs the export's given section gave that no flag or answer of the
+	// run held, and exportACME its ACME directory taken where no flag gave one: fitExport fits
+	// both to the mode once it is decided; said holds the lines sayOnce said in this run.
+	exportAnswers map[string]string
+	exportACME    *ExportFront
+	said          map[string]bool
 	// kube: the run drives a Kubernetes release, whose secrets are the spec's and its secret inputs
 	// on Kubernetes (secretKey).
 	kube bool
@@ -405,6 +416,13 @@ func (in *Installer) Install(ctx context.Context) (err error) {
 			return err
 		}
 		in.useSecrets(f)
+		in.takeExportFront(f)
+		if err := in.takeExportGiven(f, in.exportInputLeft(in.exportMode(f)), true, func(g *Given, flag string) error { return in.useGiven(g, flag, in.shape()) }); err != nil {
+			return err
+		}
+		if err := in.byoWithoutCert(); err != nil {
+			return err
+		}
 	}
 	login, err := in.givenLogin()
 	if err != nil {
@@ -438,6 +456,7 @@ func (in *Installer) Install(ctx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
+		in.fitExport(mode)
 		if err := in.knownInputs(mode); err != nil {
 			return err
 		}
@@ -464,6 +483,7 @@ func (in *Installer) Install(ctx context.Context) (err error) {
 			return err
 		}
 		mode = m
+		in.fitExport(mode)
 		if err := in.knownInputs(mode); err != nil {
 			return err
 		}
@@ -578,6 +598,12 @@ func (in *Installer) Install(ctx context.Context) (err error) {
 	}
 	if err := in.writeClientCA(clientCA, mode); err != nil {
 		return unwritten(err)
+	}
+	// The export's root, given once the mode was decided (fitExport), after readACMECA.
+	if acmeRoot == nil && o.ACMECARoot == exportACMERoot {
+		if acmeRoot, err = clientCAs(o.acmeRootPEM); err != nil {
+			return unwritten(fmt.Errorf("--secrets: front: acme_ca_root: %w", err))
+		}
 	}
 	if acmeRoot != nil {
 		// A file of that name there before is not this run's to remove.

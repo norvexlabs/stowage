@@ -709,8 +709,27 @@ refusal is the verb's Result.
   root's certificate and key, PEM, read from the front's data volume by a container of the
   front's image, running or not; a front that made none yet is exported without it, said, and one
   that cannot be read — Docker down, the image gone — is a warning: the secrets are exported
-  without it, and a machine made again from them issues from a new root), as
-  YAML (`project`, `export: true`, `secrets`, `provision`, `front_ca: {cert, key}`), encrypted to those age public
+  without it, and a machine made again from them issues from a new root), and what else the
+  install was given, which no kit gives a machine made again: `given`, as `--given` reads it
+  (`project`, `inputs`: every input it records that is no secret, a route's domain and the ACME
+  contact among them, but one whose default named another input, which is derived again, and a
+  file input as `stowage-file:<base64>`; `tls`: in the `byo` mode the certificate, its key and its
+  CA (`cert`, `key`, `ca`), and in any mode the client CA, `client_ca`; a `byo` copy missing its
+  certificate or key is a warning, the export going out without them), and how its front serves:
+  `front`, its TLS mode (`tls_mode`) and, in the `acme` and `dns-cloudflare` modes, the ACME
+  directory `--acme-ca` gave (`acme_ca`) and its root, PEM (`acme_ca_root`; one that cannot be read
+  is a warning), as
+  YAML (`project`, `export: true`, `secrets`, `provision`, `front_ca: {cert, key}`, `given: {project, inputs, tls}`, `front: {tls_mode, acme_ca, acme_ca_root}`). The file is refused when it
+  comes to more than the 1 MiB `--secrets` takes (`the export comes to N bytes, and `install
+  --secrets` takes 1048576 at most: its largest values are …`, each named by its section, key and
+  size, never its value; the fix names the commands of the shape, as typed there: on Docker an
+  input by a re-run `<short>-stow --set-file KEY=PATH --dir D` or `--set KEY=VALUE` (`--set KEY=`
+  empties an optional one), TLS material by a re-run with `--cert`, `--key`, `--ca`, `--client-ca`
+  or `--acme-ca-root`, a provision value by `<short>-stow provision --set KEY=VALUE --dir D`; on
+  the VM the same as `sudo <short>-stow install …` and `sudo <short>-stow provision --set
+  KEY=VALUE`; on Kubernetes an input by `<short>-stow k8s upgrade --given FILE` and a provision
+  value by `<short>-stow k8s provision --set KEY=VALUE`, each with the release's `--namespace`,
+  `--release` and `--kube-context` — then export again). It is encrypted to those age public
   keys and ASCII-armored (a text file, to mail or paste; a backup's objects are binary age, as a
   large stream is; `age --decrypt` reads both), into `-o` (default `<name>-secrets.age`, 0600, never over a file; `-`
   for standard output). No private key is needed on the machine; keep the file off it.
@@ -724,12 +743,48 @@ refusal is the verb's Result.
   made from it is a plain one, whose backups run once configured, so give it no backup settings,
   add the line `export: true` to the file, and make the machine again from it (`uninstall`
   this install, or create the VM again: `--secrets` is refused on an install that exists). `provision` or
-  `front_ca` in a file without the mark is refused (they come with an export's data), naming both
+  `front_ca` (or `given`, or `front`) in a file without the mark is refused (they come with an export's data), naming both
   ways on: the line for an export, removing them for a new install's file. An export (`export: true`) makes a
   machine made again: every generated secret the file holds is taken, not generated (one it
   lacks is generated, and the run says so); its secret inputs are given (under `--set` and
   `--answers`, over the environment); what the hook returned is written to `provision.env`
-  before the stack starts, so the hook's next run is given it. Those values belong to the old
+  before the stack starts, so the hook's next run is given it. Its `front` section gives the
+  install its TLS mode where nothing else decides it: `--tls`, `--cert` or `--key`, and on the VM
+  its settings (`vm create`'s or `vm seed`'s choice) win, and a mode the release no longer offers,
+  or a loopback mode beside a domain given, is left out (each said: `--secrets: front: tls_mode M
+  left out, as <the flags given | the VM's settings> decide`; a certificate given by `--cert` and
+  `--key` picks `byo`, so a `byo` mode beside it is taken, not said). Its ACME directory and root
+  are checked as `--acme-ca` and `--acme-ca-root` would be, a bad one left out, said (`--secrets:
+  front: acme_ca left out: …`, or `acme_ca, acme_ca_root left out: …` when it holds a root; `…
+  acme_ca_root left out: …` for a bad root alone), never refused. `--acme-ca` leaves out the
+  directory and its root (`--secrets: front: acme_ca, acme_ca_root left out, as --acme-ca
+  decides`), `--acme-ca-root` the root alone (`--secrets: front: acme_ca_root left out, as
+  --acme-ca-root decides`); otherwise both are given once the mode is decided, in `acme` or
+  `dns-cloudflare` (the export's mode, or the one the domains or the form pick when it was left
+  out), and left out in another (`--secrets: front: acme_ca, acme_ca_root left out: the M mode
+  takes no ACME directory`, naming the root only when the file holds one). Its `given` section is taken as `--given`'s is (`--set`, the environment,
+  `--answers`, the TLS flags, and on the VM the settings' inputs and mode win over it, the material
+  left out said under `--secrets`: a certificate, key and CA `… left out, as <the flags given |
+  the VM's settings | the export's tls_mode> decide(s)`, a CA beside `--ca` `… as --ca decides`, a
+  client CA beside `--client-ca` `… as --client-ca decides`),
+  so a `byo` install made again serves its certificate with no flag. An input the install would
+  not take is left out and said, never refused: one the release no longer declares (`--secrets:
+  KEY is no input of <project> <version>: left out`) or declares for other shapes alone, and one
+  the mode does not ask (`… in the M TLS mode: left out`: an input `when` names the other mode
+  for, a route's domain in the loopback mode, the ACME contact outside `acme` and
+  `dns-cloudflare`), judged against the mode as soon as it is known (a flag, the settings, `front`,
+  a certificate picking `byo`) and again once the domains or the form decide it, before the
+  inputs are checked (going back to the mode on the form gives them again where the new mode asks
+  them; each left-out line is said once in the run, however often the form goes back); TLS
+  material the release takes none of is left out too. `--secrets` with `--given` or `--kit` is
+  refused (a program that gives an install both has the `given` section left out whole, said). An
+  install in the `byo` mode (`--tls byo`, the export's `tls_mode`, or a VM seeded `--tls byo
+  --await-secrets`) whose file holds no certificate and that no `--cert` gave is refused before
+  anything is written (`--secrets: the install's TLS mode is byo, as <what chose it> decide(s),
+  and the file holds no certificate: run the install again with --cert FILE --key FILE beside
+  --secrets, or give it an export written by an install of a release built with Stowage 0.59.0
+  or later, which carries the certificate`), unless the release offers no `byo` mode, which
+  `--tls byo` itself is refused for; on a terminal, the certificate is asked. Those values belong to the old
   install's data, so the hook does not run on the new, empty database — not by this run, a
   re-run or a boot: the stack starts unprovisioned, `status` says a backup is awaited
   (`.stowage-restore-awaited`), and, once `backup config` has the old install's destination,
@@ -765,7 +820,11 @@ refusal is the verb's Result.
   service `publish_ca` gives it to) still trusts the new machine. A P-384 or P-521 root signs
   the leaves itself, any other root (a P-256 one) through Caddy's intermediate (see `internal`
   below). Refused: a file still encrypted,
-  one of another project, an unknown field, `provision` or `front_ca` without `export: true`, over 1 MiB, a `front_ca` whose certificate is not a
+  one of another project, an unknown field, `provision`, `front_ca`, `given` or `front` without `export: true`, over 1 MiB, a `front`
+  without `tls_mode`, with `acme_ca_root` and no `acme_ca`, or with `acme_ca` outside `acme` and
+  `dns-cloudflare`, a `given`
+  section refused as `--given`'s file is (of another project, holding nothing, a `cert` without
+  its `key` or a `ca` without its `cert`), a `front_ca` whose certificate is not a
   CA's or whose key is not its own, and `--secrets` on an install that
   exists (it keeps its own). A key that is no secret of the release is left out, and said.
   Docker and the Kairos VM; on Kubernetes, `k8s secrets export` writes the same file and `k8s

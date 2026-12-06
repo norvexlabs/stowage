@@ -337,8 +337,10 @@ the current directory. A release with no chart (published without the shape) is 
   ASCII-armored: the generated secrets (a rotated one's `KEY_NEXT`, `KEY_PREVIOUS` and
   `KEY_ACCEPTED` with them) and the secret inputs on Kubernetes that the Secrets
   `<release>-stowage` and `<release>-stowage-secret-files` hold, and what the provision hook
-  returned (`<release>-stowage-provision`). The pull Secret (the operator's credential) is never
-  in it, nor a front CA (the chart's ingress owns the certificate). The keys are checked before
+  returned (`<release>-stowage-provision`), and the inputs on Kubernetes it records that are no
+  secret, a file input as `stowage-file:<base64>` (`given: {project, inputs}`, as `--given` reads
+  it). The pull Secret (the operator's credential) is never
+  in it, nor a front CA or other TLS material (the chart's ingress owns the certificate). The keys are checked before
   the cluster is read; it is run by the installer of the release it runs (another is refused,
   naming it, as are no release, an uninstalled one, one without the Secret and another tool's
   Secret of these names) and needs `get` on Secrets in the namespace. No value is printed. The
@@ -349,10 +351,19 @@ the current directory. A release with no chart (published without the shape) is 
   generated secret the file holds is taken (one it lacks is generated, said; a rotation under
   way goes on), its secret inputs on Kubernetes are given (under `--set` and `--answers`, over
   the environment), a key that is no secret of the release on Kubernetes (a Docker-only input,
-  the Cloudflare token) is left out and said, and a `front_ca` is left out and said. Refused
+  the Cloudflare token) is left out and said, and a `front_ca` is left out and said; the inputs
+  of its `given` section are given as `--given`'s are (`--set` and `--answers` win), one this
+  release does not declare on Kubernetes (undeclared, a route's domain, or an input of other
+  shapes alone) is left out and
+  said (`--secrets: KEY is no input of <project> <version> on Kubernetes: left out`), never
+  refused, and its `tls` and the file's `front` section are left out and said (a section left with
+  nothing is skipped, never refused). An export over the 1 MiB `--secrets` takes is refused as on
+  Docker, its fix naming `<short>-stow k8s upgrade --given FILE` for an input and `<short>-stow k8s
+  provision --set KEY=VALUE` for a provision value, with the release's flags. The export leaves out an input whose recorded value is its
+  default naming other inputs, expanded, as the release made again derives it again. Refused
   before the cluster changes: a file still encrypted, one of another project, an unknown field,
   over 1 MiB, a provision value that is no variable name or that a variable cannot hold, provision
-  values or a `front_ca` in a file without `export: true` (a new install's secrets, not an export), beside
+  values, a `front_ca`, a `given` or a `front` section in a file without `export: true` (a new install's secrets, not an export), a `given` section `--given` would refuse, beside
   `--given` or `--kit`, or naming standard input with `--registry-login-file -`; and the Secret
   `<release>-stowage` already there (an install that stopped, or one uninstalled, kept it: a
   first install reuses it, so leave out `--secrets`, or `kubectl delete secret <release>-stowage`

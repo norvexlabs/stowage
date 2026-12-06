@@ -81,8 +81,9 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   `--registry-ca`, so the install records them and its updates and upgrades read the mirror,
   with the login `registry-login` recorded for the mirror's host (below), else root's Docker login on the VM, anonymously when it has none —; any other key refused) for what its flags and `--answers` do not give (its `tls` is not taken when
   `--cert` or `--key` is given, nor when its `tls` is `none` and a domain is given, by
-  `--domains`, `--set` or `--answers`; with `--tls none`, its domains are not taken); `tls: byo` and a secret
-  input in it are refused (they are given over SSH). `--channel` (a channel name, as `lint` takes them) is recorded as
+  `--domains`, `--set` or `--answers`; with `--tls none`, its domains are not taken); `tls: byo` (but beside
+  `await_secrets: true` with no `install.yaml.given`, a seed's `--tls byo --await-secrets`, whose
+  secrets export brings the certificate) and a secret input in it are refused (they are given over SSH). `--channel` (a channel name, as `lint` takes them) is recorded as
   `STOWAGE_CHANNEL`, the channel `updates` and `upgrade` follow, at the first install only,
   once the registry (the settings', else the project's) holds a release of the project on it, as
   `vm seed --channel` checks (`--channel C: the registry P holds no release of <name> on C`;

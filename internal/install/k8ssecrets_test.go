@@ -78,14 +78,19 @@ func TestK8sSecretsExportComesBackOnDocker(t *testing.T) {
 		f.Secrets["SMTP_PASSWORD"] != "k8s-smtp" || len(f.Provision) != 1 || f.Provision["ADMIN_PASSWORD"] != "k8s-hook" || f.FrontCA != nil {
 		t.Fatalf("exported %+v", f)
 	}
+	// Its other inputs too, never a secret input (RELAY_TOKEN is one on Docker) nor TLS material.
+	if g := f.Given; g == nil || g.Project != "notes" || len(g.Inputs) != 1 || g.Inputs["ADMIN_EMAIL"] != "a@example.org" || g.TLS != nil {
+		t.Fatalf("given %+v", f.Given)
+	}
 	// Docker's install takes the file back.
 	d := newEnv(t)
 	d.r, d.self = testInstallerWith(t, "1.0.0", bothSecretInputs)
+	delete(d.vars, "ADMIN_EMAIL")
 	if err := d.install(func(o *Options) { o.Secrets = plain }); err != nil {
 		t.Fatalf("%v\n%s", err, d.log)
 	}
 	now := d.readEnv()
-	for k, want := range map[string]string{"SESSION_SECRET": "k8s-session", "POSTGRES_PASSWORD": "k8s-pg", "SMTP_PASSWORD": "k8s-smtp"} {
+	for k, want := range map[string]string{"SESSION_SECRET": "k8s-session", "POSTGRES_PASSWORD": "k8s-pg", "SMTP_PASSWORD": "k8s-smtp", "ADMIN_EMAIL": "a@example.org"} {
 		if get(now, k) != want {
 			t.Errorf("%s = %q, want %q", k, get(now, k), want)
 		}
@@ -219,7 +224,7 @@ func TestK8sInstallWithSecretsWithoutHookValuesRunsTheHook(t *testing.T) {
 func TestK8sInstallSecretsRefusals(t *testing.T) {
 	t.Parallel()
 	key, _ := age.GenerateX25519Identity()
-	enc, err := encryptSecrets(&SecretsFile{Project: "notes", Secrets: map[string]string{"SESSION_SECRET": "x"}}, "notes-stow", []string{key.Recipient().String()})
+	enc, err := encryptSecrets(&SecretsFile{Project: "notes", Secrets: map[string]string{"SESSION_SECRET": "x"}}, "notes-stow", []string{key.Recipient().String()}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,5 +335,69 @@ func TestK8sInstallWithSecretsLeavesTheFrontCAAndReplacesTheOutputs(t *testing.T
 	}
 	if len(e.f.patches) != 1 || !strings.Contains(e.f.patches[0], `"STALE":null`) || !strings.Contains(e.f.patches[0], `"ADMIN_PASSWORD":"`) {
 		t.Errorf("patches %q", e.f.patches)
+	}
+}
+
+// An export's given section gives the release its inputs on Kubernetes; an input it does not take
+// there and the TLS material are left out, said, never refused.
+func TestK8sInstallTakesAnExportsGivenInputs(t *testing.T) {
+	t.Parallel()
+	plain := []byte("project: notes\nexport: true\nsecrets: {}\ngiven:\n  project: notes\n  inputs: {ADMIN_EMAIL: given@example.org, APP_DOMAIN: notes.example.com}\n  tls: {client_ca: c}\n")
+	e := newKubeEnv(t, spec.Provider{Name: "none"})
+	delete(e.vars, "ADMIN_EMAIL")
+	if err := e.installer(func(o *Options) { o.Secrets = plain }).K8sInstall(context.Background()); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	if got := e.secretData("notes-stowage")["ADMIN_EMAIL"]; got != "given@example.org" {
+		t.Errorf("ADMIN_EMAIL %q", got)
+	}
+	for _, want := range []string{"--secrets: APP_DOMAIN is no input of notes 1.0.0 on Kubernetes: left out", "--secrets: tls left out: on Kubernetes the chart's ingress owns the certificate"} {
+		if !strings.Contains(e.log.String(), want) {
+			t.Errorf("no %q in\n%s", want, e.log)
+		}
+	}
+}
+
+// A given section the Kubernetes shape leaves nothing of (a route's domain, TLS material) is
+// skipped, said, never refused.
+func TestK8sInstallSkipsAnExportsGivenLeftEmpty(t *testing.T) {
+	t.Parallel()
+	plain := []byte("project: notes\nexport: true\nsecrets: {}\nfront: {tls_mode: acme}\ngiven:\n  project: notes\n  inputs: {APP_DOMAIN: notes.example.com, DOCKER_ONLY: d, " + ACMEEmailVar + ": ops@example.org}\n  tls: {cert: c, key: k}\n")
+	e := newKubeEnv(t, spec.Provider{Name: "none"})
+	e.release = e.at("1.0.0", 1, func(s *spec.Spec) {
+		s.Inputs = append(s.Inputs, spec.Input{Key: "DOCKER_ONLY", Prompt: "d", Optional: true, Shapes: []string{"docker"}})
+	})
+	if err := e.installer(func(o *Options) { o.Secrets = plain }).K8sInstall(context.Background()); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	for _, want := range []string{"--secrets: APP_DOMAIN is no input of notes 1.0.0 on Kubernetes: left out", "--secrets: DOCKER_ONLY is no input of notes 1.0.0 on Kubernetes: left out", "--secrets: tls left out: on Kubernetes the chart's ingress owns the certificate", "--secrets: front left out: on Kubernetes the chart's ingress owns TLS"} {
+		if !strings.Contains(e.log.String(), want) {
+			t.Errorf("no %q in\n%s", want, e.log)
+		}
+	}
+}
+
+// The Kubernetes export leaves out an input whose recorded value is its default naming another,
+// expanded: the release made again derives it again. One given another value stays.
+func TestK8sSecretsExportLeavesOutADerivedInput(t *testing.T) {
+	t.Parallel()
+	e := newKubeEnv(t, spec.Provider{Name: "none"})
+	derived := func(s *spec.Spec) {
+		s.Inputs = append(s.Inputs, inputWithDefault("OWNER_EMAIL", "${ADMIN_EMAIL}"), inputWithDefault("TEAM", "team-${ADMIN_EMAIL}"))
+	}
+	e.release = e.at("1.0.0", 1, derived)
+	e.runs("1.0.0", 1)
+	e.stored(map[string]string{"ADMIN_EMAIL": "a@example.org", "OWNER_EMAIL": "a@example.org", "TEAM": "ops", "SESSION_SECRET": "s", "POSTGRES_PASSWORD": "p"}, ours)
+	key, _ := age.GenerateX25519Identity()
+	raw, err := e.installer(nil).K8sExportSecrets(context.Background(), []string{key.Recipient().String()})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	var f SecretsFile
+	if err := yaml.Unmarshal(decrypt(t, raw, key), &f); err != nil {
+		t.Fatal(err)
+	}
+	if g := f.Given; g == nil || g.Inputs["ADMIN_EMAIL"] != "a@example.org" || g.Inputs["TEAM"] != "ops" || g.Inputs["OWNER_EMAIL"] != "" {
+		t.Errorf("given %+v", f.Given)
 	}
 }

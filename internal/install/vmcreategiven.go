@@ -98,8 +98,20 @@ const (
 	givenClientCA = "the given file's client_ca"
 )
 
-// readPEM reads what a TLS option names: a Given's PEM, else the file.
+// tlsDecider says what decided this run's TLS mode or certificate, for a message: what set TLS
+// when no flag did (modeFrom), else the flags.
+func (o *Options) tlsDecider() string {
+	if o.modeFrom != "" && o.Cert == "" && o.Key == "" {
+		return o.modeFrom
+	}
+	return "the flags given decide"
+}
+
+// readPEM reads what a TLS option names: a Given's PEM or an export's ACME root, else the file.
 func (o *Options) readPEM(path string) ([]byte, error) {
+	if path == exportACMERoot && o.acmeRootPEM != nil {
+		return o.acmeRootPEM, nil
+	}
 	if t := o.givenTLS; t != nil {
 		switch path {
 		case givenCert:
@@ -152,31 +164,42 @@ func (in *Installer) useGiven(g *Given, flag, shape string) error {
 		return nil
 	}
 	byFlag := o.Cert != "" || o.Key != "" || (o.TLS != "" && o.TLS != "byo")
-	var left []string
+	// What each item left out is left out for: the mode or certificate (tlsDecider), or its flag.
+	var reasons []string
+	left := map[string][]string{}
+	leave := func(why string, items ...string) {
+		if left[why] == nil {
+			reasons = append(reasons, why)
+		}
+		left[why] = append(left[why], items...)
+	}
 	if t.Cert != "" {
 		if byFlag {
-			left = append(left, "cert", "key")
+			leave(o.tlsDecider(), "cert", "key")
 		} else {
 			o.Cert, o.Key = givenCert, givenKey
 		}
 	}
 	if t.CA != "" {
-		if byFlag || o.CA != "" {
-			left = append(left, "ca")
-		} else {
+		switch {
+		case byFlag:
+			leave(o.tlsDecider(), "ca")
+		case o.CA != "":
+			leave("--ca decides", "ca")
+		default:
 			o.CA = givenCA
 		}
 	}
 	if t.ClientCA != "" {
 		if o.ClientCA != "" {
-			left = append(left, "client_ca")
+			leave("--client-ca decides", "client_ca")
 		} else {
 			o.ClientCA = givenClientCA
 		}
 	}
 	o.givenTLS = t
-	if len(left) > 0 {
-		o.logf("%s: tls: %s left out, as the flags given decide", flag, strings.Join(left, ", "))
+	for _, why := range reasons {
+		o.logf("%s: tls: %s left out, as %s", flag, strings.Join(left[why], ", "), why)
 	}
 	return nil
 }

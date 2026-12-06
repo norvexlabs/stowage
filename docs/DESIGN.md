@@ -2183,7 +2183,17 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   the first install waits); then a backup is restored. Kubernetes writes and takes the same file
   (`k8s secrets export`, `k8s install --secrets`): one format, so a file restores on any shape
   where its keys apply; its hook's wait is a label on the outputs Secret, which `k8s provision`
-  removes, as the cluster keeps no install directory for a marker file. That SSH is pinned: the seed gives the
+  removes, as the cluster keeps no install directory for a marker file. The export also carries
+  what the install was given beyond its secrets (`given`, the `--given` file's shape: its other
+  inputs, the `byo` certificate, key and CA, the client CA), as a kit is single use and a machine
+  made again takes none; taken back, it is `--given`'s material under the flags, and what the
+  release no longer takes is left out, never refused, as a secret it no longer declares is. The
+  front's recorded mode and ACME directory go beside it (`front`), not in `given`, a kit's format
+  whose issuer never picks the target's mode; without them a machine made again would take the
+  mode its domains pick. So a
+  seed may await an export with `--tls byo`: its settings name `tls: byo` beside `await_secrets`
+  (no `install.yaml.given`), which they refuse otherwise, and the install refuses an export
+  without a certificate, naming `--cert`/`--key`. That SSH is pinned: the seed gives the
   VM a one-time host key in its cloud-config and refuses any other, as a first contact taking
   whatever key answers would hand the secrets to whoever answered first. The key is a secret of
   little worth: it is served only until the install (from `/run`, so not past a reboot), then
@@ -2222,7 +2232,7 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   from the wait for `--secrets`: a disk of an older release decodes the seed strictly before it
   switches OS, so a new settings key would stop that boot, and without the mark a Given would meet
   the wait for restored secrets and generate new ones. The mark also keeps a VM made for `byo` in
-  that mode, as the settings still refuse `tls: byo`. The TLS checks read a Given's PEM by a name
+  that mode, as the settings refuse `tls: byo` but beside an awaited secrets export. The TLS checks read a Given's PEM by a name
   of its own in place of a path, so one set of rules judges both. The material is written to a 0600
   file before the VM exists rather than only on failure, so no wait or interrupt strands a VM
   waiting for it; the operator's own files already hold it on that machine. `vm create` waits for

@@ -449,7 +449,9 @@ export` writes from Stowage 0.49.0 — is an export; any other file is a new ins
 Docker and the VM (`install --secrets`, `vm create --secrets`, a seed's `--await-secrets`) an
 export makes the install made again (`status --json`'s `made_again`, and `restore_awaited` while
 it awaits its data), and a new install's file makes a plain install; on Kubernetes (`k8s install
---secrets`, [kubernetes.md](kubernetes.md)) only an export may give provision values. A program
+--secrets`, [kubernetes.md](kubernetes.md)) only an export may give provision values; on every
+shape only an export may hold a `given` section (the inputs and TLS material the install was
+given) or a `front` section (its TLS mode and ACME directory). A program
 that must know it before the install runs (a plan, with nothing installed yet to ask) reads that
 one key of the file, as YAML, and leaves the rest to the installer, which refuses a file it cannot
 take. The mark is part of this interface: changing what it means, or what tells an export from a
