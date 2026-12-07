@@ -138,8 +138,8 @@ done
 
 # Stacks of installs whose directory is gone (a run's work directory, a Go test's temporary one;
 # one in another container's work directory once its run is no longer live):
-# their containers, then the volumes and networks of every test project left with no container for
-# an hour, while no other run is live (a live run's stack is down between a reset-db's or a
+# their containers and networks, then the volumes and networks of every test project left with no
+# container for an hour, while no other run is live (a live run's stack is down between a reset-db's or a
 # rollback's down and up). A test project is one whose install directory the suites or the smoke
 # test named (stowage-e2e-… or stowage-smoke-…, so its compose project is
 # <name>-stowage-e2e-…-<crc>), never a name an operator's install takes by default: a volume
@@ -159,7 +159,11 @@ docker ps -a --format '{{.ID}} {{.Label "com.docker.compose.project"}} {{.Label 
 		# the same Docker): its run judges it. One in this cache is gone with its run.
 		[[ $dir != "$CACHE"/* && $dir =~ /stowage-e2e\.(r[0-9a-f]+)/ ]] &&
 			run_live "${BASH_REMATCH[1]}" "$(created "$id")" && continue
-		docker rm -f -v "$id" >/dev/null 2>&1
+		docker rm -f -v "$id" >/dev/null 2>&1 && echo "$project"
+	done | sort -u | while read -r project; do
+		# Its install is gone: its networks go at once, whatever else runs, as each holds one of the
+		# engine's address pools (a network a container still uses is refused).
+		docker network ls -q --filter "label=com.docker.compose.project=$project" | xargs -r docker network rm >/dev/null 2>&1
 	done
 projects=" $(docker ps -a --format '{{.Label "com.docker.compose.project"}}' | sort -u | tr '\n' ' ') "
 old=$(date -d '-1 hour' +%s)
@@ -167,7 +171,11 @@ live_run && kinds=() || kinds=(volume network)
 for kind in "${kinds[@]}"; do
 	docker "$kind" ls --format '{{.Name}} {{.Label "com.docker.compose.project"}}' | while read -r n project; do
 		test_project "$project" && [[ $projects != *" $project "* ]] || continue
-		created=$(date -d "$(docker "$kind" inspect -f '{{.CreatedAt}}' "$n" 2>/dev/null | sed 's/ [A-Z]*$//')" +%s 2>/dev/null) || continue
+		# A volume's time is CreatedAt, a network's Created; only its date, time and offset are read,
+		# as young() reads them, and an empty one is no time (date reads it as midnight): kept.
+		[[ $kind == volume ]] && field=CreatedAt || field=Created
+		read -ra f <<<"$(docker "$kind" inspect -f "{{.$field}}" "$n" 2>/dev/null)"
+		((${#f[@]})) && created=$(date -d "${f[*]:0:3}" +%s 2>/dev/null) || continue
 		((created < old)) && docker "$kind" rm "$n" >/dev/null 2>&1
 	done
 done

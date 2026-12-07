@@ -113,14 +113,16 @@ and network named with its id. `make e2e` and `make smoke-install` also remove, 
 every image reference the engine holds from their own registry (the installer and front `make e2e`
 pulls; the images the smoke test pushes and its installs pull), as the Docker suites remove what
 their installs pulled. The smoke test records its run the same way (its registry is
-`stowage-e2e-zot-<run>`, published on a port Docker picks). It removes the test registries
+`stowage-e2e-zot-<run>`, published on a port Docker picks, and its installs live in its work
+directory: a killed run's stacks go once the sweep finds the run dead). It removes the test registries
 (`stowage-e2e-zot-<run>`, `-mirror`, `-dav`), kind clusters and their networks (`stowage-e2e-<run>`) of dead
 runs; the ports dead runs reserved; every image reference
 `<ipv4>:<port>/{notes,atlas,smoke,site,t}/…` whose port no running container publishes; work
 directories `stowage-e2e.*` of dead runs; the test installs' stacks — compose projects
 `<name>-stowage-{e2e,smoke}-…-<crc>`, as the suites and the smoke test name their install
 directories `stowage-e2e-…` and `stowage-smoke-…` — their containers once their directory is
-gone, and their volumes and networks after an hour without a container, while no other run is
+gone, and with them their networks (each holds one of the engine's address pools), and their volumes and networks after
+an hour without a container, while no other run is
 live (a volume records no directory; an install of another name is never touched); containers of the pinned helper images left created, never
 started, for ten minutes; every `stowage-disktools` image but the newest. Kept on purpose, one
 copy each: the pinned images the runs pull. `bash test/sweep.sh [cache dir]` runs it by hand.

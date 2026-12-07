@@ -72,8 +72,11 @@ func freePort(t *testing.T) int {
 
 // smokeRun records a run as test/lib.sh does, for test/sweep.sh to judge what it names: a random id
 // (r and 8 hex digits) and the directory stowage-e2e.<run> in the user's cache, holding the PID
-// namespace and the PID of this process; removed when the test ends.
-func smokeRun(t *testing.T) string {
+// namespace and the PID of this process, and the run's work directory, work, where its installs
+// live: a run killed before its cleanups leaves them there, and the sweep, finding its PID dead,
+// removes the directory, then the stacks whose install directory is gone. Removed when the test
+// ends. It returns the run and its work directory.
+func smokeRun(t *testing.T) (string, string) {
 	t.Helper()
 	cache, err := os.UserCacheDir()
 	if err != nil {
@@ -96,7 +99,15 @@ func smokeRun(t *testing.T) string {
 		} else if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = os.RemoveAll(d) })
+		// The work directory before the PID files: one that does not go keeps the run judged by its PID.
+		t.Cleanup(func() {
+			for _, p := range []string{filepath.Join(d, "work"), d} {
+				if err := os.RemoveAll(p); err != nil {
+					t.Errorf("the run's directory is left: %v", err)
+					return
+				}
+			}
+		})
 		// The namespace before the PID: a directory without a PID is one being made, live.
 		if err := os.WriteFile(filepath.Join(d, ".pidns"), []byte(ns+"\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -104,7 +115,11 @@ func smokeRun(t *testing.T) string {
 		if err := os.WriteFile(filepath.Join(d, ".pid"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return run
+		work := filepath.Join(d, "work")
+		if err := os.Mkdir(work, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return run, work
 	}
 }
 
@@ -153,8 +168,7 @@ func publishedPort(t *testing.T, container string, port int) int {
 }
 
 func TestSmokeInstallServesThroughTheFront(t *testing.T) {
-	work := t.TempDir()
-	run := smokeRun(t)
+	run, work := smokeRun(t)
 	_ = os.MkdirAll(filepath.Join(work, "zot"), 0o755)
 	_ = os.WriteFile(filepath.Join(work, "zot/config.json"), []byte(`{"storage":{"rootDirectory":"/etc/zot/data"},"http":{"address":"0.0.0.0","port":"5000"},"log":{"level":"warn"}}`), 0o644)
 	// Named by the run, as test/lib.sh names its registries; published on a port Docker picks and
