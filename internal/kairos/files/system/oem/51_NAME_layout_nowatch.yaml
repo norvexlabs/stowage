@@ -1,0 +1,70 @@
+name: "{{.Name}}: the first boot lays the disk out with udev's watch off"
+stages:
+  # An auroraboot disk's first boot adds its state and persistent partitions from its recovery
+  # system: /oem/01_reset.yaml's layout step, in this stage, run by immucore in the initramfs. It
+  # writes the partition table, tells the kernel of the new partitions, then formats them. systemd's
+  # udevd watches a whole disk, and when a program that wrote it closes it, re-reads its partition
+  # table and syncs the kernel's partitions to it: a re-read that began before the new table was
+  # written removes the partitions the layout has just added, and their format then fails on a
+  # device that does not exist, the reset finding no state partition. This step runs before that
+  # file's (Kairos runs a stage directory by directory, /system/oem first): a rule of /run, named to
+  # sort after every other rules file (one that sets the watch again comes before it), turns the
+  # watch off on the disk holding COS_RECOVERY, and a change event applies it (udevd drops a watch
+  # while it handles an event and adds it back only when a rule asks), so no re-read starts while
+  # the layout runs. The rootfs.after stage, which immucore runs even when a step before it failed,
+  # turns it back on, on that disk alone. immucore runs
+  # the rootfs stage's three parts in the initramfs, each from /system/oem then /oem (/system and
+  # /oem linked to /sysroot's): internal/kairos/testdata holds that code of Kairos's release.
+  # Stowage's disks are auroraboot's recovery-mode raw disks (disk.efi with a state size), whose
+  # first boot runs /oem/01_reset.yaml; a boot-active disk's /oem/01_layout.yaml is none of them.
+  # The step's outcome is /run/{{.Name}}-first-layout ("udev's watch off" only once every command
+  # turning it off succeeded), which 52_{{.Name}}_reset_settle.yaml keeps with its reset's record.
+  rootfs.before:
+    - name: "Turn udev's watch off on the recovery system's disk while the first boot lays it out"
+      if: '[ -f /oem/01_reset.yaml ]'
+      commands:
+        - |
+          record=/run/{{.Name}}-first-layout
+          rule=/run/udev/rules.d/99-{{.Name}}-first-layout.rules
+          part=$(readlink -f /dev/disk/by-label/COS_RECOVERY 2>/dev/null)
+          [ -b "$part" ] || part=$(blkid -L COS_RECOVERY 2>/dev/null)
+          disk=
+          if [ -z "$part" ]; then
+            echo "udev's watch left on: no device holds COS_RECOVERY" > "$record"
+            exit 0
+          fi
+          # A partition's parent in sysfs is its disk; COS_RECOVERY on a device that is no
+          # partition (device-mapper, md) has no disk table for the layout to race on.
+          [ -e "/sys/class/block/${part##*/}/partition" ] && disk=$(readlink -f "/sys/class/block/${part##*/}/.." 2>/dev/null) && disk=${disk##*/}
+          if [ -z "$disk" ] || [ ! -b "/dev/$disk" ] || [ -e "/sys/class/block/$disk/partition" ]; then
+            echo "udev's watch left on: COS_RECOVERY ($part) is no partition of a disk with a node /dev/${disk:-?}" > "$record"
+            exit 0
+          fi
+          echo "$disk" > /run/{{.Name}}-first-layout-disk
+          if ! { mkdir -p /run/udev/rules.d &&
+            echo "ACTION!=\"remove\", SUBSYSTEM==\"block\", KERNEL==\"$disk\", OPTIONS+=\"nowatch\"" > "$rule"; }; then
+            echo "udev's watch left on /dev/$disk: its rule could not be written" > "$record"
+          elif ! udevadm control --reload; then
+            echo "udev's watch left on /dev/$disk: udev did not reload its rules" > "$record"
+          elif ! udevadm trigger --action=change "/dev/$disk"; then
+            echo "udev's watch left on /dev/$disk: its change event could not be sent" > "$record"
+          elif ! udevadm settle --timeout=60; then
+            echo "udev's watch on /dev/$disk maybe still on: udev's queue still busy after 60 s" > "$record"
+          else
+            echo "udev's watch off on /dev/$disk while the layout ran" > "$record"
+          fi
+  rootfs.after:
+    - name: "Turn udev's watch back on once the first boot's layout ran"
+      if: '[ -f /run/{{.Name}}-first-layout-disk ]'
+      commands:
+        - |
+          disk=$(cat /run/{{.Name}}-first-layout-disk)
+          rm -f /run/udev/rules.d/99-{{.Name}}-first-layout.rules /run/{{.Name}}-first-layout-disk
+          # udevd keeps its rules until it reloads them: a reload or an event that failed leaves
+          # the watch off, which the record tells after the layout's line.
+          if ! udevadm control --reload; then
+            echo "udev's watch still off on /dev/$disk after the layout: udev did not reload its rules" >> /run/{{.Name}}-first-layout
+          elif ! udevadm trigger --action=change "/dev/$disk"; then
+            echo "udev's watch still off on /dev/$disk after the layout: its change event could not be sent" >> /run/{{.Name}}-first-layout
+          fi
+          udevadm settle --timeout=60 || true

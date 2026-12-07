@@ -280,6 +280,58 @@ func TestWriteContextNamesEveryFileAfterTheProject(t *testing.T) {
 		!strings.Contains(ir.Files[0].Content, "ExecStartPre=-/usr/bin/udevadm settle --timeout=120\n") {
 		t.Errorf("kairos-reset.service's settle: %+v", ir)
 	}
+	// The first boot's layout runs with udev's watch off on the disk holding COS_RECOVERY: a rule
+	// of /run, applied by a change event, before /oem/01_reset.yaml's layout step (rootfs.before,
+	// on that file's first boot alone); removed in rootfs.after; its record kept by the reset's.
+	raw, err = os.ReadFile(filepath.Join(dir, "files/system/oem/51_notes_layout_nowatch.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var layout struct {
+		Stages map[string][]step `yaml:"stages"`
+	}
+	if err := yaml.Unmarshal(raw, &layout); err != nil {
+		t.Fatalf("51_notes_layout_nowatch.yaml: %v", err)
+	}
+	if lb, la := layout.Stages["rootfs.before"], layout.Stages["rootfs.after"]; len(layout.Stages) != 2 || len(lb) != 1 || len(la) != 1 ||
+		lb[0].If != "[ -f /oem/01_reset.yaml ]" || len(lb[0].Commands) != 1 || la[0].If != "[ -f /run/notes-first-layout-disk ]" || len(la[0].Commands) != 1 {
+		t.Errorf("51_notes_layout_nowatch.yaml: stages %+v", layout.Stages)
+	} else {
+		inOrder := func(what, cmd string, order []string) {
+			from := 0
+			for _, s := range order {
+				i := strings.Index(cmd[from:], s)
+				if i < 0 {
+					t.Errorf("%s: %q missing or out of order:\n%s", what, s, cmd)
+					return
+				}
+				from += i + len(s)
+			}
+		}
+		// "watch off" is recorded only on the branch where every command turning it off succeeded.
+		inOrder("the layout's watch off", lb[0].Commands[0], []string{"record=/run/notes-first-layout\n", "rule=/run/udev/rules.d/99-notes-first-layout.rules\n",
+			"readlink -f /dev/disk/by-label/COS_RECOVERY", "blkid -L COS_RECOVERY",
+			"if [ -z \"$part\" ]; then\n  echo \"udev's watch left on: no device holds COS_RECOVERY\" > \"$record\"\n  exit 0\nfi\n",
+			`[ -e "/sys/class/block/${part##*/}/partition" ] && disk=$(readlink -f "/sys/class/block/${part##*/}/.." 2>/dev/null)`,
+			`[ -e "/sys/class/block/$disk/partition" ]`, "is no partition of a disk with a node /dev/${disk:-?}\" > \"$record\"\n  exit 0\n",
+			`echo "$disk" > /run/notes-first-layout-disk`, "if ! { mkdir -p /run/udev/rules.d &&\n",
+			`KERNEL==\"$disk\", OPTIONS+=\"nowatch\"" > "$rule"; }; then`, "its rule could not be written",
+			"elif ! udevadm control --reload; then\n", "udev did not reload its rules",
+			"elif ! udevadm trigger --action=change \"/dev/$disk\"; then\n", "its change event could not be sent",
+			"elif ! udevadm settle --timeout=60; then\n", "still busy after 60 s",
+			"else\n  echo \"udev's watch off on /dev/$disk while the layout ran\" > \"$record\"\nfi\n"})
+		if strings.Count(lb[0].Commands[0], "watch off") != 1 {
+			t.Errorf("the layout's watch off is recorded on more than one branch:\n%s", lb[0].Commands[0])
+		}
+		inOrder("the layout's watch back on", la[0].Commands[0], []string{"disk=$(cat /run/notes-first-layout-disk)\n",
+			"rm -f /run/udev/rules.d/99-notes-first-layout.rules /run/notes-first-layout-disk\n",
+			"if ! udevadm control --reload; then\n", "udev did not reload its rules\" >> /run/notes-first-layout\n",
+			"elif ! udevadm trigger --action=change \"/dev/$disk\"; then\n", "its change event could not be sent\" >> /run/notes-first-layout\n",
+			"fi\nudevadm settle"})
+		inOrder("the reset's record", reset.Stages["network"][0].Commands[0], []string{"> /run/notes-first-reset\n",
+			"layout=$(cat /run/notes-first-layout 2>/dev/null)\n", `[ -n "$layout" ] || layout="no layout step's record on this boot"`,
+			`echo "$layout" >> /run/notes-first-reset`, `echo "$layout" >> "$log"`, `echo "$settled; the reset runs" >> "$log"`})
+	}
 	unit, err := os.ReadFile(filepath.Join(dir, "files/usr/lib/systemd/system/notes-expand.service"))
 	if err != nil {
 		t.Fatal(err)
@@ -1186,6 +1238,8 @@ func TestTheFirstBootResetStepMatchesItsReleases(t *testing.T) {
 		"Commands: []string{udevadmTriggerCmd},\n\t\t\t\t},\n\t\t\t\t{\n\t\t\t\t\tName:     \"Run auto reset\",\n\t\t\t\t\tCommands: []string{autoresetCmd},",
 		`If:       ` + "`" + `[ -f "` + "` + recoveryModeSentry + `" + `" ] && [ ! -f "` + "` + autoresetSkipFile + `" + `" ]` + "`",
 		`Commands: []string{"rm " + oemMountDir + resetCloudInitFile},`,
+		"stageRootfsBefore: {{\n\t\t\t\tName: \"Add state partition\",\n\t\t\t\tLayout: yipSchema.Layout{\n\t\t\t\t\tDevice: &yipSchema.Device{Label: sdkConstants.RecoveryLabel},",
+		`stageRootfsBefore    = "rootfs.before"`,
 	} {
 		if !strings.Contains(string(ab), want) {
 			t.Errorf("auroraboot %s's first-boot config no longer holds %q: check 52_NAME_reset_settle.yaml against it", tag, want)
@@ -1202,6 +1256,12 @@ func TestTheFirstBootResetStepMatchesItsReleases(t *testing.T) {
 		"err = r.resetHook(cnst.AfterResetHook, false)",
 		"\treturn Hook(r.cfg, hook)\n",
 		`SH("reboot")`,
+		// The rootfs stage, which runs auroraboot's layout and the image's step before it: immucore,
+		// in the initramfs, /system and /oem linked to /sysroot's, each part from /system/oem first.
+		"## immucore/internal/constants/constants.go\nfunc GetCloudInitPaths() []string {\n\treturn []string{\"/system/oem\", \"/oem/\", \"/usr/local/cloud-config/\"}",
+		"for _, s := range []string{stageBefore, stage, stageAfter} {\n\t\terr = yip.Run(s, vfs.OSFS, c, existingPaths(constants.GetCloudInitPaths())...)",
+		`err = os.Symlink("/sysroot/system", "/system")`, `err = os.Symlink("/sysroot/oem", "/oem")`,
+		"_ = internalUtils.RunStage(\"rootfs\")",
 	} {
 		if !strings.Contains(string(k), want) {
 			t.Errorf("Kairos %s no longer holds %q: check 52_NAME_reset_settle.yaml against it", KairosInitRelease, want)

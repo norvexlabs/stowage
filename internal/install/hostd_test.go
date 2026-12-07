@@ -386,8 +386,8 @@ func TestStatusTellsAFirstBootResetFailedInTheNetworkStage(t *testing.T) {
 		return "the first boot's reset failed: the network stage ended on the recovery system, its reset still due (`journalctl -u " + kairosNetwork + " -b` and " + FirstResetLog(oem, "notes") + " on the VM tell more)"
 	}
 	// The debug lines between (the configuration the reset read among them) are never told.
-	const log = "udev's queue drained in 1 s; the reset runs\nDEBU config: users: ops: passwd: secret\n  ERR failed to read udev info for device /dev/sda1\n\nfailed initializing spec: EFI partition not found\nthe reset failed (exit status 1)\n"
-	const told = ": udev's queue drained in 1 s; the reset runs | failed initializing spec: EFI partition not found | the reset failed (exit status 1)"
+	const log = "no layout step's record on this boot\nudev's watch still off on /dev/sda after the layout: udev did not reload its rules\nudev's watch left on /dev/sda: udev did not reload its rules\nudev's queue drained in 1 s; the reset runs\nDEBU config: users: ops: passwd: secret\n  ERR failed to read udev info for device /dev/sda1\n\nfailed initializing spec: EFI partition not found\nthe reset failed (exit status 1)\n"
+	const told = ": no layout step's record on this boot | udev's watch still off on /dev/sda after the layout: udev did not reload its rules | udev's watch left on /dev/sda: udev did not reload its rules | udev's queue drained in 1 s; the reset runs | failed initializing spec: EFI partition not found | the reset failed (exit status 1)"
 	var many, kept []string
 	for i := range resetLines + 1 {
 		l := fmt.Sprintf("failed to reset: try %d", i)

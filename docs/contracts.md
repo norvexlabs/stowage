@@ -220,6 +220,15 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
     more, and any reset that succeeds removes that log; a
     reset asked for on the command line (`kairos.reset`, `kairos-reset.service`) waits for udev's
     queue too (`/etc/systemd/system/kairos-reset.service.d/10-udev-settle.conf`);
+  - `/system/oem/51_<name>_layout_nowatch.yaml`: the disk's first boot adds its state and
+    persistent partitions (`/oem/01_reset.yaml`'s layout, in the initramfs's `rootfs.before`
+    stage) with udev's watch off on the disk holding `COS_RECOVERY` — a rule
+    `/run/udev/rules.d/99-<name>-first-layout.rules` (`OPTIONS+="nowatch"`), applied by a change
+    event before the layout and removed in `rootfs.after`, on that disk alone —, so udev never re-reads the partition
+    table while the layout runs and removes the partitions it has just added; the step's outcome
+    (`udev's watch off on /dev/<disk> while the layout ran`, or why not, and a line after it when
+    turning the watch back on failed) follows the first line of `/oem/.<name>-first-reset` and
+    starts `/oem/.<name>-first-reset.log`, which `status` tells with a reset that failed;
   - `/usr/sbin/<short>-stow`, the installer with the release as the bundle carries it, and its units
     `<name>.service` (the boot), `<name>-health.service` (the health gate),
     `<name>-hostd.service` (the host daemon), `<name>-network.service` (the network override),

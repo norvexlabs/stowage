@@ -26,11 +26,16 @@ stages:
             settled="udev's queue still busy after 120 s"
           fi
           echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $settled" > /run/{{.Name}}-first-reset
+          # The layout's record (51_{{.Name}}_layout_nowatch.yaml) is kept beside the reset's.
+          layout=$(cat /run/{{.Name}}-first-layout 2>/dev/null)
+          [ -n "$layout" ] || layout="no layout step's record on this boot"
+          echo "$layout" >> /run/{{.Name}}-first-reset
           # The reset's debug output reads the system's configuration: its log is root's alone (the
           # reset itself keeps the stage's umask). A log that cannot be written never keeps the
           # reset from running.
           log=/oem/.{{.Name}}-first-reset.log
           (umask 077 && : > "$log") 2>/dev/null || log=/dev/null
+          echo "$layout" >> "$log"
           echo "$settled; the reset runs" >> "$log"
           kairos-agent --debug reset --unattended --reboot >> "$log" 2>&1
           rc=$?

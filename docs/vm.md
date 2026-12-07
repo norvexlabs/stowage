@@ -1719,8 +1719,8 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   so the VM stays there — a disk's first boot's, once `cos-setup-network.service` (Kairos's
   `network` stage, which runs it) has ended with the reset still due (`/oem/01_reset.yaml`
   there, `/oem/.autoreset.skip` not): `the first boot's reset failed: …` and, from the end of
-  the OS bundle's reset step's log (`/oem/.<name>-first-reset.log`, root's alone: udev's queue,
-  the reset's debug output, its exit status), the step's own lines and the reset's errors (never
+  the OS bundle's reset step's log (`/oem/.<name>-first-reset.log`, root's alone: the first
+  boot's layout's record of udev's watch, udev's queue, the reset's debug output, its exit status), the step's own lines and the reset's errors (never
   its debug output), the last 15 joined by ` | `, each cut at 300 characters — or `the image's
   reset step left no log`, or `its log tells no error`;
   or `kairos-reset.service`'s (a boot with `kairos.reset` on its command line):

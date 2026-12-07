@@ -3,6 +3,16 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.59.2]
+
+### Fixed
+
+- A release's disk could fail its first boot for good, staying in its recovery system: the state
+  partition its first boot adds was removed by udev before it was formatted (seen about once in
+  six boots on a cloud volume larger than the image). The first boot now lays the disk out with
+  udev's watch off on it, and `/oem/.<name>-first-reset` records it. A machine already left in
+  its recovery system this way is not repaired: make it again from a release with this fix.
+
 ## [0.59.1] - 2026-12-06
 
 ### Fixed

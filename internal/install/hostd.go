@@ -1188,9 +1188,10 @@ const (
 	resetTail  = 16 << 10
 )
 
-// resetToldLine matches the lines of the image's step's log a status tells: the step's own (udev's
-// queue, the reset's exit status) and kairos-agent's errors; resetLineMax bounds each.
-var resetToldLine = regexp.MustCompile(`^udev's queue .*; the reset runs$|^the reset failed \(exit status [0-9]+\)$|failed to reset|failed initializing spec|partition not found`)
+// resetToldLine matches the lines of the image's step's log a status tells: the step's own (the
+// first boot's layout's record of udev's watch, udev's queue, the reset's exit status) and
+// kairos-agent's errors; resetLineMax bounds each.
+var resetToldLine = regexp.MustCompile(`^udev's watch .*$|^no layout step's record on this boot$|^udev's queue .*; the reset runs$|^the reset failed \(exit status [0-9]+\)$|failed to reset|failed initializing spec|partition not found`)
 
 const resetLineMax = 300
 

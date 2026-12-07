@@ -474,6 +474,9 @@ step_install() {
 	units_from_usr "on the first boot"
 	reset=$(on_vm sudo cat /oem/.notes-first-reset) || reset=
 	[[ $reset == *"udev's queue drained in "* ]] || fail "the first boot's reset was not the image's, after udev's queue: /oem/.notes-first-reset holds '${reset:-nothing}'"
+	# Its layout ran with udev's watch off on the disk (51_notes_layout_nowatch.yaml): no re-read of
+	# the partition table by udev removed the partitions the layout added before their format.
+	[[ $reset == *"udev's watch off on /dev/"*" while the layout ran"* ]] || fail "the first boot's layout did not run with udev's watch off: /oem/.notes-first-reset holds '${reset:-nothing}'"
 	on_vm sudo sh -c "'test ! -e /oem/01_reset.yaml && test ! -e /oem/.notes-first-reset.log'" ||
 		fail "the first boot's reset left /oem/01_reset.yaml (a recovery boot would reset again) or its failure's log, or SSH failed"
 	vm4=$(getent ahostsv4 "$ADDR" | awk '{print $1; exit}') # `getent hosts` gives IPv6 first
