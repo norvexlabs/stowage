@@ -161,6 +161,7 @@ func TestAStartFirstServiceOverlaps(t *testing.T) {
 	// The last start ran the networks of a configuration without any.
 	none := sha256.Sum256([]byte("null"))
 	var environ []string
+	unjudged := false
 	run := func(e *engineState, cfg string, fresh ...string) (*fakeDocker, string, error) {
 		r := testRelease(t, "1.0.0")
 		r.Spec.Services = map[string]spec.Service{"api": {Update: spec.UpdateStartFirst}, "gone": {Update: spec.UpdateStartFirst}}
@@ -168,7 +169,7 @@ func TestAStartFirstServiceOverlaps(t *testing.T) {
 		r.Spec.Front.TLSModes = append(r.Spec.Front.TLSModes, "dns-cloudflare")
 		var log bytes.Buffer
 		f := e.docker(cfg)
-		in := &Installer{R: r, O: Options{Dir: t.TempDir(), Docker: f, Log: &log}}
+		in := &Installer{R: r, O: Options{Dir: t.TempDir(), Docker: f, Log: &log}, unjudged: unjudged}
 		if err := os.WriteFile(in.path(NetworksFile), []byte(hex.EncodeToString(none[:])+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -183,6 +184,13 @@ func TestAStartFirstServiceOverlaps(t *testing.T) {
 	if err != nil || !slices.Equal(f.engine(), []string{up, "stop old1", "rm old1"}) || !strings.Contains(log, "the new container is healthy, the old one stopped") {
 		t.Errorf("a changed configuration: %v, ran %q, logged %s", err, f.engine(), log)
 	}
+	// An unjudged start (the install awaits its data) judges no new container: stop-first.
+	unjudged = true
+	f, log, err = run(&engineState{containers: deps(), hash: hashes}, cfg)
+	if err != nil || len(f.engine()) != 0 || !strings.Contains(log, "services.api.update: the install awaits its data, and no start judges a new container's health before the wait ends, so this start replaces it stop-first") {
+		t.Errorf("an unjudged start: %v, ran %q, logged %s", err, f.engine(), log)
+	}
+	unjudged = false
 	c := deps()
 	c["api"] = []string{"old1|/p-old1|running|0|healthy|h2|sha256:other|"}
 	if f, _, err := run(&engineState{containers: c, hash: hashes}, cfg); err != nil || !slices.Equal(f.engine(), []string{up, "stop old1", "rm old1"}) {

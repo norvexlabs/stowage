@@ -752,8 +752,11 @@ func (in *Installer) Provision(ctx context.Context) error {
 		if !in.restoreAwaited() { // ended under the lock meanwhile (a restore)
 			return fmt.Errorf("%s has no provision hook", in.R.Spec.Name)
 		}
+		if err := in.checkDocker(ctx); err != nil {
+			return err
+		}
 		o.logf("%s has no provision hook: the data loaded by hand ends the wait --secrets began", in.R.Spec.Name)
-		return in.waitEnded(ctx, env)
+		return in.endWait(ctx, env, nil)
 	}
 	env, unlock, err := in.openLocked(ctx)
 	if err != nil {
@@ -796,11 +799,12 @@ func (in *Installer) Provision(ctx context.Context) error {
 		}
 		o.logf("recorded %s in %s", strings.Join(sortedKeys(outs), ", "), in.path(ProvisionEnv))
 	}
-	if err := in.provisionNow(ctx, env, h); err != nil {
-		return err
+	// Run by the operator: the data is what they chose. An install awaiting it ends the wait, as a
+	// restore does, and starts judged ready on that data before the hook runs on it.
+	if in.restoreAwaited() {
+		return in.endWait(ctx, env, func() error { return in.provisionNow(ctx, env, h) })
 	}
-	// Run by the operator: the data is what they chose, the wait a --secrets install began is over.
-	return in.waitEnded(ctx, env)
+	return in.provisionNow(ctx, env, h)
 }
 
 // returned is what the hook returned before, as ProvisionEnv records it; empty when it has not run.

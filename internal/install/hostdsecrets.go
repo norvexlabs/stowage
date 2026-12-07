@@ -518,8 +518,10 @@ func maintenanceDB(name string) string {
 }
 
 // provisionRestored runs the provision hook on the data a restore loaded. Without a hook it does
-// nothing.
-func (h *Hostd) provisionRestored(ctx context.Context, in *Installer, env *EnvFile, object string, logf func(string, ...any)) error {
+// nothing. again is the command its failure names: the installer's re-run after a restore that
+// ended the install's wait for its data (its start and hook end the change the unjudged starts
+// left, which provision alone does not), provision otherwise.
+func (h *Hostd) provisionRestored(ctx context.Context, in *Installer, env *EnvFile, object, again string, logf func(string, ...any)) error {
 	hook, err := in.hook()
 	if err != nil {
 		return fmt.Errorf("restored %s, but the provision hook cannot be read: %w", object, err)
@@ -529,7 +531,7 @@ func (h *Hostd) provisionRestored(ctx context.Context, in *Installer, env *EnvFi
 	}
 	logf("provisioning %s on the restored data", in.R.Spec.Name)
 	if err := in.provisionNow(ctx, env, hook); err != nil {
-		return fmt.Errorf("restored %s, but the provision hook failed: %w (`%s` runs it again)", object, err, in.verbHint("provision"))
+		return fmt.Errorf("restored %s, but the provision hook failed: %w (`%s` runs it again)", object, err, again)
 	}
 	return nil
 }
@@ -664,6 +666,8 @@ func (h *Hostd) runRestore(in *Installer, input, object string, ids []age.Identi
 		return "(the " + what + " is as it was)"
 	}
 	dropReplaced := func() {}
+	// ended: the data is in and the install's wait for it is over: the start below ends it, judged.
+	ended := false
 	defer func() {
 		// A volume left half swapped keeps the services stopped: they would run, and be backed
 		// up, on data of two times.
@@ -681,15 +685,27 @@ func (h *Hostd) runRestore(in *Installer, input, object string, ids []age.Identi
 		// A context of its own: the restore's may be what ran out.
 		up, cancel := context.WithTimeout(context.WithoutCancel(h.ctx), 10*time.Minute)
 		defer cancel()
-		if uerr := in.up(up, env); uerr != nil {
+		start := in.up
+		if ended {
+			start = in.endWaitStart
+		}
+		if uerr := start(up, env); uerr != nil {
 			if swapped {
-				uerr = fmt.Errorf("restored %s, but %w: once the stack is up, `sudo %s provision` provisions it", object, uerr, in.R.Ctl())
+				uerr = fmt.Errorf("restored %s, but %w: `%s` starts the stack again and judges it, then `%s` provisions it", object, uerr, in.rerunHint(), in.verbHint("provision"))
 			}
 			err = errors.Join(err, uerr)
 		}
 		if err == nil {
 			// Its own context: bringing the stack up may have taken most of up's.
-			err = h.provisionRestored(context.WithoutCancel(h.ctx), in, env, object, logf)
+			again := in.verbHint("provision")
+			if ended {
+				again = in.rerunHint()
+			}
+			err = h.provisionRestored(context.WithoutCancel(h.ctx), in, env, object, again, logf)
+		}
+		// The change the unjudged starts left came up once judged and provisioned.
+		if ended && err == nil {
+			in.changeCameUp()
 		}
 		// Only a restore that is done gives up the database it replaced: one that failed after
 		// the swap leaves it (the next restore drops it) and its lock free at once.
@@ -883,7 +899,13 @@ func (h *Hostd) runRestore(in *Installer, input, object string, ids []age.Identi
 	}
 	halfSwapped = false
 	// The data is loaded whole: what a --secrets install waited for is here, whatever comes next.
-	in.restoreDone()
+	// A marker that stays would leave the stack unjudged and the hook unrun: the restore fails.
+	if in.restoreAwaited() {
+		if err := in.removeAwaited(); err != nil {
+			return fmt.Errorf("restored %s whole, but %w: the install still counts as awaiting its data, so its stack is neither judged nor provisioned; remove it, then `%s` starts the stack and judges it, then `%s` provisions it", object, err, in.rerunHint(), in.verbHint("provision"))
+		}
+		ended = true
+	}
 	logf("restored %s", object)
 	return nil
 }

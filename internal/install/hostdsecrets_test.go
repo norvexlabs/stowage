@@ -510,18 +510,23 @@ func TestARestoreProvisionsTheRestoredDataAndEndsTheWait(t *testing.T) {
 	if st.RestoreAwaited {
 		t.Fatal("status still awaits a restore")
 	}
-	// A hook that fails on the restored data fails the job, naming provision; the data stays, and
-	// the wait is over: the data is loaded.
+	// A hook that fails on the restored data fails the job, naming the installer's re-run (its start
+	// and hook end the change the install's unjudged starts left); the data stays, and the wait is
+	// over: the data is loaded. Into an install that awaited nothing, it names provision.
 	if err := os.WriteFile(filepath.Join(e.dir, restoreAwaitedFile), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	e.docker.hookErr = errors.New("exit status 1")
 	call(t, h, "POST", "/v1/restore", RestoreRequest{Object: obj, Identity: key.String(), Confirm: &Version{"1.0.0", 1}}, nil)
-	if j := waitJob(t, h); j.State != "failed" || !strings.Contains(j.Error, "restored "+obj+", but the provision hook failed") || !strings.Contains(j.Error, "`sudo notes-stow provision`") {
+	if j := waitJob(t, h); j.State != "failed" || !strings.Contains(j.Error, "restored "+obj+", but the provision hook failed") || !strings.Contains(j.Error, "(`sudo notes-stow install` runs it again)") {
 		t.Fatalf("%+v", j)
 	}
 	if _, err := os.Stat(filepath.Join(e.dir, restoreAwaitedFile)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("status still awaits the backup the restore loaded")
+	}
+	call(t, h, "POST", "/v1/restore", RestoreRequest{Object: obj, Identity: key.String(), Confirm: &Version{"1.0.0", 1}}, nil)
+	if j := waitJob(t, h); j.State != "failed" || !strings.Contains(j.Error, "(`sudo notes-stow provision` runs it again)") {
+		t.Fatalf("into an install awaiting nothing: %+v", j)
 	}
 }
 

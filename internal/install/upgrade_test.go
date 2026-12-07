@@ -2213,3 +2213,36 @@ func TestARollbackOfAnotherShortNameIsRefused(t *testing.T) {
 		t.Errorf("the previous release is gone: %v", err)
 	}
 }
+
+// A re-run whose stack comes up but whose provision hook then fails leaves its change marked, as
+// one whose start fails: the start alone never ends the change.
+func TestAReRunWhoseHookFailsLeavesItsChangeMarked(t *testing.T) {
+	t.Parallel()
+	e := installed(t)
+	e.docker.hookErr = errors.New("exit status 1")
+	if err := e.install(func(o *Options) { o.Set = map[string]string{"ADMIN_EMAIL": "other@example.org"} }); err == nil {
+		t.Fatal("the hook did not fail")
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, changingFile)); err != nil {
+		t.Fatalf("no change marked: %v", err)
+	}
+}
+
+// An upgrade while the install awaits its data starts its stack unjudged: a re-run after it says
+// so, never that the upgrade did not come up.
+func TestAReRunAfterAnUnjudgedUpgradeSaysSo(t *testing.T) {
+	t.Parallel()
+	e := installed(t)
+	if err := os.WriteFile(filepath.Join(e.dir, restoreAwaitedFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.to("2.0.0", nil)
+	if err := e.upgrade(nil); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	e.docker.upErr = errors.New("exit status 1")
+	err := e.install(func(o *Options) { o.Set = map[string]string{"ADMIN_EMAIL": "other@example.org"} })
+	if err == nil || strings.Contains(err.Error(), "the upgrade to it did not)") || !strings.Contains(err.Error(), "no values of this release have come up judged yet: the install awaits its data, and the upgrade to it started its stack without judging it (or did not start it): what ends the wait judges them (") {
+		t.Errorf("%v", err)
+	}
+}

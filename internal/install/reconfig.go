@@ -375,8 +375,9 @@ func (in *Installer) writeNewCert() error {
 	return nil
 }
 
-// certDone removes tls.prev/ once the stack came up (any run: re-run, rotation, reset-db,
-// upgrade), with whatever certificate tls/ holds.
+// certDone removes tls.prev/ once the stack came up judged ready (any run: re-run, rotation,
+// reset-db, upgrade, the restore or provision ending an install's wait for its data), with
+// whatever certificate tls/ holds.
 func (in *Installer) certDone() {
 	_ = os.RemoveAll(in.path(tlsPrev))
 }

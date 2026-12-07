@@ -12,6 +12,11 @@ follow [SemVer](https://semver.org/).
   six boots on a cloud volume larger than the image). The first boot now lays the disk out with
   udev's watch off on it, and `/oem/.<name>-first-reset` records it. A machine already left in
   its recovery system this way is not repaired: make it again from a release with this fix.
+- A machine made again from a secrets export whose service is ready only on its own data could
+  never be restored: its install waited for the stack to be ready, failed, and the restore never
+  ran. While such a machine awaits its data, no start waits for its stack's readiness, nor does
+  the VM's health gate off trial; `restore`, `provision` and `reset-db` end the wait, start the
+  stack again and fail when it does not become ready, before the provision hook runs.
 
 ## [0.59.1] - 2026-12-06
 

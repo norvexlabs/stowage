@@ -95,7 +95,14 @@ real `describe --json`, of [examples/full](../examples/full), is
   none — so a program compares what it would give with what the install holds; `restore_awaited` (`true`, absent otherwise) while
   an install given an export by `--secrets` awaits its data (from Stowage 0.48.0 every one whose release runs
   backups, or whose hook is given the export's provision values: until `restore` loads a backup,
-  or `provision` or `reset-db` ends the wait), `front_waits` (`true`, absent otherwise; Docker and the
+  or `provision` or `reset-db` ends the wait; meanwhile no start waits for its stack to be ready —
+  the install made again exits 0 on a stack whose readiness hangs on its data, and so do Docker's
+  upgrade, rollback and a secret's rotation or change, unless the project's compose file makes a
+  service wait for that one to be healthy (`depends_on` `condition: service_healthy`, which Compose
+  waits for); a VM's upgrade is judged whole on its boot on trial, and goes back when the
+  readiness needs the data — and what ends the wait fails when the stack does not become ready;
+  `restore` and `provision` remove the mark before their start, so a failure past it leaves
+  `restore_awaited` absent), `front_waits` (`true`, absent otherwise; Docker and the
   VM, Stowage 0.50.0 or later) while it does in the `acme` or `dns-cloudflare` mode, its front held
   until the restore brings its certificates back (its routes not served meanwhile), `made_again` (`true`, absent otherwise; Docker and
   the VM, Stowage 0.48.0 or later) for an install made by `--secrets` from another install's
@@ -476,6 +483,10 @@ new install's file, is a breaking change.
     or the reboot failed: `error` says which); the next boot, whenever it comes, falls back.
   - `kept_unhealthy`: the boot keeps running unhealthy, `kept` saying why (going back refused,
     no passive system, a boot not on trial); `failed_boot` names its diagnostics.
+  While `restore_awaited` is `true`, a boot not on trial is judged without the stack's readiness
+  (its boot unit and release alone): `healthy` says no more than that; what ends the wait
+  (`restore`, `provision`, `reset-db`) judges the readiness, and fails when the stack does not
+  become ready. A boot on trial is judged whole.
   `installed`, `on_trial`, `fallback` and `failed_boot` are then final for that boot. A rollback's
   boot of the passive system is not on trial: the gate still judges it, `on_trial` `false`.
 - `registry_login` (Docker's `status --json` and the VM's) says the install holds its own login

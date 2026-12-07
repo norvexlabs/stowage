@@ -798,7 +798,43 @@ refusal is the verb's Result.
   wait while one is awaited, and refuses `--set`) or `reset-db` says it is the install's; a release
   with neither a hook nor backups awaits nothing. While it awaits, no backup is taken (a timer's
   run and `backup run` are refused naming the way on, an upgrade takes none first): it would store
-  an empty machine beside the old one's backups. In the `acme` and `dns-cloudflare` TLS modes,
+  an empty machine beside the old one's backups. While it awaits, no start waits for the stack to
+  be ready (`docker compose up --detach` without `--wait`, said by the start: `not waiting for the
+  stack to be ready: it awaits its data, …`) — an install, a re-run, a boot, and on Docker an
+  `upgrade`, a `rollback`, `secrets rotate` or `secrets set` alike —, and a start-first service is
+  replaced stop-first (no new container is judged beside the old one). So such a start succeeds
+  when a service's readiness hangs on the data the backup holds (a service whose identity is in
+  its data, say), unless the project's compose file makes another service wait for it (`depends_on`
+  with `condition: service_healthy`): Compose itself then waits for that service to be healthy
+  before it starts the one depending on it, which the install cannot change — restore the data
+  first, or let that service be healthy without it. A start that fails says `the stack did not
+  start`. Such a start removes neither `tls.prev/` nor a re-run's change marker
+  (`.stowage-changing`), which the start that ends the wait removes (the first install's end,
+  `install.finished` on the VM, is written all the same: the stack started; `restore_awaited` says
+  the rest). On the VM, an upgrade while the install awaits its data is judged whole on its boot on trial, its readiness included: a stack whose readiness needs the data
+  fails it, and the boot goes back to the release it replaced — restore the data first. What ends
+  the wait judges the stack: `restore` brings the stack up again once the data is in and the wait
+  marker gone, waiting for it to be ready (a stack that is not fails the restore, naming
+  `<re-run>`, which starts it again and judges it, then `provision`; a marker it cannot remove fails
+  it before the start and the hook: `restored <object> whole, but <marker> could not be removed:
+  …`); `reset-db` starts the wiped stack as a first install does; and `provision` ends the wait as a
+  restore does — the marker first (one it cannot remove fails it before anything starts:
+  `<marker> could not be removed: …: the install still awaits its data; remove it, then run
+  provision again`), then the stack starts again, waiting for it to be ready, then the hook runs on
+  it. Past the marker the install no longer awaits its data, whatever fails: a stack not ready
+  (`the wait for the install's data is over, but the stack did not become ready: …: \`<re-run>\`
+  starts the stack again and judges it, then \`<provision>\` provisions it`) or a hook that fails
+  (`… the wait for the install's data is over, the stack judged ready: \`<re-run>\` starts it
+  again and runs the hook`; a restore's hook that fails names the same re-run: `restored <object>,
+  but the provision hook failed: … (\`<re-run>\` runs it again)`). The change marker the unjudged
+  starts left goes as a re-run's does: once the stack is up and, unless `--no-provision`, the hook
+  ran — after `restore`, `provision`, `reset-db` (with `--no-provision`, once its stack is up) or
+  the re-run a failed hook names; `provision` alone, on an install that no longer awaits its data,
+  never removes it. A re-run after an upgrade made while
+  the install awaited its data, whose start fails, says the upgrade's start was not judged (`no
+  values of this release have come up judged yet: the install awaits its data, …`), naming what
+  ends the wait and the rollback.
+  In the `acme` and `dns-cloudflare` TLS modes,
   while a release that runs backups awaits its data, the front waits too: the stack starts
   without it (`--scale stowage-front=0`, said by the start), so it asks its ACME CA for no
   certificate before `restore` puts back the ACME account and certificates the backup holds (every
@@ -806,7 +842,8 @@ refusal is the verb's Result.
   Kairos VM, which a Docker install's backups follow), and starts with the stack once the restore
   is done — or once `provision` or `reset-db` ends the wait, asking its CA then (the start's line
   ends `; the front waits for the restore, …` with no URL while it waits; a failed start of the
-  front after `provision` names the installer's re-run that starts it). A rehearsal of a
+  front by `provision` names the installer's re-run, which starts the stack, the front with it:
+  the wait is over, and a front that ran is never held again). A rehearsal of a
   recovery on a throwaway machine runs its install with `--acme-ca` pointing at a staging ACME
   directory (Let's Encrypt's: `https://acme-staging-v02.api.letsencrypt.org/directory`), so it
   never spends the production CA's 5 duplicate certificates a week. `status --json` says `made_again` for every

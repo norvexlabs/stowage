@@ -1025,3 +1025,43 @@ func TestTheDaemonMatchesKairossContracts(t *testing.T) {
 		t.Errorf("Kairos %s marks %d systems, bootMode reads 5", kairos.KairosInitRelease, n)
 	}
 }
+
+// Off trial, an install made again by --secrets that awaits its data is healthy without its
+// readiness judged (a service may hang on that data); its boot unit is judged as ever. On trial,
+// everything is: an unready boot falls back.
+func TestTheGateDoesNotJudgeTheReadinessOfAnInstallAwaitingItsData(t *testing.T) {
+	t.Parallel()
+	awaiting := func(mode string, vars map[string]string) *gateEnv {
+		t.Helper()
+		g := newGate(t, mode, vars, true)
+		if err := os.WriteFile(filepath.Join(g.dir, restoreAwaitedFile), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		g.probe.status = 503
+		return g
+	}
+	for _, mode := range []string{"passive", "active"} {
+		g := awaiting(mode, nil)
+		if err := g.gate.Run(context.Background()); err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		if g.probe.asked != 0 || g.rebooted() || lastFailedBoot(g.dir) != nil {
+			t.Errorf("%s: probed %d, rebooted %v", mode, g.probe.asked, g.rebooted())
+		}
+		if j := ofKind(held(t, g.dir), evBootJudged); len(j) != 1 || j[0].Verdict != verdictHealthy || !strings.Contains(g.log.String(), "its readiness is not judged until restore, provision or reset-db ends the wait") {
+			t.Errorf("%s: judged %+v\n%s", mode, j, g.log)
+		}
+	}
+	// A failed boot unit is judged as ever.
+	g := awaiting("passive", nil)
+	g.gate.Unit = time.Hour // waiting would never end
+	g.host.boot = "failed"
+	if err := g.gate.Run(context.Background()); err == nil || lastFailedBoot(g.dir) == nil {
+		t.Errorf("a failed boot unit: %v", err)
+	}
+	// On trial, readiness is judged: not ready, it falls back.
+	g = awaiting("active", onTrial)
+	if err := g.gate.Run(context.Background()); err == nil || !g.rebooted() || g.probe.asked == 0 {
+		t.Errorf("on trial: %v, rebooted %v, probed %d", err, g.rebooted(), g.probe.asked)
+	}
+}

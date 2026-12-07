@@ -194,6 +194,9 @@ type Gate struct {
 	// ps is the services as the last judgement's `compose ps` listed them (JSON), which the
 	// diagnostics keep; nil when it did not list them.
 	ps []byte
+	// unready: the stack's readiness is not judged (check), on a boot not on trial whose
+	// install awaits its data (read once, as the run begins).
+	unready bool
 }
 
 // judged journals the gate's verdict on this boot: healthy, went_back (the next boot runs the
@@ -219,7 +222,8 @@ func (g *Gate) journalJudged(e Event) {
 var errBootFailed = errors.New("the boot failed")
 
 // Run judges this boot. Healthy within the deadline, a boot on trial is marked good. Not, the
-// diagnostics are kept in FailedBootsDir and a boot on trial reboots into the passive system.
+// diagnostics are kept in FailedBootsDir and a boot on trial reboots into the passive system. Off
+// trial, an install that awaits its data is healthy without its readiness judged (unready).
 func (g *Gate) Run(ctx context.Context) error {
 	in := g.In
 	o, m := &in.O, in.R.Manifest
@@ -239,6 +243,12 @@ func (g *Gate) Run(ctx context.Context) error {
 	this := fmt.Sprintf("%s %s (revision %d)", m.Name, m.ProjectVersion, m.Revision)
 	if onTrial {
 		o.logf("this boot runs %s on trial after an upgrade: the install must be healthy within %s", this, limit)
+	}
+	// Off trial, an install made again by --secrets that awaits its data is not judged ready: a
+	// service may hang on that data, and what ends the wait (restore, provision, reset-db) judges
+	// it. The boot unit and the release are judged as ever; on trial, everything is.
+	if g.unready = !onTrial && in.restoreAwaited(); g.unready {
+		o.logf("the install awaits its data (made again by --secrets): its readiness is not judged until restore, provision or reset-db ends the wait")
 	}
 	deadline := time.Now().Add(limit)
 	var why error
@@ -432,6 +442,9 @@ func (g *Gate) check(ctx context.Context) error {
 	}
 	if _, v, rev := runs(env); !isAt(m.ProjectVersion, m.Revision, v, rev) {
 		return fmt.Errorf("the install runs %s (revision %s), not %s (revision %d), which this OS carries", v, rev, m.ProjectVersion, m.Revision)
+	}
+	if g.unready {
+		return nil
 	}
 	return in.ready(ctx, env, g.Probe, &g.ps)
 }

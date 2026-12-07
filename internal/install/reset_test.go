@@ -955,3 +955,27 @@ func TestK8sResetRecoveryNamesTheMirror(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// reset-db ends an install's wait for its data, and the change its unjudged starts left: once its
+// stack is up and provisioned, the change is marked no more; one whose hook fails keeps it.
+func TestResetEndsTheChangeAnUnjudgedStartLeft(t *testing.T) {
+	t.Parallel()
+	e := resettable(t)
+	changing := filepath.Join(e.dir, changingFile)
+	for _, f := range []string{filepath.Join(e.dir, restoreAwaitedFile), changing} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.docker.hookErr = errors.New("exit status 1")
+	if err := e.reset(func(o *Options) { o.Yes = true }); err == nil || !fileExists(changing) {
+		t.Fatalf("a failed hook: %v, the change marked %v", err, fileExists(changing))
+	}
+	e.docker.hookErr = nil
+	if err := e.reset(func(o *Options) { o.Yes = true }); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	if fileExists(changing) || fileExists(filepath.Join(e.dir, restoreAwaitedFile)) {
+		t.Errorf("after reset-db: the change marked %v, the data awaited %v", fileExists(changing), fileExists(filepath.Join(e.dir, restoreAwaitedFile)))
+	}
+}

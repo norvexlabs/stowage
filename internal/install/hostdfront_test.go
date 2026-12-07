@@ -127,11 +127,18 @@ func TestAMachineMadeAgainGetsTheFrontsCertificatesBack(t *testing.T) {
 		}
 	}
 	awaits()
+	// A change an unjudged start left: the restore's start, which ends the wait, judges its values.
+	if err := os.WriteFile(filepath.Join(e.dir, changingFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	f.volumes[vol] = nil
 	n := len(e.docker.ran("compose"))
 	j := restore()
 	if j.State != "done" {
 		t.Fatalf("%+v", j)
+	}
+	if fileExists(filepath.Join(e.dir, changingFile)) {
+		t.Error("the start that ended the wait left the change marked")
 	}
 	if string(f.volumes[vol]) != "at the backup" || !slices.Equal(f.frontPut, []string{vol}) {
 		t.Errorf("the front's state %q, put into %v", f.volumes[vol], f.frontPut)
@@ -290,15 +297,7 @@ func TestTheFrontsScripts(t *testing.T) {
 // starts the front.
 func TestTheFrontWaitsForTheDataInAnACMEMode(t *testing.T) {
 	t.Parallel()
-	scaled := func(e *env, from int) (ups int, held bool) {
-		for _, c := range e.docker.ran("compose")[from:] {
-			if a := strings.Join(c.Args, " "); strings.Contains(a, " up --detach --wait --remove-orphans ") {
-				ups++
-				held = strings.HasSuffix(a, " --scale "+FrontService+"=0")
-			}
-		}
-		return ups, held
-	}
+	scaled := scaledFrom
 	for _, c := range []struct {
 		mode   string
 		awaits bool
@@ -323,8 +322,9 @@ func TestTheFrontWaitsForTheDataInAnACMEMode(t *testing.T) {
 		if strings.Contains(started.String(), "the front waits for the restore") != c.held || c.held && strings.Contains(started.String(), "https://") {
 			t.Errorf("%s, awaiting %v: started\n%s", c.mode, c.awaits, started.String())
 		}
-		if ups, held := scaled(e, n); ups != 1 || held != c.held {
-			t.Errorf("%s, awaiting %v: %d starts, the front held %v", c.mode, c.awaits, ups, held)
+		// A start while the install awaits its data does not wait for the stack's readiness.
+		if ups, held, waited := scaled(e, n); ups != 1 || held != c.held || waited == c.awaits {
+			t.Errorf("%s, awaiting %v: %d starts, the front held %v, waited %v", c.mode, c.awaits, ups, held, waited)
 		}
 		// status says so, in its text and its JSON, the host daemon's too.
 		var out bytes.Buffer
@@ -341,16 +341,20 @@ func TestTheFrontWaitsForTheDataInAnACMEMode(t *testing.T) {
 		if code := call(t, daemon(e, &fakeHost{}).Handler(), "GET", "/v1/status", nil, &vst); code != 200 || vst.FrontWaits != c.held {
 			t.Errorf("%s, awaiting %v: the daemon's front_waits %v (%d)", c.mode, c.awaits, vst.FrontWaits, code)
 		}
-		if !c.held {
+		if !c.awaits {
 			continue
 		}
-		// provision ends the wait, and starts the front.
+		// provision ends the wait: the stack starts again, judged ready, the front with it.
 		n = len(e.docker.ran("compose"))
 		if err := e.installer(nil).Provision(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if ups, held := scaled(e, n); ups != 1 || held || !strings.Contains(e.log.String(), "starting the front, which waited for the install's data") {
-			t.Errorf("%s: provision ran %d starts, the front held %v", c.mode, ups, held)
+		if ups, held, waited := scaled(e, n); ups != 1 || held || !waited || c.held != strings.Contains(e.log.String(), "starting the front, which waited for it, with the stack") {
+			t.Errorf("%s: provision ran %d starts, the front held %v, waited %v", c.mode, ups, held, waited)
+		}
+		// The hook ran after that start, on the stack judged ready.
+		if hook, start := hookAfter(e, n); hook < 0 || start < 0 || hook < start {
+			t.Errorf("%s: the hook ran (call %d) before the start that ended the wait (call %d)", c.mode, hook, start)
 		}
 	}
 }
@@ -457,8 +461,9 @@ func TestAFrontVolumeNeverMadeHoldsNothing(t *testing.T) {
 	}
 }
 
-// A provision that ends the wait, whose start of the front then fails, names the re-run that starts
-// it: the wait is over, so a later provision does not.
+// A provision that ends the wait, whose start of the front then fails, leaves an install that no
+// longer awaits its data (a front that ran is never held again) and names the re-run that starts
+// the stack, the front with it, then provision.
 func TestAFailedStartOfTheWaitingFrontNamesTheRerun(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -471,15 +476,19 @@ func TestAFailedStartOfTheWaitingFrontNamesTheRerun(t *testing.T) {
 	}
 	e.docker.upErr = errors.New("unhealthy")
 	err := e.installer(nil).Provision(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "the wait for the install's data ended, but starting the front, which waited for it, failed: ") || !strings.Contains(err.Error(), " --dir "+e.dir+"` starts the stack, the front with it") {
+	if err == nil || !strings.Contains(err.Error(), "the wait for the install's data is over, but the stack did not become ready: unhealthy") || !strings.Contains(err.Error(), ": `"+filepath.Join(e.dir, "notes-stow")+" --dir "+e.dir+"` starts the stack again and judges it, then `") {
 		t.Fatalf("%v", err)
+	}
+	if fileExists(filepath.Join(e.dir, restoreAwaitedFile)) {
+		t.Error("the front that may have run is still held")
 	}
 	if _, ok := Refusal(err); ok {
 		t.Error("a failure after the hook ran is answered as a refusal")
 	}
 }
 
-// provision cannot end the wait (its marker stays): it says so, and the front is not started.
+// provision cannot end the wait (its marker stays): it fails before anything starts, naming the
+// marker to remove.
 func TestProvisionThatCannotEndTheWaitSaysSo(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -492,14 +501,13 @@ func TestProvisionThatCannotEndTheWaitSaysSo(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(marker, "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	n := len(e.docker.ran("compose"))
 	err := e.installer(nil).Provision(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "could not be removed: the front, which waits for the install's data, stays stopped; remove it, then `") || !strings.Contains(err.Error(), " --dir "+e.dir+"` starts the stack, the front with it") {
+	if err == nil || !strings.Contains(err.Error(), marker+" could not be removed: ") || !strings.Contains(err.Error(), ": the install still awaits its data; remove it, then run provision again") {
 		t.Fatalf("%v", err)
 	}
-	// No front held (internal mode): the marker that stays is logged, as before; provision passes.
-	setTLSMode(t, e.dir, "internal")
-	if err := e.installer(nil).Provision(context.Background()); err != nil {
-		t.Fatalf("%v", err)
+	if ups, _, _ := scaledFrom(e, n); ups != 0 {
+		t.Errorf("%d starts", ups)
 	}
 }
 
@@ -579,5 +587,275 @@ func TestStatusSaysTheFrontWaitsInEveryState(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "not finished") || !strings.Contains(out.String(), "the front waits for the restore") {
 		t.Errorf("%s", out.String())
+	}
+}
+
+// hookAfter is the index, among the compose calls from from on, of the provision hook's run and
+// of the stack's last start before it (-1 each when there is none).
+func hookAfter(e *env, from int) (hook, start int) {
+	hook, start = -1, -1
+	for i, c := range e.docker.ran("compose")[from:] {
+		a := strings.Join(c.Args, " ")
+		switch {
+		case strings.Contains(a, " run --rm --no-deps -T ") && strings.HasSuffix(a, " "+ProvisionService):
+			if hook < 0 {
+				hook = i
+			}
+		case strings.Contains(a, " up --detach ") && hook < 0:
+			start = i
+		}
+	}
+	return hook, start
+}
+
+// While an install made again by --secrets awaits its data, a stack whose readiness hangs on that
+// data starts all the same: its install (a re-run, as a boot runs it) does not wait for it. The
+// provision that ends the wait judges its readiness, and fails on it before the hook runs.
+func TestAnInstallAwaitingItsDataDoesNotWaitForItsStack(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	if err := e.install(nil); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(e.dir, restoreAwaitedFile)
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.docker.answer = func(a string) ([]byte, bool, error) {
+		if strings.Contains(a, " up --detach --wait ") {
+			return []byte("container notes-api-1 is unhealthy\n"), true, errors.New("exit status 1")
+		}
+		return nil, false, nil
+	}
+	n := len(e.docker.ran("compose"))
+	if err := e.install(nil); err != nil {
+		t.Fatalf("the install awaiting its data waited for its stack: %v", err)
+	}
+	if ups, _, waited := scaledFrom(e, n); ups != 1 || waited {
+		t.Errorf("%d starts, waited %v", ups, waited)
+	}
+	// provision ends the wait as a restore does: the marker first, then the start, judged, then
+	// the hook. A failure past the marker leaves an install that no longer awaits its data, and
+	// names what runs again; the change the unjudged starts left stays until the hook ran.
+	changing := filepath.Join(e.dir, changingFile)
+	awaits := func() {
+		t.Helper()
+		for _, f := range []string{marker, changing} {
+			if err := os.WriteFile(f, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	ctl := filepath.Join(e.dir, "notes-stow")
+	awaits()
+	n = len(e.docker.ran("compose"))
+	err := e.installer(nil).Provision(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "the wait for the install's data is over, but the stack did not become ready: ") || !strings.Contains(err.Error(), ": `"+ctl+" --dir "+e.dir+"` starts the stack again and judges it, then `"+ctl+" provision --dir "+e.dir+"` provisions it") {
+		t.Fatalf("%v", err)
+	}
+	if fileExists(marker) || !fileExists(changing) {
+		t.Errorf("a failed start: the marker there %v, the change marked %v", fileExists(marker), fileExists(changing))
+	}
+	if hook, _ := hookAfter(e, n); hook >= 0 {
+		t.Error("the hook ran on a stack that did not become ready")
+	}
+	// Ready, a hook that fails: the wait is over, the change still marked.
+	e.docker.answer = nil
+	awaits()
+	e.docker.hookErr = errors.New("exit status 1")
+	err = e.installer(nil).Provision(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "the wait for the install's data is over, the stack judged ready: `"+ctl+" --dir "+e.dir+"` starts it again and runs the hook") || fileExists(marker) || !fileExists(changing) {
+		t.Fatalf("a failed hook: %v, the marker there %v, the change marked %v", err, fileExists(marker), fileExists(changing))
+	}
+	// Followed, the re-run's start and hook end the change.
+	e.docker.hookErr = nil
+	if err := e.install(nil); err != nil || fileExists(changing) {
+		t.Fatalf("the re-run named: %v, the change marked %v", err, fileExists(changing))
+	}
+	// Both done: the change came up.
+	e.docker.hookErr = nil
+	awaits()
+	n = len(e.docker.ran("compose"))
+	if err := e.installer(nil).Provision(context.Background()); err != nil || fileExists(marker) || fileExists(changing) {
+		t.Fatalf("%v, the marker there %v, the change marked %v", err, fileExists(marker), fileExists(changing))
+	}
+	if hook, start := hookAfter(e, n); hook < 0 || start < 0 || hook < start {
+		t.Errorf("the hook (call %d) and the start (call %d)", hook, start)
+	}
+	e.docker.answer = func(a string) ([]byte, bool, error) {
+		if strings.Contains(a, " up --detach --wait ") {
+			return nil, true, errors.New("exit status 1")
+		}
+		return nil, false, nil
+	}
+	if err := e.install(nil); err == nil || !strings.Contains(err.Error(), "the stack did not become ready") {
+		t.Errorf("the re-run after the wait: %v", err)
+	}
+}
+
+// scaledFrom is the stack's starts among the compose calls from from on, and whether the last
+// waited for its readiness.
+func scaledFrom(e *env, from int) (ups int, held, waited bool) {
+	for _, c := range e.docker.ran("compose")[from:] {
+		if a := strings.Join(c.Args, " "); strings.Contains(a, " up --detach ") && strings.Contains(a, " --remove-orphans ") {
+			ups++
+			held = strings.HasSuffix(a, " --scale "+FrontService+"=0")
+			waited = strings.Contains(a, " up --detach --wait --remove-orphans ")
+		}
+	}
+	return ups, held, waited
+}
+
+// A start that fails while the install awaits its data says the stack did not start: no wait
+// judged its readiness.
+func TestAFailedStartAwaitingItsDataSaysItDidNotStart(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	if err := e.install(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.dir, restoreAwaitedFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.docker.upErr = errors.New("exit status 1")
+	if err := e.install(nil); err == nil || !strings.Contains(err.Error(), "the stack did not start: exit status 1") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// A restore into an install awaiting its data ends the wait once the data is in: its start then
+// waits for the stack to be ready, and one that is not fails the restore, naming provision.
+func TestARestoreEndingTheWaitJudgesTheStack(t *testing.T) {
+	t.Parallel()
+	e, d, _, key, _, obj := frontBackupVM(t, "acme", "at the backup")
+	if err := os.WriteFile(filepath.Join(e.dir, restoreAwaitedFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.docker.answer = func(a string) ([]byte, bool, error) {
+		if strings.Contains(a, " up --detach --wait ") {
+			return []byte("container notes-api-1 is unhealthy\n"), true, errors.New("exit status 1")
+		}
+		return nil, false, nil
+	}
+	h := d.Handler()
+	var refused map[string]any
+	if code := call(t, h, "POST", "/v1/restore", RestoreRequest{Object: obj, Identity: key.String(), Confirm: &Version{"1.0.0", 1}}, &refused); code >= 300 {
+		t.Fatalf("%d %v", code, refused)
+	}
+	j := waitJob(t, h)
+	if j.State != "failed" || !strings.Contains(j.Error, "restored "+obj+", but the stack did not become ready: ") || !strings.Contains(j.Error, ": `sudo notes-stow install` starts the stack again and judges it, then `sudo notes-stow provision` provisions it") {
+		t.Fatalf("%+v", j)
+	}
+	if fileExists(filepath.Join(e.dir, restoreAwaitedFile)) {
+		t.Error("the wait is not over once the data is in")
+	}
+	// The hook did not run on a stack that did not become ready.
+	if strings.Contains(strings.Join(j.Log, "\n"), "provisioning notes on the restored data") {
+		t.Errorf("provisioned: %+v", j.Log)
+	}
+	// The change unjudged starts left stays until the stack is up and provisioned: a hook that
+	// fails keeps it.
+	changing := filepath.Join(e.dir, changingFile)
+	for _, f := range []string{filepath.Join(e.dir, restoreAwaitedFile), changing} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.docker.answer, e.docker.hookErr = nil, errors.New("exit status 1")
+	call(t, h, "POST", "/v1/restore", RestoreRequest{Object: obj, Identity: key.String(), Confirm: &Version{"1.0.0", 1}}, nil)
+	if j := waitJob(t, h); j.State != "failed" || !fileExists(changing) {
+		t.Errorf("a failed hook: %s %s, the change marked %v", j.State, j.Error, fileExists(changing))
+	}
+}
+
+// A start while the install awaits its data is not judged: what waits for a start that came up —
+// tls.prev/, the certificate a failed start goes back to, and a re-run's change marker — stays
+// until the start that ends the wait.
+func TestAnUnjudgedStartKeepsWhatAwaitsAStartThatCameUp(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	if err := e.install(nil); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(e.dir, restoreAwaitedFile)
+	for _, f := range []string{marker, filepath.Join(e.dir, changingFile)} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(e.dir, tlsPrev), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kept := func() (prev, changing bool) {
+		return fileExists(filepath.Join(e.dir, tlsPrev)), fileExists(filepath.Join(e.dir, changingFile))
+	}
+	in := e.installer(nil)
+	if err := in.up(context.Background(), e.readEnv()); err != nil {
+		t.Fatal(err)
+	}
+	if !in.unjudged {
+		t.Error("the start is not unjudged: a start-first service's new container would be judged")
+	}
+	if err := e.installer(nil).cameUp(nil); err != nil {
+		t.Fatal(err)
+	}
+	if prev, changing := kept(); !prev || !changing {
+		t.Fatalf("an unjudged start removed tls.prev %v, the change marker %v", !prev, !changing)
+	}
+	// provision ends the wait: its start, judged, removes them.
+	if err := e.installer(nil).Provision(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if prev, changing := kept(); prev || changing {
+		t.Errorf("after the judged start: tls.prev %v, the change marker %v", prev, changing)
+	}
+}
+
+// A restore whose data is in but whose wait marker cannot be removed fails, naming it: the stack
+// comes up as it was (unjudged) and is not provisioned.
+func TestARestoreThatCannotEndTheWaitFails(t *testing.T) {
+	t.Parallel()
+	e, d, _, key, _, obj := frontBackupVM(t, "acme", "at the backup")
+	marker := filepath.Join(e.dir, restoreAwaitedFile)
+	if err := os.MkdirAll(filepath.Join(marker, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h := d.Handler()
+	call(t, h, "POST", "/v1/restore", RestoreRequest{Object: obj, Identity: key.String(), Confirm: &Version{"1.0.0", 1}}, nil)
+	j := waitJob(t, h)
+	if j.State != "failed" || !strings.Contains(j.Error, "restored "+obj+" whole, but "+marker+" could not be removed: ") || !strings.Contains(j.Error, "remove it, then `sudo notes-stow install` starts the stack and judges it, then `sudo notes-stow provision` provisions it") {
+		t.Fatalf("%+v", j)
+	}
+	if strings.Contains(strings.Join(j.Log, "\n"), "provisioning notes on the restored data") {
+		t.Errorf("provisioned: %v", j.Log)
+	}
+}
+
+// On a release without a provision hook, provision ends the wait as with one: an engine it cannot
+// reach refuses it before the marker goes; reached, the stack starts judged ready.
+func TestProvisionWithoutAHookEndsTheWait(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.r.Spec.Hooks.Provision = nil
+	if err := e.install(nil); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(e.dir, restoreAwaitedFile)
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.docker.answer = func(a string) ([]byte, bool, error) {
+		return nil, a == "version --format {{.Server.Version}}", errors.New("Cannot connect to the Docker daemon")
+	}
+	if err := e.installer(nil).Provision(context.Background()); err == nil || !strings.Contains(err.Error(), "the Docker engine is not reachable") || !fileExists(marker) {
+		t.Fatalf("%v, the marker there %v", err, fileExists(marker))
+	}
+	e.docker.answer = nil
+	n := len(e.docker.ran("compose"))
+	if err := e.installer(nil).Provision(context.Background()); err != nil || fileExists(marker) {
+		t.Fatalf("%v, the marker there %v", err, fileExists(marker))
+	}
+	if ups, _, waited := scaledFrom(e, n); ups != 1 || !waited {
+		t.Errorf("%d starts, waited %v", ups, waited)
 	}
 }

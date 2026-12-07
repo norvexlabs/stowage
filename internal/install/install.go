@@ -283,6 +283,10 @@ type Installer struct {
 	answered               map[string]string // the form's answers, kept when it goes back to the TLS mode
 	// recorded are the values an upgrade keeps, which an added input's default may name.
 	recorded map[string]string
+	// endingWait: the start under way ends the install's wait for its data (endWaitStart), its
+	// readiness judged and its front started whatever the marker says; unjudged: the start under way does not
+	// judge the stack's readiness (up), nor a start-first service's new container (startFirst).
+	endingWait, unjudged bool
 	// derived are the inputs the last inputs() gave their default naming another input (DerivedVar).
 	derived map[string]bool
 	// again: this run is a re-run of an install.
@@ -1238,7 +1242,13 @@ func (in *Installer) rerun(ctx context.Context) (err error) {
 	// come up, and no values of this release ever did.
 	before := fmt.Sprintf("%s holds the values the stack last came up with", in.path(envPrev))
 	back := ": a re-run giving them goes back"
-	if !fileExists(in.path(envPrev)) {
+	switch {
+	case !fileExists(in.path(envPrev)) && in.restoreAwaited():
+		// The upgrade's start, while the install awaits its data, judged nothing: it came up
+		// unjudged, or did not start.
+		before = "no values of this release have come up judged yet: the install awaits its data, and the upgrade to it started its stack without judging it (or did not start it)"
+		back = fmt.Sprintf(": what ends the wait judges them (%s); `%s rollback --dir %s` goes back to the release before, when it is kept", in.awaitedHint(), in.ctl(), o.Dir)
+	case !fileExists(in.path(envPrev)):
 		before = "no values of this release have come up yet (the upgrade to it did not)"
 		back = fmt.Sprintf(": `%s rollback --dir %s` goes back to the release before, when it is kept", in.ctl(), o.Dir)
 	}
@@ -1285,15 +1295,21 @@ func (in *Installer) leftByo(env *EnvFile) {
 }
 
 // cameUp ends a re-run whose stack came up (err nil): the values it recorded are the ones
-// .env.prev is taken from at the next change. A marker it cannot remove is only reported: the
-// stack is up.
+// .env.prev is taken from at the next change. While the install awaits its data no start judged
+// the stack: the marker stays until the start that ends the wait (endWaitStart).
 func (in *Installer) cameUp(err error) error {
-	if err == nil {
-		if rmErr := os.Remove(in.path(changingFile)); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			in.O.logf("%v: the next change keeps %s as it is", rmErr, in.path(envPrev))
-		}
+	if err == nil && !in.restoreAwaited() {
+		in.changeCameUp()
 	}
 	return err
+}
+
+// changeCameUp removes the change marker: the values .env records came up. A marker it cannot
+// remove is only reported: the stack is up.
+func (in *Installer) changeCameUp() {
+	if err := os.Remove(in.path(changingFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		in.O.logf("%v: the next change keeps %s as it is", err, in.path(envPrev))
+	}
 }
 
 // The first install's marker: empty while a run is under way (or after a reboot or a kill cut
@@ -1413,26 +1429,44 @@ func (in *Installer) frontWaits(env *EnvFile) bool {
 	return in.restoreAwaited() && in.frontACME(env)
 }
 
-// waitEnded ends the wait of an install made again on the operator's word (provision): the
-// marker goes (restoreDone), and a front the wait held starts with the stack, asking its CA for
-// its certificates — no restore brought them.
-func (in *Installer) waitEnded(ctx context.Context, env *EnvFile) error {
+// endWait ends the wait of an install made again on the operator's word (provision), as a
+// restore ends it: the marker goes first — a front that then runs is never held again, nor is
+// its state overwritten by a later restore —, then the stack starts judged ready (endWaitStart) —
+// a front the wait held with it, asking its CA for its certificates, as no restore brought them
+// —, then run (the hook; nil: none) runs on it, and the change the unjudged starts left came up.
+// A failure past the marker leaves an install no longer awaiting its data: its error names
+// what runs again.
+func (in *Installer) endWait(ctx context.Context, env *EnvFile, run func() error) error {
 	held := in.frontWaits(env)
-	in.restoreDone()
-	if !held {
-		return nil // no front held: a marker that stays is only logged (restoreDone)
+	if err := in.removeAwaited(); err != nil {
+		return fmt.Errorf("%w: the install still awaits its data; remove it, then run provision again", err)
 	}
-	if in.restoreAwaited() {
-		// The marker could not be removed (restoreDone logged why): the front stays held. A later
-		// provision finds no front waiting: the installer's re-run starts it, once the marker is gone.
-		return fmt.Errorf("%s could not be removed: the front, which waits for the install's data, stays stopped; remove it, then `%s` starts the stack, the front with it", in.path(restoreAwaitedFile), in.rerunHint())
+	if held {
+		in.O.logf("the wait for the install's data is over: starting the front, which waited for it, with the stack, judging its readiness")
+	} else {
+		in.O.logf("the wait for the install's data is over: starting the stack, judging its readiness")
 	}
-	in.O.logf("starting the front, which waited for the install's data")
-	if err := in.up(ctx, env); err != nil {
-		// The wait is over (its marker gone): a later provision does not start the front again.
-		return fmt.Errorf("the wait for the install's data ended, but starting the front, which waited for it, failed: %w (`%s` starts the stack, the front with it)", err, in.rerunHint())
+	if err := in.endWaitStart(ctx, env); err != nil {
+		return fmt.Errorf("the wait for the install's data is over, but %w: `%s` starts the stack again and judges it, then `%s` provisions it", err, in.rerunHint(), in.verbHint("provision"))
 	}
+	if run != nil {
+		if err := run(); err != nil {
+			// The re-run, as after any re-run whose hook failed: its start and its hook end the
+			// change the unjudged starts left (cameUp), which provision alone does not.
+			return fmt.Errorf("%w\nthe wait for the install's data is over, the stack judged ready: `%s` starts it again and runs the hook", err, in.rerunHint())
+		}
+	}
+	in.changeCameUp()
 	return nil
+}
+
+// endWaitStart is the start that ends the install's wait for its data (restore, provision), its
+// marker removed first: it judges the stack's readiness, and starts a front the wait held with it.
+// The change the unjudged starts left is its caller's to end, once the hook ran too.
+func (in *Installer) endWaitStart(ctx context.Context, env *EnvFile) error {
+	in.endingWait = true
+	defer func() { in.endingWait = false }()
+	return in.up(ctx, env)
 }
 
 // rerunHint is the run of the installer that starts the stack again: `sudo <ctl> install` on the
@@ -1454,12 +1488,14 @@ func (in *Installer) volumesSplit() error {
 	return refuse("finish the restore (run it again, with --unrecorded if it had it), then run again", "a restore left %s's volumes half restored (%s): its services stay stopped until a restore again finishes", in.R.Spec.Name, in.path(volumesSplitFile))
 }
 
-// restoreDone removes the restore-awaited marker: the hook ran on the data its values belong to,
-// or on the data the operator chose. A marker it cannot remove is only reported.
-func (in *Installer) restoreDone() {
+// removeAwaited removes the restore-awaited marker: the data is in (a restore), or the stack
+// came up judged and provisioned on the data the operator chose (provision). One it cannot remove
+// is an error naming it.
+func (in *Installer) removeAwaited() error {
 	if err := os.Remove(in.path(restoreAwaitedFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		in.O.logf("%v: status still reports a restore awaited", err)
+		return fmt.Errorf("%s could not be removed: %v", in.path(restoreAwaitedFile), err)
 	}
+	return nil
 }
 
 // installDone removes the first install's marker: its stack came up and the provision hook ran
@@ -1815,9 +1851,18 @@ func (in *Installer) up(ctx context.Context, env *EnvFile) (err error) {
 	}
 	// A front the install's wait for its data holds is made with the stack's containers when its
 	// volumes are not there, readied, then left with no container (scaled to 0) until the wait ends.
-	held := in.frontWaits(env)
+	held := !in.endingWait && in.frontWaits(env)
 	if held {
 		in.O.logf("the front waits for the install's data: the restore puts the front's certificates back before it starts, so it asks its ACME CA for none it had")
+	}
+	// While the install awaits its data its stack is started, not waited for: a service whose
+	// readiness hangs on that data would never be ready, and the restore that brings it runs only
+	// after an install that succeeded. What ends the wait (restore, provision, reset-db) starts
+	// the stack again once the marker is gone, and that start judges its readiness.
+	judged := in.endingWait || !in.restoreAwaited()
+	in.unjudged = !judged
+	if !judged {
+		in.O.logf("not waiting for the stack to be ready: it awaits its data, and what ends the wait judges its readiness: %s", in.awaitedHint())
 	}
 	run := func() error {
 		// Which of the front's volumes are not there, before anything of this start makes one.
@@ -1895,11 +1940,18 @@ func (in *Installer) up(ctx context.Context, env *EnvFile) (err error) {
 		if in.O.Log != nil {
 			w = io.MultiWriter(in.O.Log, &out)
 		}
-		upArgs := append(in.composeBase(), "up", "--detach", "--wait", "--remove-orphans", "--pull", "never")
+		upArgs := append(in.composeBase(), "up", "--detach")
+		if judged {
+			upArgs = append(upArgs, "--wait")
+		}
+		upArgs = append(upArgs, "--remove-orphans", "--pull", "never")
 		if held {
 			upArgs = append(upArgs, "--scale", FrontService+"=0")
 		}
 		if _, err := in.O.Docker.Run(ctx, Cmd{Args: upArgs, Env: environ, Stream: w}); err != nil {
+			if !judged {
+				return err // no wait refused it: settle judges only a wait's refusal
+			}
 			return in.settle(ctx, env, out.Bytes(), err)
 		}
 		return nil
@@ -1916,12 +1968,21 @@ func (in *Installer) up(ctx context.Context, env *EnvFile) (err error) {
 	}
 	if err != nil {
 		// A failed start-first container's error quotes its log, which compose's no longer has.
-		if sf := (successorFailed{}); errors.As(err, &sf) {
-			return fmt.Errorf("the stack did not become ready: %w", err)
+		what := "the stack did not become ready"
+		if !judged {
+			what = "the stack did not start"
 		}
-		return fmt.Errorf("the stack did not become ready: %w (see: docker compose --project-directory %s logs)", err, in.O.Dir)
+		if sf := (successorFailed{}); errors.As(err, &sf) {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		return fmt.Errorf("%s: %w (see: docker compose --project-directory %s logs)", what, err, in.O.Dir)
 	}
-	in.certDone()
+	// Only a start judged ready ends tls.prev/ (the certificate a failed start goes back to); a
+	// change's marker is its caller's, once its hook ran too (cameUp, endWait, the restore).
+	if judged {
+		in.certDone()
+	}
+
 	if err := in.recordNetworks(); err != nil {
 		in.O.logf("warning: recording the stack's networks: %v", err)
 	}

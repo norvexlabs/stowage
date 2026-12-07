@@ -48,8 +48,9 @@ func updateVolumeName(project, service string) string { return project + "_" + U
 // stop-first, when it runs with a fixed name or address, a port published from a network of its
 // own (an L4 route's on Docker), in another's network namespace, with another service in its
 // namespaces or mounting its volumes (joiner), or a volume that awaits its uid (fresh: the start
-// gives it its uid once the containers are made), and when the stack's networks differ from those
-// of the last start that came up (prevNetworks, which takeNetworks read).
+// gives it its uid once the containers are made), when the stack's networks differ from those
+// of the last start that came up (prevNetworks, which takeNetworks read), and while the start is
+// unjudged (the install awaits its data: nothing judges the new container's health).
 func (in *Installer) startFirst(ctx context.Context, environ []string, m *composeModel, fresh []string) error {
 	var names []string
 	for _, name := range sortedKeys(in.R.Spec.Services) {
@@ -99,6 +100,8 @@ func (in *Installer) startFirst(ctx context.Context, environ []string, m *compos
 		svc := cfg.Services[name]
 		why, join := "", joiner(cfg.Services, name, cfg.Name)
 		switch {
+		case in.unjudged:
+			why = "the install awaits its data, and no start judges a new container's health before the wait ends"
 		case networks != "":
 			why = networks
 		case svc.ContainerName != "":

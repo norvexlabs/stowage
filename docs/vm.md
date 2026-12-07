@@ -296,8 +296,15 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   the release by version and revision; the first boot on an upgrade's OS writes it too). A first install waiting for what `vm create` gives over SSH,
   or failed, is then run again on this OS. Its first install unhealthy while no previous release
   is kept, it is kept as when going back is refused (with the mark removed, it falls back as any
-  other). Each judgement is a `boot.judged` entry of the
-  event journal (below).
+  other). On a boot not on trial whose install, made again by `--secrets`, awaits its data
+  (`status`'s `awaiting its data`), the gate does not judge the stack's readiness — a service may
+  hang on the data the backup holds, and `restore`, `provision` or `reset-db`, which ends the wait,
+  judges it —: `<name>.service` not failed and the install at this OS's release, the boot is
+  `healthy`, the gate's journal saying `the install awaits its data (made again by --secrets): its
+  readiness is not judged until restore, provision or reset-db ends the wait`; `health` still
+  answers the readiness it reads. A boot on trial is judged whole, as any: an upgrade while the
+  install awaits its data goes back when its stack's readiness needs that data (restore it first). Each judgement is a
+  `boot.judged` entry of the event journal (below).
 - Every other verb asks the host daemon, `<name>-hostd.service` (`<short>-stow hostd`, root, hidden
   from the help; its hidden `--group`, default `admin`, names the socket's group, empty for root
   alone; its hidden `--issue-dir`, default `/etc/issue.d`, the console banners' directory, which a
@@ -767,7 +774,10 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   deleted, each within ten minutes, cut by the daemon's stop (one that is not is logged; the next
   restore's staging deletes it, and what an earlier restore left of `.stowage-restore`). An install that awaited a restore stops
   awaiting it only once the database and every volume are in. If the stack does not come up
-  after a swap, the job says so and names `provision`. A database named `stowage_restore`, `stowage_replaced` or a template is
+  after a swap, the job says so and names the installer's re-run (`sudo <short>-stow install`),
+  which starts the stack again and judges it, then `provision`. A restore into an install awaiting
+  its data whose wait marker cannot be removed fails before the stack's start and the hook
+  (`restored <object> whole, but <marker> could not be removed: …`). A database named `stowage_restore`, `stowage_replaced` or a template is
   refused. Nothing is dropped object by object, so partitioned tables, large objects and
   extensions come back as the dump holds them, and nothing the replaced database held stays. Then, whatever happened, the stack comes up again; after a
   restore that swapped the backup and every volume in, the install no longer awaits one (`.stowage-restore-awaited` goes) and

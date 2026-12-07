@@ -175,7 +175,9 @@ func (in *Installer) Reset(ctx context.Context) error {
 	if err := in.wipeVolumes(ctx, env, wipe, named, forget); err != nil {
 		return err
 	}
-	return in.startWith(ctx, env, h)
+	// Up and provisioned, the values .env records came up: a change an unjudged start left (the
+	// wait for the data the wipe ended) is over.
+	return in.cameUp(in.startWith(ctx, env, h))
 }
 
 // wipeSet is what wipeData deletes: the data.reset volumes, sorted, each with the name its compose
