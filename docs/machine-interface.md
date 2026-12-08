@@ -201,16 +201,19 @@ real `describe --json`, of [examples/full](../examples/full), is
     records it (`""` when it records none), as `--version` prints it: a program tells what an
     installer offers by it without running another verb.
   - `capabilities`: what this Stowage offers that a program would otherwise tell by comparing
-    Stowage versions, sorted names: the Stowage's, whatever shapes the release declares (a name
-    for the VM says what its VM would do, on a release with no `kairos` shape too); a program tests a name, never orders versions. A name is added
+    Stowage versions, sorted names, each given where it holds: a name for the VM's OS whatever
+    shapes the release declares (it says what its VM would do, on a release with no `kairos`
+    shape too), a name for a verb only by an installer that runs it; a program tests a name,
+    never orders versions. A name is added
     with its feature and is not removed while `format` stays; an installer from before Stowage
     0.58.0 gives no `capabilities` key, which tells nothing (go by `stowage_version` there).
     `ssh-allow`: a VM of this release keeps the SSH sources `ssh-allow set` gave over its seed's
     at every boot. The name is given from 0.58.0; the behaviour it names came with the
     `ssh-allow` verb in 0.50.0, so an OS from 0.50.0 to 0.57.x behaves so without naming it: on a
-    running VM, the verb answering is the test. `vsphere-power` (from 0.61.0): this release's
-    installer runs `vm vsphere power` — on the operator's machine, the installer a seed's
-    `ctl_path` names. `vm seed --json` gives the same list ([vm create](vm-create.md)).
+    running VM, the verb answering is the test. `vsphere-power` (from 0.61.0): this installer
+    runs `vm vsphere power` — given by the operator's installer of a release with a `kairos`
+    shape (the one a seed's `ctl_path` names), never by one without it, nor by a VM's own.
+    `vm seed --json` gives the same list ([vm create](vm-create.md)).
   - `short_name`: the `<short>` of `<short>-stow`, the installer's name, so a program finds the
     installer an install keeps, `<dir>/<short>-stow`.
   - `shapes`: the shapes the spec declares, in the order `docker`, `kubernetes`, `kairos`.

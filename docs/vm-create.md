@@ -101,7 +101,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   {
     "format": 1,
     "platform": "truenas",
-    "stowage_version": "0.57.0",
+    "stowage_version": "0.61.0",
     "capabilities": ["ssh-allow", "vsphere-power"],
     "user_data": "#cloud-config\n…",
     "known_hosts_line": "vm-seed-host-key ssh-ed25519 AAAA…",
@@ -142,10 +142,11 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   program gates what it asks of the VM by it (`ssh-allow` needs an OS built by Stowage 0.50.0 or
   later) instead of an input the operator could set wrong. It tells the OS right after that first
   install only: an `upgrade` or a `rollback` later changes it, which the VM's own `describe --json`
-  gives. `capabilities` are that OS's, the names `describe --json` gives
-  ([machine interface](machine-interface.md)) — `ssh-allow` among them, and `vsphere-power`, which
-  says this release's installer runs `vm vsphere power` (the OpenTofu provider's `stowage_vm_power`
-  needs it) —, which a program tests instead of comparing `stowage_version`; an installer from before Stowage 0.58.0 gives no key,
+  gives. `capabilities` are the names the installer making the seed gives in `describe --json`
+  ([machine interface](machine-interface.md)): what that OS does (`ssh-allow`) and what that
+  installer runs (`vsphere-power`: `vm vsphere power`, which the OpenTofu provider's
+  `stowage_vm_power` runs; a root, such as the vSphere VM module, tests the name) — which a
+  program tests instead of comparing `stowage_version`; an installer from before Stowage 0.58.0 gives no key,
   though its OS keeps `ssh-allow`'s sources from 0.50.0 (the name came later than the behaviour).
   `user_data` is the cloud-config for `--platform` (a NoCloud seed's `user-data`, or a cloud's
   user data); it carries no secret input, but the one-time SSH host key it makes the VM serve

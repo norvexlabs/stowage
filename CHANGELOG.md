@@ -10,8 +10,9 @@ follow [SemVer](https://semver.org/).
 - `vm vsphere power [on|off]` reads or changes a vSphere VM's power through vCenter's API: off by
   its guest's shutdown, forced after a timeout (or refused with `--force=false`), on or resumed; a
   VM is acted on only when it is the one whose BIOS UUID is given. With `--json`, the machine
-  interface's object. The OpenTofu provider's power of a vSphere VM runs it. `describe --json`
-  and `vm seed --json` name it in `capabilities`: `vsphere-power`.
+  interface's object. The OpenTofu provider's power of a vSphere VM runs it. The operator's
+  installer of a release with a `kairos` shape names it in `capabilities` (`describe --json`, `vm
+  seed --json`): `vsphere-power`.
 
 ## [0.60.1] - 2026-12-08
 

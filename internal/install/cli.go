@@ -468,7 +468,7 @@ func newCommandOn(platform string, r *Release, self string, stdout, stderr io.Wr
 			jsonFlag(c, verbKind{k8s: true, uninstall: uninstall})
 		}))
 	}
-	if r.Spec.Shapes.Kairos != nil {
+	if operatorVMVerbs(r) {
 		root.AddCommand(vmCreateCommand(in, &o, prepare, terminal, &sets, &setFiles, &domains, &answers, &noInput, &accessible, &takesTLS))
 	}
 	root.AddCommand(mirrorCommand(in, &o, prepare), describeCommand(r, stdout))

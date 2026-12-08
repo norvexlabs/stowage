@@ -73,7 +73,8 @@ type Description struct {
 	// StowageVersion is the Stowage release that built this installer, as its manifest records it
 	// (empty when it records none).
 	StowageVersion string `json:"stowage_version"`
-	// Capabilities are this Stowage's (capabilityNames), sorted: the Stowage's, whatever shapes the release declares.
+	// Capabilities are this Stowage's names that hold for the release and this installer
+	// (capabilities), sorted.
 	Capabilities []string `json:"capabilities"`
 	// Routes are the front's routes, in the spec's order ([] without a front): the names --ports
 	// takes. L4Routes are the host ports published beside the front ([] when none).
@@ -168,7 +169,7 @@ func Describe(r *Release) Description {
 		Inputs:         []DescribedInput{},
 		Registry:       r.Spec.Registry.Prefix,
 		StowageVersion: r.Manifest.StowageVersion,
-		Capabilities:   capabilities(),
+		Capabilities:   capabilities(r),
 		Routes:         []DescribedRoute{},
 		L4Routes:       []DescribedL4Route{},
 		Handoffs:       []DescribedHandoff{},

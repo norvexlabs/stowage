@@ -191,6 +191,10 @@ func TestVMDescribe(t *testing.T) {
 	if out != b.String() {
 		t.Errorf("%s\nwant\n%s", out, b.String())
 	}
+	// The VM's own installer has no `vm vsphere power`: it does not name it.
+	if strings.Contains(out, "vsphere-power") {
+		t.Errorf("the VM's describe names vsphere-power: %s", out)
+	}
 }
 
 // result is one Result as --json prints it, decoded strictly.

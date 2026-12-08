@@ -29,8 +29,9 @@ type VMSeed struct {
 	// it records none), as describe gives it: the OS the VM runs once its first boot installed this
 	// release is that Stowage's, whichever release's disks it boots from (boot_disks).
 	StowageVersion string `json:"stowage_version"`
-	// Capabilities are those of the OS the VM runs once its first boot installed this release
-	// (capabilityNames: the installer and the OS bundle are this Stowage's), sorted.
+	// Capabilities are this installer's (capabilities): what the OS the VM runs once its first
+	// boot installed this release does (ssh-allow), and what this installer, the one a root runs
+	// as ctl_path, runs (vsphere-power); sorted.
 	Capabilities []string `json:"capabilities"`
 	// UserData is the cloud-config for Platform: no secret input is in it (those go after the
 	// boot, `install --given -` over SSH), but the one-time host key's private key is.
@@ -349,7 +350,7 @@ func (in *Installer) SeedVM(ctx context.Context, c *VMCreate, so SeedOptions) (*
 		return nil, err
 	}
 	app := in.vmSize().def.gib
-	s := &VMSeed{Format: MachineFormat, Platform: p.Key, StowageVersion: in.R.Manifest.StowageVersion, Capabilities: capabilities(), UserData: string(userData), MetaData: string(MetaData(mach)), KnownHostsLine: seedHostAlias + " " + key.Public,
+	s := &VMSeed{Format: MachineFormat, Platform: p.Key, StowageVersion: in.R.Manifest.StowageVersion, Capabilities: capabilities(in.R), UserData: string(userData), MetaData: string(MetaData(mach)), KnownHostsLine: seedHostAlias + " " + key.Public,
 		Fingerprint: key.Fingerprint, HostKeyPrivate: string(key.Private), Disk: map[string]SeedDisk{}, AppGiB: app, Waiting: slices.Sorted(slices.Values(waiting)),
 		AwaitSecrets: so.AwaitSecrets, AwaitTLS: byo}
 	if given != nil {
