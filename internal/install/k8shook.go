@@ -263,17 +263,14 @@ func (in *Installer) k8sHookPlanWith(ctx context.Context, prefix string, image f
 }
 
 // k8sProvisioned runs the plan's hook on the release that now runs (nil: none), after a deploy: a
-// failure leaves the release as it runs and names `k8s provision`.
-func (in *Installer) k8sProvisioned(ctx context.Context, p *k8sHookPlan) error {
+// failure leaves the release as it runs and names `k8s provision`. awaited is k8sAwaitsData as the
+// deploy read it before helm, so helm's wait and the hook follow one reading.
+func (in *Installer) k8sProvisioned(ctx context.Context, p *k8sHookPlan, awaited bool) error {
 	if p == nil {
 		if h, _ := in.hook(); h != nil && in.O.NoProvision {
 			in.O.logf("not provisioned (--no-provision): `%s` runs the provision hook", in.k8sCtl("provision"))
 		}
 		return nil
-	}
-	awaited, err := in.k8sRestoreAwaited(ctx)
-	if err != nil {
-		return in.hookFailed(err, outputKeys(nil, p.hook, nil))
 	}
 	if awaited {
 		in.O.logf("not provisioned: the provision hook's values in the Secret %s came with --secrets from another install and belong to its data (label %s): load its backup into the release's database, then `%s` runs the hook",

@@ -1201,7 +1201,15 @@ func (in *Installer) k8sDeploy(ctx context.Context, upgrade bool) (err error) {
 		return err
 	}
 	in.unrecorded(ctlErr) // the deploy goes on: a failed read is said
-	args := helmDeploy(major, k, chart, valuesFile)
+	// A release awaiting its data (restoreAwaitedLabel, written below or by an earlier run) is
+	// not judged by its readiness, which that data may hold: helm neither waits nor rolls back.
+	awaited := restoredOuts != nil
+	if !awaited {
+		if awaited, err = in.k8sAwaitsData(ctx); err != nil {
+			return err
+		}
+	}
+	args := helmDeploy(major, k, chart, valuesFile, !awaited)
 	if upgrade {
 		// helm keeps the values given before, over the new chart's own: the operator's and the
 		// installer's, never the release's images, which the chart's values carry.
@@ -1236,9 +1244,24 @@ func (in *Installer) k8sDeploy(ctx context.Context, upgrade bool) (err error) {
 		}
 	}
 	o.logf("helm: %s %s %s (chart %s) in %s", map[bool]string{false: "installing", true: "upgrading to"}[upgrade], m.Name, m.ProjectVersion, m.Artifacts.Chart.Version, k.Namespace)
+	if awaited {
+		o.logf("helm: not waiting for the release to be ready: it awaits its data (label %s on the Secret %s), so a release that is not ready is neither failed nor rolled back; `%s` once the backup is loaded runs the provision hook and ends the wait", restoreAwaitedLabel, k.provisionName(), in.k8sCtl("provision"))
+	}
 	if _, err := in.helm(ctx, Cmd{Args: args, Stream: o.Log}); err != nil {
 		if sysctls {
 			err = fmt.Errorf("%w\na node whose kubelet does not allow the pods' sysctls refuses them (SysctlForbidden), as does a namespace whose Pod Security level is not privileged: `%s` prints the kubelet's setting", err, in.k8sCtl("tune"))
+		}
+		if awaited { // no --atomic: helm leaves what it applied, which an upgrade moves on
+			msg := fmt.Sprintf("%v\nhelm left the release as it applied it (it awaits its data, so nothing is rolled back): `%s` shows it", err, in.k8sCtl("status"))
+			// The command that runs again is named only from a release status it takes.
+			switch rel, rerr := in.release(ctx); {
+			case rerr != nil:
+			case rel == nil:
+				msg += fmt.Sprintf(", and `%s` runs again", in.k8sInstallCmd()) // helm recorded no release
+			case rel.Status == "deployed" || rel.Status == "failed":
+				msg += fmt.Sprintf(", and `%s` runs again", in.k8sRunCmd("upgrade"))
+			}
+			return errors.New(msg)
 		}
 		if upgrade {
 			return fmt.Errorf("%w\nhelm rolled the release back to what it ran: `%s` shows it", err, in.k8sCtl("status"))
@@ -1247,7 +1270,7 @@ func (in *Installer) k8sDeploy(ctx context.Context, upgrade bool) (err error) {
 	}
 	fmt.Fprintf(o.Out, "release %s in %s runs %s %s (revision %d)\n", k.Release, k.Namespace, m.Name, m.ProjectVersion, m.Revision)
 	if upgrade {
-		if err := in.k8sRestartReaders(ctx, d.restart); err != nil {
+		if err := in.k8sRestartReaders(ctx, d.restart, !awaited); err != nil {
 			in.k8sFinished(ctx, d.env, prefix)
 			msg := fmt.Sprintf("%v\nthe release runs, and its Secrets hold the new values of %s", err, strings.Join(d.restart, ", "))
 			if plan != nil {
@@ -1257,7 +1280,7 @@ func (in *Installer) k8sDeploy(ctx context.Context, upgrade bool) (err error) {
 		}
 	}
 	// The release runs: its endpoint and tips are printed whatever the hook does.
-	err = in.k8sProvisioned(ctx, plan)
+	err = in.k8sProvisioned(ctx, plan, awaited)
 	in.k8sFinished(ctx, d.env, prefix)
 	return err
 }
@@ -1279,10 +1302,15 @@ func (in *Installer) k8sFinished(ctx context.Context, env map[string]string, pre
 	in.loginTips(onK8s)
 }
 
-// helmDeploy is the helm command that installs or upgrades the release with chart, waiting for it
-// and rolling it back when it is not ready: `--atomic` on helm 3, `--rollback-on-failure` on 4.
-func helmDeploy(major int, k K8sOptions, chart, values string) []string {
-	args := []string{"upgrade", "--install", k.Release, chart, "--wait", "--timeout", k.Timeout.String(), "--values", values}
+// helmDeploy is the helm command that installs or upgrades the release with chart; with wait, it
+// waits for it and rolls it back when it is not ready: `--atomic` on helm 3, `--rollback-on-failure`
+// on 4. Without, helm applies the chart and returns.
+func helmDeploy(major int, k K8sOptions, chart, values string, wait bool) []string {
+	args := []string{"upgrade", "--install", k.Release, chart, "--timeout", k.Timeout.String(), "--values", values}
+	if !wait {
+		return args
+	}
+	args = slices.Insert(args, 4, "--wait")
 	if major >= 4 {
 		return append(args, "--rollback-on-failure")
 	}
@@ -1625,6 +1653,15 @@ func (in *Installer) K8sRollback(ctx context.Context) (err error) {
 		return err
 	}
 	args := []string{"rollback", k.Release, strconv.Itoa(to), "--wait", "--timeout", k.Timeout.String()}
+	// A release awaiting its data is not judged by its readiness (as a deploy's).
+	awaited, err := in.k8sAwaitsData(ctx)
+	if err != nil {
+		return err
+	}
+	if awaited {
+		args = slices.Delete(args, 3, 4)
+		o.logf("helm: not waiting for the release to be ready: it awaits its data (label %s on the Secret %s)", restoreAwaitedLabel, k.provisionName())
+	}
 	if o.DryRun {
 		args = append(args, "--dry-run")
 	}
@@ -1678,9 +1715,12 @@ func (in *Installer) noReleaseTo(to string) error {
 // (--registry-ca), --image-pull-login, the values files (--values), --unsafe-sysctls and
 // --no-provision. Never --dry-run (the install named is the one to run) nor --timeout (each
 // verb's own default).
-func (in *Installer) k8sInstallCmd() string {
+func (in *Installer) k8sInstallCmd() string { return in.k8sRunCmd("install") }
+
+// k8sRunCmd is k8sInstallCmd's command line for verb, `install` or `upgrade`, which take the same flags.
+func (in *Installer) k8sRunCmd(verb string) string {
 	k := in.O.K8s
-	cmd := in.k8sCtl("install")
+	cmd := in.k8sCtl(verb)
 	if k.Registry != "" {
 		cmd += " --image-registry " + shellQuote(k.Registry)
 	}

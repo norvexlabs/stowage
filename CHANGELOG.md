@@ -3,6 +3,17 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.60.0]
+
+### Fixed
+
+- On Kubernetes, a release made again from a secrets export whose service is ready only on its
+  own data could not be installed: helm waited for it to be ready, failed and removed it, so its
+  backup could never be loaded. While the release awaits its data, `k8s install`, `k8s upgrade`,
+  `k8s rollback` and `k8s reset-db` no longer wait for it to be ready nor roll it back when it is
+  not, nor do the restarts of what reads a value an upgrade or `k8s secrets rotate` changes;
+  `k8s provision`, once the backup is loaded, ends the wait.
+
 ## [0.59.2] - 2026-12-07
 
 ### Fixed

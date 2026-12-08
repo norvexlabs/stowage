@@ -2,8 +2,10 @@ package install
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -777,5 +779,37 @@ func TestK8sCommandFlags(t *testing.T) {
 	c, _, err := Command(r, self, io.Discard, io.Discard).Find([]string{"k8s", "reset-db"})
 	if err != nil || c.Flags().Lookup("set-file") == nil {
 		t.Errorf("reset-db: %v", err)
+	}
+}
+
+// A release awaiting its data restarts the readers of a value an upgrade changes without waiting
+// for them to be ready, which that data may hold; the wait over, it waits again.
+func TestK8sUpgradeAwaitingItsDataRestartsWithoutWaiting(t *testing.T) {
+	t.Parallel()
+	for _, awaited := range []bool{true, false} {
+		e := upgradeEnv(t)
+		labels := maps.Clone(ours)
+		if awaited {
+			labels[restoreAwaitedLabel] = "true"
+		}
+		raw, _ := json.Marshal(map[string]any{"metadata": map[string]any{"labels": labels}, "data": map[string]string{}})
+		e.f.objects["secret/notes-stowage-provision"] = string(raw)
+		in := e.installer(nil)
+		if err := in.takeK8sGiven(givenBody("REGION: us")); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.K8sUpgrade(context.Background()); err != nil {
+			t.Fatalf("%v\n%s", err, e.log)
+		}
+		if want := []string{"deployment/notes-region"}; !slices.Equal(restarted(e), want) {
+			t.Errorf("awaited %v: restarted %q, want %q", awaited, restarted(e), want)
+		}
+		var waited bool
+		for _, c := range e.f.ran("kubectl rollout") {
+			waited = waited || c[2] == "status"
+		}
+		if waited == awaited {
+			t.Errorf("awaited %v: waited for the restart %v", awaited, waited)
+		}
 	}
 }

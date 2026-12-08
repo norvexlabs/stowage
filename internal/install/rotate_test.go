@@ -3,7 +3,9 @@ package install
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -410,5 +412,37 @@ func TestSecretsCmdRunsAsGiven(t *testing.T) {
 	}
 	if got := in.secretsCmd(onVM, "rotate K --yes"); got != "sudo notes-stow secrets rotate K --yes" {
 		t.Errorf("the VM's: %s", got)
+	}
+}
+
+// A release awaiting its data restarts what reads a rotated secret without waiting for it to be
+// ready, which that data may hold.
+func TestK8sRotateAwaitingItsDataRestartsWithoutWaiting(t *testing.T) {
+	t.Parallel()
+	e := newKubeEnv(t, spec.Provider{Name: "none"})
+	e.release = e.at("1.0.0", 1, rotating)
+	if err := e.installer(nil).K8sInstall(context.Background()); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	e.runs("1.0.0", 1)
+	e.stored(e.secretData("notes-stowage"), ours)
+	labels := maps.Clone(ours)
+	labels[restoreAwaitedLabel] = "true"
+	raw, _ := json.Marshal(map[string]any{"metadata": map[string]any{"labels": labels}, "data": map[string]string{}})
+	if e.f.objects == nil {
+		e.f.objects = map[string]string{}
+	}
+	e.f.objects["secret/notes-stowage-provision"] = string(raw)
+	e.f.manifest = "kind: Deployment\nmetadata: {name: notes-api}\nspec: {template: {spec: {containers: [{name: c, env: [{name: X, valueFrom: {secretKeyRef: {name: notes-stowage, key: SESSION_SECRET}}}]}]}}}\n"
+	e.f.calls = nil
+	if err := e.installer(nil).K8sRotateSecret(context.Background(), "SESSION_SECRET", RotateStage); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	var rollouts []string
+	for _, c := range e.f.ran("kubectl rollout") {
+		rollouts = append(rollouts, c[2])
+	}
+	if !slices.Equal(rollouts, []string{"restart"}) || !strings.Contains(e.log.String(), "kubectl: not waiting for the restarted workloads to be ready: the release awaits its data") {
+		t.Errorf("rollouts %q, want a restart alone, said\n%s", rollouts, e.log)
 	}
 }

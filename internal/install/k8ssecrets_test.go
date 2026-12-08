@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -190,11 +191,41 @@ func TestK8sInstallTakesADockerExportAndWaitsForItsData(t *testing.T) {
 	}
 	noValueIn(t, "the log", e.log.Bytes(), get(was, "SESSION_SECRET"), get(was, "POSTGRES_PASSWORD"), "smtp-pw", "hook-pw")
 	noValueIn(t, "the output", e.out.Bytes(), get(was, "SESSION_SECRET"), get(was, "POSTGRES_PASSWORD"), "smtp-pw", "hook-pw")
-	// A later deploy still waits.
+	// helm judges no readiness the data holds: it neither waits nor removes a release not ready.
+	judged := func(what string, want bool) {
+		t.Helper()
+		ups := e.f.ran("helm upgrade")
+		a := strings.Join(ups[len(ups)-1], " ")
+		wait, atomic := strings.Contains(a, " --wait"), strings.Contains(a, "--atomic") || strings.Contains(a, "--rollback-on-failure")
+		if got := wait && atomic; got != want || (!want && (wait || atomic)) {
+			t.Errorf("%s: helm judged readiness %v, want %v: %s", what, got, want, a)
+		}
+	}
+	judged("the install", false)
+	if !strings.Contains(e.log.String(), "helm: not waiting for the release to be ready: it awaits its data (label "+restoreAwaitedLabel+" on the Secret notes-stowage-provision)") {
+		t.Errorf("log %s", e.log)
+	}
+	// A later deploy still waits for the data, and judges no readiness either; nor does a rollback.
 	e.runs("1.0.0", 1)
 	if err := e.installer(func(o *Options) { o.NoProvision = false }).K8sUpgrade(context.Background()); err != nil || e.f.created != nil {
 		t.Fatalf("the upgrade ran the hook: %v\n%s", err, e.log)
 	}
+	judged("an upgrade", false)
+	e.f.history = []helmRevision{{Revision: 1, Status: "superseded", Chart: "notes-0.1.0"}, {Revision: 2, Status: "deployed", Chart: "notes-0.2.0"}}
+	if err := e.installer(nil).K8sRollback(context.Background()); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	if rb := e.f.ran("helm rollback"); len(rb) != 1 || strings.Join(rb[0], " ") != "helm rollback notes 1 --timeout 10m0s --namespace notes" {
+		t.Errorf("rollback %q", rb)
+	}
+	// helm failing leaves what it applied, said so: nothing rolled back.
+	e.runs("1.0.0", 1)
+	e.f.upErr = errors.New("UPGRADE FAILED")
+	err := e.installer(nil).K8sUpgrade(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "helm left the release as it applied it (it awaits its data, so nothing is rolled back): `notes-stow k8s status --namespace notes --release notes` shows it, and `notes-stow k8s upgrade --namespace notes --release notes --no-provision` runs again") {
+		t.Errorf("%v", err)
+	}
+	e.f.upErr = nil
 	// `k8s provision` (the backup loaded) runs it, then ends the wait.
 	if err := e.installer(nil).K8sProvision(context.Background()); err != nil || e.f.created == nil {
 		t.Fatalf("%v\n%s", err, e.log)
@@ -205,6 +236,11 @@ func TestK8sInstallTakesADockerExportAndWaitsForItsData(t *testing.T) {
 	if awaited, err := e.installer(nil).k8sRestoreAwaited(context.Background()); err != nil || awaited {
 		t.Errorf("still awaited: %v %v", awaited, err)
 	}
+	// The data in, a deploy is judged by its readiness again.
+	if err := e.installer(nil).K8sUpgrade(context.Background()); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	judged("an upgrade once provisioned", true)
 }
 
 func TestK8sInstallWithSecretsWithoutHookValuesRunsTheHook(t *testing.T) {
@@ -399,5 +435,29 @@ func TestK8sSecretsExportLeavesOutADerivedInput(t *testing.T) {
 	}
 	if g := f.Given; g == nil || g.Inputs["ADMIN_EMAIL"] != "a@example.org" || g.Inputs["TEAM"] != "ops" || g.Inputs["OWNER_EMAIL"] != "" {
 		t.Errorf("given %+v", f.Given)
+	}
+}
+
+// A first install awaiting its data that helm fails names what runs it again: `install` when helm
+// recorded no release, `upgrade` when it left one (no --atomic removes it).
+func TestK8sInstallAwaitingItsDataFailedNamesTheRetry(t *testing.T) {
+	t.Parallel()
+	for left, want := range map[string]string{
+		"":                "`notes-stow k8s install --namespace notes --release notes --no-provision` runs again",
+		"failed":          "`notes-stow k8s upgrade --namespace notes --release notes --no-provision` runs again",
+		"pending-install": "", // upgrade refuses it: only status is named
+	} {
+		plain, _ := dockerExport(t, "hook-pw")
+		e := newKubeEnv(t, spec.Provider{Name: "none"})
+		e.release = e.at("1.0.0", 1, bothSecretInputs)
+		e.f.upErr = errors.New("INSTALL FAILED")
+		if left != "" {
+			e.f.upLeaves = []helmRelease{{Name: "notes", Status: left, AppVersion: "1.0.0"}}
+		}
+		err := e.installer(func(o *Options) { o.Secrets = plain }).K8sInstall(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "helm left the release as it applied it (it awaits its data, so nothing is rolled back): `notes-stow k8s status --namespace notes --release notes` shows it") ||
+			!strings.Contains(err.Error(), want) || want == "" && strings.Contains(err.Error(), "runs again") {
+			t.Errorf("left %q: %v", left, err)
+		}
 	}
 }

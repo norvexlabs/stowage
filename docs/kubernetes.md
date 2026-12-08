@@ -102,7 +102,20 @@ the current directory. A release with no chart (published without the shape) is 
   mirror, `docker-config`, no password), into a private temporary directory, and runs `helm
   upgrade --install <release> <chart> --wait --timeout <T>` with `--atomic` (helm 3) or
   `--rollback-on-failure` (helm 4): a release that does not become ready is rolled back (removed
-  on a first install; the Secrets are kept, and the next `install` reuses them). helm gets a
+  on a first install; the Secrets are kept, and the next `install` reuses them). While the release
+  awaits its data (the label `stowage.dev/restore-awaited` below, written by this run or an
+  earlier one), helm runs without `--wait` and without `--atomic` / `--rollback-on-failure`: a
+  release ready only on its data is neither failed nor removed, and the run logs `helm: not
+  waiting for the release to be ready: it awaits its data …`; a helm failure then leaves the
+  release as helm applied it (`helm left the release as it applied it …`, naming `k8s status`
+  and the command to run again with this run's flags: `k8s upgrade` when helm left the release
+  `deployed` or `failed`, `k8s install` when it recorded none, and none when the release is in
+  another status or cannot be read). Nor does a restart of the workloads reading a value an
+  upgrade or `secrets rotate` changes wait for them to be ready (`kubectl rollout restart`
+  without `rollout status`; logged `kubectl: not waiting for the restarted workloads to be ready:
+  …`). A Secret `<release>-stowage-provision` that cannot be read (of a project with a provision
+  hook) refuses these verbs before they change anything, naming it. Once `k8s provision` removes the
+  label, deploys are judged again. helm gets a
   values file of the installer's, `stowage: {registry, secret, pullSecret, files, release:
   {installer, installerRelease}}`, then each `--values FILE` in order (they win).
   `release.installerRelease` is the release it was recorded for (`<version>/<revision>`), and
@@ -250,7 +263,8 @@ the current directory. A release with no chart (published without the shape) is 
   (exit 3, no object printed), and a `pending-…` release as `upgrade` refuses it. It changes
   nothing.
 - `rollback` refuses a `pending-…` release, as `upgrade` does, then runs `helm rollback <release>
-  <N> --wait --timeout <T>` and prints what the release runs then. Without `--revision N` (a
+  <N> --wait --timeout <T>` (without `--wait` while the release awaits its data, as a deploy
+  above) and prints what the release runs then. Without `--revision N` (a
   negative one is refused) it reads `helm history`: a release uninstalled with its history kept
   goes back to its last revision; after a revision that did not deploy (an upgrade or a rollback
   that failed and was left), it goes to the latest revision that deployed; otherwise it goes back one upgrade, to the latest revision
@@ -373,7 +387,8 @@ the current directory. A release with no chart (published without the shape) is 
   belong to the old install's data, so no deploy (this install, an `upgrade`) runs the hook while
   the label is there — it logs `not provisioned: …` and names the way on: load the old install's
   backup into the release's database, then `k8s provision` runs the hook, and removes the label
-  once it succeeds. A file without provision values awaits nothing: the hook runs as on any first
+  once it succeeds. While the label is there, helm judges no readiness (no `--wait`, no
+  rollback on failure; see the deploy above), which that data may hold. A file without provision values awaits nothing: the hook runs as on any first
   install. `--dry-run` says what a run would write there, and writes nothing.
 - `reset-db` takes the release back to its first setup, run by the installer of the release it
   runs (another is refused, as is a `pending-…` release and a project whose `data.reset` names
@@ -393,7 +408,8 @@ the current directory. A release with no chart (published without the shape) is 
   set's `selector.matchLabels`, as Kubernetes labels them; a set without them is skipped) — every
   one but those the chart marks `helm.sh/resource-policy: keep`, which it keeps (`keep_on_reset`
   is Docker's and the VM's) — and installs the same chart again with those values, as `install` runs
-  helm. The Secrets `<release>-stowage` and `<release>-stowage-pull` are kept, so the secrets and
+  helm (without `--wait` and `--atomic` while the release still awaits its data, as a deploy
+  above: a kit's reset deletes its own hook Secret, and the provision Secret's label stays). The Secrets `<release>-stowage` and `<release>-stowage-pull` are kept, so the secrets and
   inputs are the ones first installed; the Secret `<release>-stowage-provision` (what the
   provision hook returned) is deleted after the claims, before the install, and the hook runs
   once the release is settled, as on a first install (`--no-provision` skips it), the dry run and

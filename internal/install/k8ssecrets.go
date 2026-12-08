@@ -167,6 +167,20 @@ func (in *Installer) k8sRestoreAwaited(ctx context.Context) (bool, error) {
 	return labels[restoreAwaitedLabel] != "", nil
 }
 
+// k8sAwaitsData reports whether the release awaits its data: it has a provision hook and its
+// outputs Secret carries restoreAwaitedLabel. helm then judges no readiness (no --wait, no
+// rollback on failure), nor does a restart of the workloads, which that data may hold.
+func (in *Installer) k8sAwaitsData(ctx context.Context) (bool, error) {
+	if h, err := in.hook(); err != nil || h == nil {
+		return false, err
+	}
+	awaited, err := in.k8sRestoreAwaited(ctx)
+	if err != nil {
+		return false, fmt.Errorf("the Secret %s, which says whether the release awaits its data, could not be read: %w", in.O.K8s.provisionName(), err)
+	}
+	return awaited, nil
+}
+
 // k8sRestoreDone removes restoreAwaitedLabel once `k8s provision` ran the hook: the data is what
 // the operator chose. A label it cannot remove is only reported.
 func (in *Installer) k8sRestoreDone(ctx context.Context) {

@@ -615,13 +615,13 @@ func k8sCommand(in *Installer, o *Options, prepare func() error, terminal func(b
 		f.BoolVar(noInput, "no-input", false, "never ask: an input nothing gave takes its default")
 		f.BoolVar(accessible, "accessible", false, "ask with plain line prompts (screen readers); also when ACCESSIBLE is set or TERM=dumb")
 		f.BoolVar(&o.DryRun, "dry-run", false, "check, print what would be applied (secrets redacted), change nothing")
-		f.DurationVar(timeout, "timeout", def, "how long helm waits for the release to be ready before it rolls it back")
+		f.DurationVar(timeout, "timeout", def, "how long helm waits for the release to be ready before it rolls it back (not while it awaits its data: helm then neither waits nor rolls back)")
 		f.BoolVar(&o.NoProvision, "no-provision", false, "deploy without running the provision hook (`k8s provision` runs it later)")
 		f.VarPF(optionalBool{&o.K8s.UnsafeSysctls}, "unsafe-sysctls", "", "give the pods the network settings `k8s tune` lists, which each node's kubelet must allow; =false takes them away (default: the release's, none on an install)").NoOptDefVal = "true"
 	}
 	install := &cobra.Command{
 		Use:   "install",
-		Short: fmt.Sprintf("Install %s %s as a new helm release: its Secrets, then the chart (rolled back when not ready)", name, v),
+		Short: fmt.Sprintf("Install %s %s as a new helm release: its Secrets, then the chart (rolled back when not ready, unless it awaits its data)", name, v),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return deployWith(cmd, installTimeout, in.K8sInstall)

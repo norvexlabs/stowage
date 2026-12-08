@@ -278,19 +278,31 @@ func (in *Installer) K8sRotateSecret(ctx context.Context, key, pass string) erro
 	if err != nil {
 		return err
 	}
+	// Read before the Secret changes, so a failed read changes nothing.
+	awaited, err := in.k8sAwaitsData(ctx)
+	if err != nil {
+		return err
+	}
 	if err := in.applySecrets(ctx, deploy{env: rec}); err != nil {
 		return err
 	}
 	in.O.logf("%s", what)
-	return in.restartWorkloads(ctx, workloads)
+	return in.restartWorkloads(ctx, workloads, !awaited)
 }
 
-// restartWorkloads restarts each workload, one at a time, waiting for it to be ready.
-func (in *Installer) restartWorkloads(ctx context.Context, workloads []string) error {
+// restartWorkloads restarts each workload, one at a time; with wait, waiting for it to be ready
+// (a release awaiting its data is not: k8sAwaitsData).
+func (in *Installer) restartWorkloads(ctx context.Context, workloads []string, wait bool) error {
+	if !wait && len(workloads) > 0 {
+		in.O.logf("kubectl: not waiting for the restarted workloads to be ready: the release awaits its data (label %s on the Secret %s)", restoreAwaitedLabel, in.O.K8s.provisionName())
+	}
 	for _, w := range workloads {
 		in.O.logf("kubectl: restarting %s", w)
 		if _, err := in.kubectl(ctx, Cmd{Args: []string{"rollout", "restart", w}}); err != nil {
 			return err
+		}
+		if !wait {
+			continue
 		}
 		if _, err := in.kubectl(ctx, Cmd{Args: []string{"rollout", "status", w, "--timeout", in.O.K8s.Timeout.String()}}); err != nil {
 			return fmt.Errorf("%s did not become ready: %w", w, err)

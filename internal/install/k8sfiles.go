@@ -139,8 +139,9 @@ func (in *Installer) k8sRestartList(changed []string) []string {
 }
 
 // k8sRestartReaders restarts each workload of the release reading one of keys: its pods keep what
-// they started with, and helm rolls only what its templates change.
-func (in *Installer) k8sRestartReaders(ctx context.Context, keys []string) error {
+// they started with, and helm rolls only what its templates change. With wait, it waits for each
+// to be ready (restartWorkloads).
+func (in *Installer) k8sRestartReaders(ctx context.Context, keys []string, wait bool) error {
 	k := in.O.K8s
 	if len(keys) == 0 {
 		return nil
@@ -179,7 +180,7 @@ func (in *Installer) k8sRestartReaders(ctx context.Context, keys []string) error
 		}
 		kctx = strings.TrimSpace(string(out))
 	}
-	if err := in.restartWorkloads(ctx, workloads); err != nil {
+	if err := in.restartWorkloads(ctx, workloads, wait); err != nil {
 		cmd := fmt.Sprintf("kubectl rollout restart %s --namespace %s --context %s", strings.Join(workloads, " "), k.Namespace, shellQuote(kctx))
 		return fmt.Errorf("%w\nonce it can start, `%s` restarts what reads them", err, cmd)
 	}

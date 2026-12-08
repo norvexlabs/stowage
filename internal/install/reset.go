@@ -683,13 +683,18 @@ func (in *Installer) K8sReset(ctx context.Context) error {
 			return kept(err, nil)
 		}
 	}
-	args := helmDeploy(major, k, chart, valuesFile)
+	// The provision Secret is gone with the data, its label with it; one left (a kit's reset) is read.
+	awaited, err := in.k8sAwaitsData(ctx)
+	if err != nil {
+		return kept(err, nil)
+	}
+	args := helmDeploy(major, k, chart, valuesFile, !awaited)
 	o.logf("helm: installing %s %s (chart %s) in %s again", m.Name, m.ProjectVersion, m.Artifacts.Chart.Version, k.Namespace)
 	if _, err := in.helm(ctx, Cmd{Args: args, Stream: o.Log}); err != nil {
 		return kept(err, nil)
 	}
 	fmt.Fprintf(o.Out, "release %s in %s runs %s %s (revision %d), as first installed\n", k.Release, k.Namespace, m.Name, m.ProjectVersion, m.Revision)
-	return in.k8sProvisioned(ctx, plan)
+	return in.k8sProvisioned(ctx, plan, awaited)
 }
 
 // releaseClaims is, among the PersistentVolumeClaims of namespace listed (`kubectl get --output

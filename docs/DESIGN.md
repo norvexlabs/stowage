@@ -981,6 +981,11 @@ into a binary every shape carries, for what two CLIs every cluster operator has 
   then this run's.
 - **helm rolls back what fails**: `--atomic` (helm 3) or `--rollback-on-failure` (helm 4) with
   `--wait`, gated by the chart's readiness probes, as the VM's health gate reverts a bad OS swap.
+  A release made again from an export awaits its data (the provision Secret's
+  `stowage.dev/restore-awaited` label, the one rule, as the VM's marker): helm then neither waits
+  nor rolls back (install, upgrade, rollback, reset-db), nor does a restart of what reads a changed
+  value wait for it, as a service may be ready only on the backup that
+  `k8s provision` follows, so judging it would remove the release before its data can come in.
   `rollback` is `helm rollback`, after the same schema check as Docker's and the VM's: the
   `sql` provider's queries run with psql in a pod made from the pod template of the workload
   running `reads_newer_image` (its environment holds the database's URL, `shapes.kubernetes.schema`

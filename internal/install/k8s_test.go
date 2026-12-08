@@ -58,6 +58,7 @@ type fakeKube struct {
 	chart        []byte           // the chart helm was given
 	given        []string         // the values files helm was given, read when it ran
 	upErr        error            // `helm upgrade` and `helm rollback` fail
+	upLeaves     []helmRelease    // what `helm list` shows once `helm upgrade` ran (nil: unchanged)
 	manifest     string           // `helm get manifest`
 	claims       []string         // the PersistentVolumeClaims `kubectl get` lists
 	deleteErr    error            // `kubectl delete` fails
@@ -154,6 +155,9 @@ func (k kubeTool) Run(_ context.Context, c Cmd) ([]byte, error) {
 				}
 				f.given = append(f.given, string(raw))
 			}
+		}
+		if f.upLeaves != nil {
+			f.listed = f.upLeaves
 		}
 		return nil, f.upErr
 	case "helm rollback":
