@@ -20,9 +20,10 @@ RUN . /etc/os-release && { [ "$ID" = ubuntu ] || { echo "shapes.kairos.base: $PR
         $(apt-cache show tzdata-legacy >/dev/null 2>&1 && echo tzdata-legacy) \
     && rm -rf /var/lib/apt/lists/*
 
-# The install stage writes the version nowhere (the init stage does, below). This stage is never
-# served from the build cache: each build installs the packages the archive holds then (the
-# kernel's and Docker's security updates among them).
+# The install stage writes the version nowhere (the release step does, at the end). By default
+# (STOWAGE_RECIPE_CACHE fresh) this stage is never served from the build cache: each build
+# installs the packages the archive holds then (the kernel's and Docker's security updates among
+# them).
 COPY --from=kairos-init /kairos-init /kairos-init
 RUN /kairos-init -s install -v 0.0.0
 
@@ -61,7 +62,6 @@ COPY files/ /
 RUN chmod 0440 /etc/sudoers.d/10-{{.Name}} \
     && chmod 0755 /usr/sbin/{{.Name}}-preload \
     && mkdir -p /etc/{{.Name}} \
-    && echo "{{.OSVersion}}" > /etc/{{.Name}}/os-version \
     && w=/usr/lib/systemd/system/multi-user.target.wants && mkdir -p $w /usr/lib/systemd/system/getty.target.wants \
     && (getent group admin >/dev/null || groupadd --system admin) \
     && for u in{{range .Enabled}} {{.}}{{end}} docker.service nftables.service; do \
@@ -69,13 +69,6 @@ RUN chmod 0440 /etc/sudoers.d/10-{{.Name}} \
     && ln -sf /usr/lib/systemd/system/serial-getty@.service /usr/lib/systemd/system/getty.target.wants/serial-getty@ttyS0.service \
     && ln -sf /usr/lib/systemd/system/open-vm-tools.service /etc/systemd/system/vmtoolsd.service \
     && ln -sf /dev/null /etc/systemd/system/multipathd.service
-
-# The release's images, as archives `docker load` reads at every boot.
-COPY preload/ /usr/share/{{.Name}}-preload/
-
-# {{.Ctl}}, carrying the release: it installs it, brings it up at every boot and runs the host
-# daemon.
-COPY --chmod=0755 ctl/{{.Ctl}} /usr/sbin/{{.Ctl}}
 
 # dracut's crypt generator, which the init stage puts in the initrd, ends with `return` outside
 # a function when no disk is encrypted, which sh refuses (exit 2): every boot would log its
@@ -116,8 +109,7 @@ RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \
     fails="$(printf '%s\n' "$out" | grep -E '^  fail  ' || true)"; \
     case "$rc:$fails" in "0:"|"1:  fail  mount.nfs is missing (NFS)") ;; \
         *) printf '%s\n' "$out" >&2; fail "shapes.kairos.kairos_init: its check refuses this system (exit $rc): $fails: use kairos-init v4.8.0";; esac; \
-    /kairos-init -s init --skip-check --skip-step cisHardening -v "{{.OSVersion}}"; \
-    rm /kairos-init; \
+    /kairos-init -s init --skip-check --skip-step cisHardening,kairosRelease -v 0.0.0; \
     grep -qx 'AllowTcpForwarding no' /etc/ssh/sshd_config.d/05-kairos-hardening.conf \
         || fail "kairos-init wrote no SSH hardening drop-in (/etc/ssh/sshd_config.d/05-kairos-hardening.conf with AllowTcpForwarding no)"; \
     install -d -m 0755 /usr/lib/{{.Name}}/sshd_config.d; \
@@ -188,6 +180,7 @@ RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \
         awk -v f="$f" '{sub(/ -> .*$/, "")} $NF == f {found = 1} END {exit !found}' /tmp/initrd.lst || fail "the initrd does not carry $f: the drop-in dropping the initrd's network at switch-root extends nothing"; done; \
     lsinitrd -f var/lib/dracut/hooks/cmdline/99-networkd-config.sh /boot/initrd | grep -q '/run/systemd/network/zzzz-dracut-default\.network' \
         || fail "the initrd's network hook no longer installs its default network as zzzz-dracut-default.network, which the drop-in extends"; \
+    ! awk '{sub(/ -> .*$/, "")} $NF == "etc/kairos-release" {found = 1} END {exit !found}' /tmp/initrd.lst || fail "shapes.kairos.kairos_init: the initrd carries etc/kairos-release, whose version the release step writes after it: use kairos-init v4.8.0"; \
     for f in usr/bin/immucore usr/lib/systemd/system/systemd-fsck-root.service.d/50-{{.Name}}-immucore.conf; do \
         awk -v f="$f" '{sub(/ -> .*$/, "")} $NF == f {found = 1} END {exit !found}' /tmp/initrd.lst || fail "the initrd does not carry $f: the system image's check is no longer immucore's alone"; done; \
     rm /tmp/initrd.lst
@@ -385,3 +378,42 @@ RUN set -e; command -v grub2-editenv >/dev/null || { echo "the OS bundle has no 
     dpkg-query -W -f='${db:Status-Abbrev}' {{$n}} 2>/dev/null | grep -q '^ii' || { echo "host.packages.{{$n}}: not installed" >&2; exit 1; }; \
 {{- end}}
     for u in apt-daily.timer apt-daily-upgrade.timer motd-news.timer; do [ "$(readlink /etc/systemd/system/$u)" = /dev/null ] || { echo "$u is not masked" >&2; exit 1; }; done
+
+# What a release changes comes last, so every step above is the same from one release of the
+# project to the next (STOWAGE_RECIPE_CACHE=day serves them from the build cache): the version,
+# written by kairos-init's own kairosRelease step (the init stage above skips it, and writes the
+# version nowhere else: not in the initrd, checked above), the release's images and {{.Ctl}}.
+# kairos-init records the stages a run resolves in /etc/kairos/kairos-init-init-stage.yaml (nothing
+# reads it): the init stage's record keeps that name, this run's is kairos-init-release-stage.yaml.
+# kairos-init writes the version as semver (2026.01.3 as v2026.1.3, 7 as v7.0.0), its own rule. The
+# build fails when the init stage wrote /etc/kairos-release or no record, when this run writes no
+# record or resolves no step or another step than the one writing kairos-release (a kairos-init
+# whose init stage has a step the skips miss: the record's steps are the items of its init list),
+# or when the version it writes does not start with the release's numbers (leading zeros dropped).
+RUN set -e; fail() { echo "shapes.kairos.kairos_init: $*: use kairos-init v4.8.0" >&2; exit 1; }; \
+    r=/etc/kairos/kairos-init-init-stage.yaml; \
+    [ -f "$r" ] || fail "its init stage wrote no $r"; \
+    [ ! -e /etc/kairos-release ] || fail "its init stage wrote /etc/kairos-release, which its kairosRelease step alone writes"; \
+    mv "$r" "$r.init"; \
+    /kairos-init -s init --skip-check \
+        --skip-step kernel,initramfsConfigs,initrd,services,sshHardening,workarounds,cleanup,cisHardening \
+        -v "{{.OSVersion}}"; \
+    [ -f "$r" ] || fail "the run writing the version wrote no record ($r)"; \
+    steps="$(grep -cE '^    - ' "$r" || true)"; \
+    [ "$steps" != 0 ] || fail "the run writing the version resolved no step"; \
+    [ "$steps" = 1 ] && grep -qE '^ +(- )?name: Write kairos-release$' "$r" \
+        || fail "the run writing the version resolved more than its kairosRelease step: $steps steps ($(grep -E '^ +(- )?name: ' "$r" | sed -E 's/^ +(- )?name: //' | tr '\n' ',' | sed 's/,$//'))"; \
+    mv "$r" /etc/kairos/kairos-init-release-stage.yaml; mv "$r.init" "$r"; \
+    rm /kairos-init; \
+    w="$(sed -nE 's/^KAIROS_VERSION="?v?([^"]*)"?$/\1/p' /etc/kairos-release)"; \
+    [ -n "$w" ] || fail "its kairosRelease step wrote no KAIROS_VERSION in /etc/kairos-release"; \
+    n="$(printf '%s' "{{.OSVersion}}" | sed -E 's/^v//; s/^([0-9.]*).*/\1/; s/\.$//; s/(^|\.)0+([0-9])/\1\2/g')"; \
+    [ -z "$n" ] || case "$w" in "$n"|"$n".*|"$n"-*|"$n"+*) ;; *) fail "its kairosRelease step wrote KAIROS_VERSION v$w in /etc/kairos-release, not the release's {{.OSVersion}}";; esac; \
+    echo "{{.OSVersion}}" > /etc/{{.Name}}/os-version
+
+# The release's images, as archives `docker load` reads at every boot.
+COPY preload/ /usr/share/{{.Name}}-preload/
+
+# {{.Ctl}}, carrying the release: it installs it, brings it up at every boot and runs the host
+# daemon.
+COPY --chmod=0755 ctl/{{.Ctl}} /usr/sbin/{{.Ctl}}

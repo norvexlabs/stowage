@@ -3,6 +3,18 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.60.1]
+
+### Changed
+
+- The OS bundle's build puts what a release changes (its version, its images, the installer) after
+  kairos-init's init stage, so under `STOWAGE_RECIPE_CACHE=day` a project's next release that day
+  takes that stage from the build cache, minutes saved per bundle; only the release's own steps
+  (its version, the copy of its images, the export and the push) run again. The image is the same,
+  but for kairos-init's record of the version's run, now kept apart from the init stage's; the build
+  fails, naming `shapes.kairos.kairos_init`, when another kairos-init would run more than its
+  version step there or write a version other than the release's.
+
 ## [0.60.0] - 2026-12-08
 
 ### Added

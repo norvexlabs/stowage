@@ -2408,7 +2408,15 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   it never mounts): no minimal profile exists upstream, and owning the whole list instead
   (`--skip-step installPackages`) would break at each Kairos release. The purge runs before the
   init stage, so the initrd it builds carries none of it, except what that stage needs (dracut's
-  multipath module) or enables unconditionally (fail2ban, purged after it). A project's packages
+  multipath module) or enables unconditionally (fail2ban, purged after it). What a release changes
+  comes last: the init stage skips kairos-init's `kairosRelease` step (the version reaches only
+  `/etc/kairos-release`, never the initrd) and runs with the install stage's fixed version, and a
+  last kairos-init run with every other step skipped writes the release's, before the preloaded
+  images and `<short>-stow` are copied. The init stage (minutes: dracut, the kernel modules
+  reinstalled) is then the same from one release to the next, which the build cache can serve
+  under `STOWAGE_RECIPE_CACHE=day`; writing `/etc/kairos-release` ourselves instead would copy
+  kairos-init's format, which its own step keeps. Projects cannot share it: the initrd carries the
+  project's files (its modprobe, modules-load, initrd network and fsck drop-ins), named after it. A project's packages
   (`host.packages`) come after the init stage, which strips kernel modules. Ubuntu alone: the
   newest kernel (7.0 on 26.04) with long security support; Debian 13 ships 6.12 (a newer one only
   from backports), the RHEL and SUSE families need another package manager and translated names,

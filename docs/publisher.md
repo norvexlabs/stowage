@@ -608,7 +608,11 @@ the cache. `STOWAGE_RECIPE_CACHE=day` in the publisher's environment (a hook shi
 takes that stage from the build cache for the rest of the UTC day instead: the build declares
 `ARG STOWAGE_RECIPE_DAY` at the top of the stage and sets it to the day (`YYYY-MM-DD`), so builds
 of one day share the stage's layers and the first build of the next day installs from the archive
-again; a release built so carries the archive's state of the day's first build. `fresh` (or
+again; a release built so carries the archive's state of the day's first build. The OS bundle's
+recipe puts what a release changes last (its version, its images, `<short>-stow`), so a project's
+next release that day takes every step before them, kairos-init's init stage among them, from the
+cache; another project's shares them up to the first file named after the project, before the
+init stage, whose initrd carries such files. `fresh` (or
 unset, or empty) is the default; another value refuses `ship` before anything
 (`STOWAGE_RECIPE_CACHE: "<value>" is no recipe cache: fresh (the default) or day`; only `ship`
 builds, so no other command reads the variable), and under `day` a recipe whose last `FROM` line

@@ -148,9 +148,27 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
     `http://<release>-<service>.<namespace>.svc:<port>` as the project's endpoint.
 - **Kairos OS bundle** (`shapes.kairos`): `ship` builds `<prefix>/<name>-os` with `docker buildx`
   from a Dockerfile embedded in `stowage`: `base` converted by `kairos_init` (`-s install`, then
-  `-s init --skip-step cisHardening`) into a Kairos image with no Kubernetes provider, carrying the release's version
-  (without its channel) in `/etc/<name>/os-version` and as its Kairos version (given to the init
-  stage only). The bundle is never built from BuildKit's cache: every build installs the packages
+  `-s init --skip-step cisHardening,kairosRelease`) into a Kairos image with no Kubernetes provider, carrying the release's version
+  (without its channel) in `/etc/<name>/os-version` and as its Kairos version (`/etc/kairos-release`,
+  written by kairos-init's `kairosRelease` step alone, run last, in kairos-init's semver form:
+  `2026.01.3` as `v2026.1.3`). What a release changes comes last in the recipe — the version, then
+  the preloaded images, then `<short>-stow` — so the steps before it, the init stage and its initrd
+  among them, are the same from one release of the project to the next. kairos-init's record of
+  the stages each run resolved is `/etc/kairos/kairos-init-init-stage.yaml` (the init stage) and
+  `kairos-init-release-stage.yaml` (the version). The build fails, each refusal ending `use
+  kairos-init v4.8.0` (`shapes.kairos.kairos_init: …`), when the init stage wrote no record (`its
+  init stage wrote no /etc/kairos/kairos-init-init-stage.yaml`) or wrote `/etc/kairos-release`
+  (`its init stage wrote /etc/kairos-release, which its kairosRelease step alone writes`), when the
+  run writing the version writes no record of its steps (`the run writing the version wrote no
+  record (…)`), resolves none (`… resolved no step`) or any step but kairosRelease (`… resolved
+  more than its kairosRelease step: <n> steps (<names>)`), when it writes no `KAIROS_VERSION` (`its
+  kairosRelease step wrote no KAIROS_VERSION in /etc/kairos-release`) or one that does not start
+  with the release's numbers, leading zeros dropped (`its kairosRelease step wrote KAIROS_VERSION
+  v<written> in /etc/kairos-release, not the release's <version>`), and when the initrd carries
+  `etc/kairos-release` (`the initrd carries etc/kairos-release, whose version the release step
+  writes after it`). By default the bundle is
+  never built from BuildKit's cache (`STOWAGE_RECIPE_CACHE=day`, [publisher](publisher.md), takes
+  it from there for the rest of the UTC day): every build installs the packages
   the base's archive and Docker's hold then — the kernel and its modules, `tzdata` and, where the
   base has it, `tzdata-legacy`, kairos-init's install stage, Docker's — so a release takes their
   security updates though the base stays pinned. The base is Ubuntu: the build reads its `/etc/os-release` and

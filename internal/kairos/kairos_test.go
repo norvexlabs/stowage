@@ -44,7 +44,7 @@ func TestDockerfileRendersTheParams(t *testing.T) {
 	}
 	s := string(df)
 	for _, want := range []string{"FROM " + params.KairosInit + " AS kairos-init", "FROM " + params.Base + " AS image\n",
-		"-s install -v 0.0.0\n", `-s init --skip-check --skip-step cisHardening -v "1.2.0-r2"`, "nftables open-vm-tools qemu-guest-agent tzdata", "apt-cache show tzdata-legacy", "/usr/share/notes-preload/", "/etc/notes/os-version",
+		"-s install -v 0.0.0\n", "-s init --skip-check --skip-step cisHardening,kairosRelease -v 0.0.0;", `-v "1.2.0-r2"; \`, "nftables open-vm-tools qemu-guest-agent tzdata", "apt-cache show tzdata-legacy", "/usr/share/notes-preload/", "/etc/notes/os-version",
 		"notes-preload.service", "chmod 0440 /etc/sudoers.d/10-notes", "notes-health.service", "notes-network.service", "notes-tune.service", "notes-tune-online.service", "notes-route6.service", "notes-tables.service", "notes-ssh.service", "ethtool",
 		"mv /usr/share/notes/08_grub.yaml \"$f\"", "sha256sum -c -", "shapes.kairos.kairos_init: its", "grep -qx 'AllowTcpForwarding no' /etc/ssh/sshd_config.d/05-kairos-hardening.conf",
 		"mv /etc/ssh/sshd_config.d/05-kairos-hardening.conf /usr/lib/notes/sshd_config.d/",
@@ -997,9 +997,10 @@ func TestTheInitStageIsCheckedFirst(t *testing.T) {
 	}
 	s := string(raw)
 	from := strings.Index(s, `RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \`+"\n"+`    rc=0; out="$(/kairos-init check`)
-	init := `/kairos-init -s init --skip-check --skip-step cisHardening -v "1.2.0-r2";`
+	init := `/kairos-init -s init --skip-check --skip-step cisHardening,kairosRelease -v 0.0.0;`
 	to := strings.Index(s, init)
-	if from < 0 || to < from || strings.Count(s, "/kairos-init -s init") != 1 {
+	// kairos-init's init stage runs twice: here, and in the release step alone.
+	if from < 0 || to < from || strings.Count(s, init) != 1 || strings.Count(s, "/kairos-init -s init") != 2 {
 		t.Fatal("kairos-init's init stage, which skips its check, does not follow the check alone")
 	}
 	snippet := strings.TrimPrefix(s[from:to+len(init)], "RUN ")
@@ -1037,6 +1038,158 @@ func TestTheInitStageIsCheckedFirst(t *testing.T) {
 		case !c.ok && !strings.Contains(string(out), "os bundle: shapes.kairos.kairos_init: its check refuses this system (exit "+c.rc+")") ||
 			!c.ok && !strings.Contains(string(out), ": use kairos-init v4.8.0"):
 			t.Errorf("%s: the refusal does not name the key and its fix: %s", c.name, out)
+		}
+	}
+}
+
+// Two releases of one project render the same recipe up to its tail, the steps after the last
+// check: kairos-init's init stage (its initrd) and every step before it are the same from one
+// release to the next, so STOWAGE_RECIPE_CACHE=day serves them from the build cache. The tail
+// writes the version, then copies the release's images and the installer.
+func TestAReleaseChangesTheRecipesTailAlone(t *testing.T) {
+	t.Parallel()
+	a, err := Dockerfile(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := params
+	next.OSVersion = "1.3.0"
+	b, err := Dockerfile(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(a)
+	diff := 0
+	for diff < min(len(a), len(b)) && a[diff] == b[diff] {
+		diff++
+	}
+	release := strings.Index(s, "\nRUN set -e; fail() { echo \"shapes.kairos.kairos_init: $*: use kairos-init v4.8.0\" >&2; exit 1; }; \\\n    r=/etc/kairos/kairos-init-init-stage.yaml;")
+	last := strings.Index(s, "\nRUN set -e; command -v grub2-editenv")
+	if release < 0 || last < 0 || last > release {
+		t.Fatal("the recipe has no release step after its last check")
+	}
+	// The header comment names the project, not the version.
+	if diff < release {
+		t.Errorf("two releases' recipes differ before the release step, at %q", s[max(diff-80, 0):diff+20])
+	}
+	preload, ctl := strings.Index(s, "COPY preload/ /usr/share/notes-preload/"), strings.Index(s, "COPY --chmod=0755 ctl/notes-stow /usr/sbin/notes-stow")
+	if preload < release || ctl < release || strings.Count(s, "COPY preload/") != 1 || strings.Count(s, "ctl/notes-stow") != 1 {
+		t.Error("the release's images or the installer are copied before the release step")
+	}
+	// The build context the steps before it copy (files/) is the same too.
+	ctx := func(p Params) map[string]string {
+		dir := t.TempDir()
+		if err := WriteContext(dir, p); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			raw, err := os.ReadFile(path)
+			out[strings.TrimPrefix(path, dir)] = string(raw)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if one, two := ctx(params), ctx(next); !maps.Equal(one, two) || len(one) == 0 {
+		t.Error("two releases write different build contexts: a file renders the version")
+	}
+}
+
+// The release step writes the version with kairos-init's kairosRelease step alone (in kairos-init's
+// own semver form), keeps the init stage's record of its stages under its own name, and fails, naming
+// kairos_init, when the init stage wrote kairos-release or no record, when the run resolves another
+// stage, or when it writes no version.
+func TestTheReleaseStepWritesTheVersion(t *testing.T) {
+	t.Parallel()
+	calver := params
+	calver.OSVersion = "2026.01.3"
+	raw, err := Dockerfile(calver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	from := strings.Index(s, "RUN set -e; fail() { echo \"shapes.kairos.kairos_init: $*: use kairos-init v4.8.0\" >&2; exit 1; }; \\\n    r=/etc/kairos/kairos-init-init-stage.yaml;")
+	end := strings.Index(s[max(from, 0):], "\n\n")
+	if from < 0 || end < 0 {
+		t.Fatal("no release step")
+	}
+	snippet := strings.ReplaceAll(strings.TrimPrefix(s[from:from+end], "RUN "), "\\\n", " ")
+	release := "  init:\n    - name: Write kairos-release\n      environment:\n        KAIROS_VERSION: v2026.1.3\n"
+	ok := `KAIROS_VERSION="v2026.1.3"`
+	for _, c := range []struct {
+		name, written, record, refusal string
+		noInitRecord, noRecord, early  bool
+	}{
+		{name: "kairos-init's semver", written: ok, record: release},
+		{name: "a pre-release of it", written: `KAIROS_VERSION="v2026.1.3-rc.1"`, record: release},
+		{name: "no version", written: `KAIROS_RELEASE="v2026.1.3"`, record: release, refusal: "its kairosRelease step wrote no KAIROS_VERSION in "},
+		{name: "the placeholder", written: `KAIROS_VERSION="v0.0.0"`, record: release, refusal: "its kairosRelease step wrote KAIROS_VERSION v0.0.0 in "},
+		{name: "another version", written: `KAIROS_VERSION="v2026.1.30"`, record: release, refusal: "its kairosRelease step wrote KAIROS_VERSION v2026.1.30 in "},
+		{name: "another step", written: ok, record: release + "    - commands:\n        - depmod -a\n      name: Run depmod\n", refusal: "the run writing the version resolved more than its kairosRelease step: 2 steps (Write kairos-release,Run depmod)"},
+		{name: "an unnamed step", written: ok, record: release + "    - commands:\n        - depmod -a\n", refusal: "the run writing the version resolved more than its kairosRelease step: 2 steps (Write kairos-release)"},
+		{name: "another step alone", written: ok, record: "  init:\n    - name: Run depmod\n", refusal: "the run writing the version resolved more than its kairosRelease step: 1 steps (Run depmod)"},
+		{name: "no step", written: ok, record: "  init: []\n", refusal: "the run writing the version resolved no step"},
+		{name: "no record of the run", written: ok, noRecord: true, refusal: "the run writing the version wrote no record ("},
+		{name: "no init record", written: ok, record: release, noInitRecord: true, refusal: "its init stage wrote no "},
+		{name: "written by the init stage", written: ok, record: release, early: true, refusal: "its init stage wrote /etc/kairos-release, which its kairosRelease step alone writes"},
+	} {
+		root := t.TempDir()
+		fake := filepath.Join(root, "kairos-init")
+		// The fake records its arguments and writes kairos-release and its own record, as kairos-init does.
+		if err := testutil.WriteExecutable(fake, []byte("#!/bin/sh\necho \"$*\" > \"$ROOT/args\"\nprintf '%s\\n' \"$WRITTEN\" > \"$ROOT/etc/kairos-release\"\n[ -n \"$NORECORD\" ] || printf '%b' \"$RECORD\" > \"$ROOT/etc/kairos/kairos-init-init-stage.yaml\"\n")); err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range []string{"etc/kairos", "etc/notes"} {
+			if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !c.noInitRecord {
+			if err := os.WriteFile(filepath.Join(root, "etc/kairos/kairos-init-init-stage.yaml"), []byte("init\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c.early {
+			if err := os.WriteFile(filepath.Join(root, "etc/kairos-release"), []byte("KAIROS_VERSION=\"v0.0.0\"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run := strings.ReplaceAll(snippet, "/etc/", root+"/etc/")
+		run = strings.ReplaceAll(strings.ReplaceAll(run, " /kairos-init -s", " "+fake+" -s"), "rm /kairos-init;", "rm "+fake+";")
+		cmd := exec.Command("sh", "-c", run)
+		norecord := ""
+		if c.noRecord {
+			norecord = "1"
+		}
+		cmd.Env = append(os.Environ(), "ROOT="+root, "WRITTEN="+c.written, "RECORD="+strings.ReplaceAll(c.record, "\n", "\\n"), "NORECORD="+norecord)
+		out, err := cmd.CombinedOutput()
+		if c.refusal != "" {
+			refusal := strings.ReplaceAll(c.refusal, "/etc/", root+"/etc/")
+			if err == nil || !strings.HasPrefix(string(out), "shapes.kairos.kairos_init: "+refusal) || !strings.Contains(string(out), ": use kairos-init v4.8.0") {
+				t.Errorf("%s: not refused with %q: %v %s", c.name, c.refusal, err, out)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v: %s", c.name, err, out)
+		}
+		args, _ := os.ReadFile(filepath.Join(root, "args"))
+		if string(args) != "-s init --skip-check --skip-step kernel,initramfsConfigs,initrd,services,sshHardening,workarounds,cleanup,cisHardening -v 2026.01.3\n" {
+			t.Errorf("%s: kairos-init ran with %q, not its kairosRelease step alone", c.name, args)
+		}
+		for f, want := range map[string]string{"etc/notes/os-version": "2026.01.3\n", "etc/kairos/kairos-init-init-stage.yaml": "init\n", "etc/kairos/kairos-init-release-stage.yaml": c.record} {
+			if got, _ := os.ReadFile(filepath.Join(root, f)); string(got) != want {
+				t.Errorf("%s: /%s holds %q, not %q", c.name, f, got, want)
+			}
+		}
+		if _, err := os.Stat(fake); err == nil {
+			t.Errorf("%s: kairos-init is left in the image", c.name)
 		}
 	}
 }
@@ -2633,6 +2786,9 @@ func TestTheBuildChecksWhatTheInitrdCarries(t *testing.T) {
 	}
 	if out := check(append(slices.DeleteFunc(slices.Clone(want), func(g string) bool { return g == immucore }), immucore+"d -> kairos")); !strings.HasPrefix(out, "os bundle: the initrd does not carry "+immucore+":") {
 		t.Errorf("immucore under another name: %s", out)
+	}
+	if out := check(append(slices.Clone(want), "etc/kairos-release")); out != "os bundle: shapes.kairos.kairos_init: the initrd carries etc/kairos-release, whose version the release step writes after it: use kairos-init v4.8.0" {
+		t.Errorf("an initrd carrying the version's file: %s", out)
 	}
 }
 
