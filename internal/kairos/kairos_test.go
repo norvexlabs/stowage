@@ -2635,3 +2635,49 @@ func TestTheBuildChecksWhatTheInitrdCarries(t *testing.T) {
 		t.Errorf("immucore under another name: %s", out)
 	}
 }
+
+// The steps of the bundle's final stage that install Kairos and Docker from the archives — the
+// long ones — read nothing of the project but its base and kairos-init pins: two projects pinning
+// the same ones share their cached layers (a publisher's STOWAGE_RECIPE_CACHE=day). Each project's
+// own steps come after them.
+func TestBundleSharesItsInstallStepsAcrossProjects(t *testing.T) {
+	t.Parallel()
+	base, init := "ubuntu:26.04@sha256:"+strings.Repeat("a", 64), "quay.io/kairos/kairos-init:v4.8.0@sha256:"+strings.Repeat("b", 64)
+	one, err := Dockerfile(Params{Name: "notes", Ctl: "notes-stow", Base: base, KairosInit: init, OSVersion: "1.2.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := Dockerfile(Params{Name: "atlas", Ctl: "at-stow", Base: base, KairosInit: init, OSVersion: "3.0.0",
+		Packages: map[string]spec.HostPackage{"tcpdump": {Reason: "capture"}}, Modules: map[string]spec.KernelModule{"wireguard": {Reason: "vpn"}},
+		KernelArgs: map[string]spec.HostValue{"mitigations": {Value: "auto", Reason: "r"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The instructions, as BuildKit keys them: comments aside, continuations joined.
+	steps := func(df []byte) []string {
+		var out []string
+		cur := ""
+		for _, l := range strings.Split(string(df), "\n") {
+			if t := strings.TrimSpace(l); cur == "" && (t == "" || strings.HasPrefix(t, "#")) {
+				continue
+			}
+			cur += l + "\n"
+			if !strings.HasSuffix(strings.TrimRight(l, " \t"), "\\") {
+				out = append(out, cur)
+				cur = ""
+			}
+		}
+		return out
+	}
+	a, b := steps(one), steps(other)
+	shared := 0
+	for shared < len(a) && shared < len(b) && a[shared] == b[shared] {
+		shared++
+	}
+	common := strings.Join(a[:shared], "")
+	for _, step := range []string{"AS image\n", "apt-get install -y --no-install-recommends", "/kairos-init -s install", "docker-ce docker-ce-cli containerd.io docker-compose-plugin"} {
+		if !strings.Contains(common, step) {
+			t.Errorf("%q is not among the steps two projects share; the first that differs:\n%s", step, a[min(shared, len(a)-1)])
+		}
+	}
+}

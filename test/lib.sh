@@ -34,6 +34,12 @@ readlink /proc/self/ns/pid >"$WORK/.pidns" || fail "/proc/self/ns/pid does not r
 echo $$ >"$WORK/.pid"
 ZOT_NAME=stowage-e2e-zot-$RUN
 export XDG_CACHE_HOME=$WORK/cache
+# The suites ship many releases a day: the final stage of each image Stowage supplies (the OS
+# bundle's package install among them) is taken from the build cache for the UTC day, not
+# installed from the archive every build. STOWAGE_RECIPE_CACHE=fresh (or empty) in the caller's
+# environment builds them fresh, as a release outside the suites is by default; e2e (the
+# publisher's suite) always does.
+export STOWAGE_RECIPE_CACHE=${STOWAGE_RECIPE_CACHE-day}
 CLEANUP=()
 
 cleanup() {

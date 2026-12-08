@@ -231,7 +231,8 @@ func WriteExecutable(path string, data []byte) error {
 }
 
 // FreshStage reports why a recipe Stowage supplies does not keep its archive's packages in its
-// final stage, named stage, which its build never takes from the cache: its last FROM does not
+// final stage, named stage, which its build takes fresh (or, under a publisher's day cache, for
+// that day at most): its last FROM does not
 // name that stage, or a stage before it runs a package manager (that stage's layers would be
 // served from the cache, holding the packages of the first build). It reads the recipe's own text:
 // a script it copies and runs is not read.

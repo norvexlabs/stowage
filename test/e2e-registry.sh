@@ -17,6 +17,9 @@ set -euo pipefail
 
 # A small multi-platform image stands in for the example's postgres: mirroring copies every platform.
 PINNED=busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+# The publisher's suite builds the recipes as a release does by default: fresh, never from the
+# cache (the other suites take them from it for the day; see lib.sh).
+export STOWAGE_RECIPE_CACHE=fresh
 . "$(dirname "$0")/lib.sh"
 
 step "start zot, which takes OCI manifests alone (no docker2s2): every image Stowage publishes is one"

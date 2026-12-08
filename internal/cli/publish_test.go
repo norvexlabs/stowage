@@ -482,3 +482,37 @@ shapes:
 		t.Errorf("no disk_formats: %q", got)
 	}
 }
+
+// STOWAGE_RECIPE_CACHE sets how the builder's recipes meet the build cache; another value refuses
+// ship before anything, and no command that builds nothing.
+func TestRecipeCacheEnv(t *testing.T) {
+	env := map[string]string{}
+	at := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	o := &options{getenv: func(k string) string { return env[k] }, now: func() time.Time { return at }}
+	for v, want := range map[string]publish.RecipeCache{"": publish.RecipeFresh, "day": publish.RecipeDay, "Fresh": publish.RecipeFresh} {
+		env[RecipeCacheEnv] = v
+		if b := o.dockerBuilder(t.TempDir()); b.RecipeCache != want || !b.Now().Equal(at) {
+			t.Errorf("%q: %q", v, b.RecipeCache)
+		}
+	}
+	env[RecipeCacheEnv] = "always"
+	const refused = `STOWAGE_RECIPE_CACHE: "always" is no recipe cache: fresh (the default) or day`
+	if _, err := o.recipeCache(); err == nil || err.Error() != refused {
+		t.Errorf("%v", err)
+	}
+	root := registryProject(t)
+	b := &randomBuilder{}
+	if _, logs, err := run(t, b, map[string]string{"NOTES_PUSH_TOKEN": "t0ken", RecipeCacheEnv: "always"}, "-C", root, "ship", "--channel", "beta"); err == nil || err.Error() != refused {
+		t.Fatalf("%v\n%s", err, logs)
+	}
+	if b.n != 0 {
+		t.Error("built")
+	}
+	// The builder carries it (a build refuses it); a command that builds nothing does not read it.
+	if got := o.dockerBuilder(t.TempDir()).RecipeCache; got != "always" {
+		t.Errorf("builder %q", got)
+	}
+	if _, logs, err := run(t, b, map[string]string{"NOTES_PUSH_TOKEN": "t0ken", RecipeCacheEnv: "always"}, "-C", root, "releases"); err != nil {
+		t.Errorf("releases: %v\n%s", err, logs)
+	}
+}

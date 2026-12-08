@@ -5,6 +5,15 @@ follow [SemVer](https://semver.org/).
 
 ## [0.60.0]
 
+### Added
+
+- `STOWAGE_RECIPE_CACHE=day` in the publisher's environment takes the final stage of each image
+  Stowage supplies (the OS bundle's package install, the front's, the backup runner's) from the
+  build cache for the rest of the UTC day, instead of installing it from the distribution's
+  archive at every build: a publisher shipping several releases a day builds the OS bundle in a
+  fraction of the time. Unset (or `fresh`) keeps every build fresh. The end-to-end suites ship
+  with `day`.
+
 ### Fixed
 
 - On Kubernetes, a release made again from a secrets export whose service is ready only on its

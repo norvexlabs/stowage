@@ -58,8 +58,8 @@ type BuildRequest struct {
 }
 
 // RecipeStage names the final stage of every recipe Stowage supplies (BuildRequest.Recipe), the
-// only stage of one that installs from a distribution's archive: the build never takes it from
-// the cache.
+// only stage of one that installs from a distribution's archive: the build takes it fresh, or from
+// the cache for the UTC day at most (DockerBuilder.RecipeCache).
 const RecipeStage = "image"
 
 // Builder builds a project image. The cleanup function is always safe to call.

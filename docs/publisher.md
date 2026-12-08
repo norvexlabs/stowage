@@ -604,7 +604,18 @@ one that installs packages from a distribution's archive, without the build cach
 bundle, built for every release, the front and the backup runner each time they are built (a
 `stowage` with another recipe; until then a release re-tags them as below). The scanner and the
 volume helper install nothing: their files come from their pinned bases. A project's images keep
-the cache. What `ship` does, in order:
+the cache. `STOWAGE_RECIPE_CACHE=day` in the publisher's environment (a hook ship: the commit's)
+takes that stage from the build cache for the rest of the UTC day instead: the build declares
+`ARG STOWAGE_RECIPE_DAY` at the top of the stage and sets it to the day (`YYYY-MM-DD`), so builds
+of one day share the stage's layers and the first build of the next day installs from the archive
+again; a release built so carries the archive's state of the day's first build. `fresh` (or
+unset, or empty) is the default; another value refuses `ship` before anything
+(`STOWAGE_RECIPE_CACHE: "<value>" is no recipe cache: fresh (the default) or day`; only `ship`
+builds, so no other command reads the variable), and under `day` a recipe whose last `FROM` line
+does not name its `image` stage refuses its build. Each step of the stage runs
+with `STOWAGE_RECIPE_DAY` in its environment, and the image's history records it. The steps that
+install Kairos and Docker in the OS bundle read only `shapes.kairos.base` and `kairos_init`, so
+the projects a host ships that day with the same pins share them. What `ship` does, in order:
 
 1. every image is planned before anything is written: a tag already carrying the same inputs
    digest (annotation `dev.stowage.inputs`) is kept, an image with those inputs under another

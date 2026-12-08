@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
@@ -33,6 +34,68 @@ type DockerBuilder struct {
 	WorkDir string
 	Stdout  io.Writer
 	Stderr  io.Writer
+	// RecipeCache is how a recipe's final stage (RecipeStage) meets the build cache: RecipeFresh
+	// ("") never takes it from there, RecipeDay takes it for the rest of the UTC day.
+	RecipeCache RecipeCache
+	// Now is the clock RecipeDay reads; time.Now when nil.
+	Now func() time.Time
+}
+
+// RecipeCache is how a recipe's final stage meets the build cache (DockerBuilder.RecipeCache).
+type RecipeCache string
+
+const (
+	// RecipeFresh builds the stage from the distribution's archive every time.
+	RecipeFresh RecipeCache = ""
+	// RecipeDay keys the stage on the UTC day (RecipeDayArg): builds of one day share it, and the
+	// first build of the next day installs from the archive again.
+	RecipeDay RecipeCache = "day"
+)
+
+// RecipeDayArg is the build argument RecipeDay declares at the top of the recipe's final stage,
+// set to the UTC day (YYYY-MM-DD): a value BuildKit keys each later step of the stage on.
+const RecipeDayArg = "STOWAGE_RECIPE_DAY"
+
+// ParseRecipeCache reads a RecipeCache: empty or "fresh", or "day".
+func ParseRecipeCache(v string) (RecipeCache, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "fresh":
+		return RecipeFresh, nil
+	case "day":
+		return RecipeDay, nil
+	}
+	return "", fmt.Errorf("%q is no recipe cache: fresh (the default) or day", v)
+}
+
+// withDayArg is recipe with `ARG RecipeDayArg` declared right after its last FROM line, which must
+// name its final stage on that line (`FROM … AS RecipeStage`), as every recipe's does.
+func withDayArg(recipe []byte) ([]byte, error) {
+	lines := strings.SplitAfter(string(recipe), "\n")
+	at, continued := -1, false
+	for i, l := range lines {
+		// A line continuing an instruction (the one before ends in a backslash) starts none.
+		if f := strings.Fields(l); !continued && len(f) > 0 && strings.EqualFold(f[0], "FROM") {
+			at = i
+		}
+		continued = strings.HasSuffix(strings.TrimRight(l, " \t\r\n"), "\\")
+	}
+	if f := []string(nil); at >= 0 {
+		f = strings.Fields(lines[at])
+		if len(f) < 4 || !strings.EqualFold(f[len(f)-2], "AS") || f[len(f)-1] != RecipeStage {
+			at = -1
+		}
+	}
+	if at < 0 {
+		return nil, fmt.Errorf("the recipe's last FROM line does not name its stage %s (FROM … AS %s)", RecipeStage, RecipeStage)
+	}
+	nl := "\n"
+	if strings.HasSuffix(lines[at], "\r\n") {
+		nl = "\r\n"
+	} else if !strings.HasSuffix(lines[at], "\n") {
+		lines[at] += nl
+	}
+	out := slices.Insert(lines, at+1, "ARG "+RecipeDayArg+nl)
+	return []byte(strings.Join(out, "")), nil
 }
 
 func (b *DockerBuilder) run(ctx context.Context, args ...string) error {
@@ -51,6 +114,11 @@ func (b *DockerBuilder) run(ctx context.Context, args ...string) error {
 // Build implements Builder. A request with a Recipe builds it with its Context, or an empty one;
 // any other builds the spec's image.
 func (b *DockerBuilder) Build(ctx context.Context, p *project.Project, r BuildRequest) (v1.Image, func(), error) {
+	// The recipe cache, refused before anything when unknown.
+	rc, err := ParseRecipeCache(string(b.RecipeCache))
+	if err != nil {
+		return nil, nil, fmt.Errorf("image %s: %w", r.Image, err)
+	}
 	var img spec.Image
 	var df, ctxDir string
 	if r.Recipe == nil {
@@ -91,7 +159,14 @@ func (b *DockerBuilder) Build(ctx context.Context, p *project.Project, r BuildRe
 	}
 	if r.Recipe != nil {
 		df, ctxDir = filepath.Join(dir, "Dockerfile"), r.Context
-		if err := os.WriteFile(df, r.Recipe, 0o600); err != nil {
+		recipe := r.Recipe
+		if rc == RecipeDay {
+			if recipe, err = withDayArg(recipe); err != nil {
+				_ = os.RemoveAll(dir)
+				return nil, nil, fmt.Errorf("image %s: %w", r.Image, err)
+			}
+		}
+		if err := os.WriteFile(df, recipe, 0o600); err != nil {
 			_ = os.RemoveAll(dir)
 			return nil, nil, err
 		}
@@ -107,7 +182,16 @@ func (b *DockerBuilder) Build(ctx context.Context, p *project.Project, r BuildRe
 	if img.Target != "" {
 		args = append(args, "--target", img.Target)
 	}
-	if r.Recipe != nil {
+	switch {
+	case r.Recipe == nil:
+	case rc == RecipeDay:
+		// The stage is served from the cache for the day it was built (withDayArg).
+		now := time.Now
+		if b.Now != nil {
+			now = b.Now
+		}
+		args = append(args, "--build-arg", RecipeDayArg+"="+now().UTC().Format(time.DateOnly))
+	default:
 		// A recipe Stowage supplies installs its final stage's packages from a distribution's
 		// archive, which moves under a pinned base: that stage is never served from the cache, so
 		// each build takes the packages the archive holds then (RecipeStage).

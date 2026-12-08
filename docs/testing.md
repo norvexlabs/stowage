@@ -34,7 +34,12 @@ recorder's image are removed when it ends.
 
 `make e2e`, `make e2e-docker`, `make e2e-full`, `make e2e-k8s` and `make e2e-full-k8s` also use `curl` and `python3`
 on the host (and every suite that ships a signed release, `openssl`, which makes its P-384 key), and the network for base images and the cosign image; `E2E_LOGS=<dir>` keeps a run's
-logs there. `make e2e-docker` and `make e2e-full` remove the stack, its volumes and the images
+logs there. The suites ship with `STOWAGE_RECIPE_CACHE=day` ([publisher](publisher.md)): the final
+stage of each image Stowage supplies (the OS bundle's package install, the front's, the backup
+runner's) comes from the host's build cache for the UTC day, so a suite's releases, the suites
+running beside it and the runs after it that day share it; `STOWAGE_RECIPE_CACHE=fresh make …`
+(or an empty value) installs it from the archive at every build, as a release is by default, and
+`make e2e`, the publisher's suite, always does. `make e2e-docker` and `make e2e-full` remove the stack, its volumes and the images
 named under its registry when they end (the tools and base images they pulled stay). `make e2e-k8s` and `make e2e-full-k8s` run on a linux/amd64 host only
 and also use `sha256sum` and `tar`: they download pinned kind, helm 4 and kubectl once into
 `$XDG_CACHE_HOME/stowage-tools` (default `~/.cache/stowage-tools`; each checked against its SHA-256) and run them from there, never the

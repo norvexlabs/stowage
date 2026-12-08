@@ -723,7 +723,10 @@ Off until the project configures a key (`signing: { provider: cosign-key, key: �
   security update would never reach a bundle, and the audit gate would refuse every release for
   a fix the archive already carries. Each recipe installs in its final stage alone, named
   `image`, which every build of it runs without the cache (`--no-cache-filter image`), and a test
-  holds each recipe to that layout; the stages before it (Go builds of pinned modules) keep the
+  holds each recipe to that layout. `STOWAGE_RECIPE_CACHE=day` bounds that staleness to a UTC day
+  instead (an argument holding the day, declared at the top of the stage, keys its layers), for
+  a publisher building many releases a day — the end-to-end suites — where a fresh install per
+  build costs minutes and the archive rarely moves within the day; the stages before it (Go builds of pinned modules) keep the
   cache; the scanner and the volume helper install nothing, their files their pinned bases'. A
   project's own images are its Dockerfiles' and keep the cache: a project raises a package by a
   version constraint, which changes the layer's instruction. The archive's state is the one input

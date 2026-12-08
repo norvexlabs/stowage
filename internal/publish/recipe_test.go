@@ -15,7 +15,7 @@ import (
 )
 
 // Every recipe Stowage supplies runs a package manager in its final stage alone,
-// named RecipeStage, which the build never takes from the cache.
+// named RecipeStage, which a build takes from the cache for a UTC day at most (RecipeDay), never by default.
 func TestRecipesInstallInTheirFreshStage(t *testing.T) {
 	t.Parallel()
 	bundle, err := kairos.Dockerfile(kairos.Params{Name: "notes", Ctl: "notes-stow", Base: "ubuntu:26.04@sha256:" + strings.Repeat("a", 64),
@@ -27,6 +27,11 @@ func TestRecipesInstallInTheirFreshStage(t *testing.T) {
 	for name, recipe := range recipes {
 		if err := testutil.FreshStage(recipe, RecipeStage); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+		// RecipeDay declares its argument at the top of that stage, before any package manager.
+		got, err := withDayArg(recipe)
+		if err != nil || testutil.FreshStage(got, RecipeStage) != nil || !strings.Contains(string(got), " AS "+RecipeStage+"\nARG "+RecipeDayArg+"\n") {
+			t.Errorf("%s: day: %v\n%s", name, err, got)
 		}
 	}
 	// Every node of a release that Stowage builds from its own recipe is one of those.

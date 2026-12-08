@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/random"
@@ -270,5 +271,96 @@ func TestDockerBuilderRefusesTheBundleInMemory(t *testing.T) {
 	}
 	if _, err := os.Stat(logf); err != nil {
 		t.Error("docker did not run for the front")
+	}
+}
+
+// RecipeDay builds a recipe's final stage from the cache for the UTC day: the stage declares the
+// day's argument, which the build sets, and nothing turns the cache off.
+func TestDockerBuilderRecipeDay(t *testing.T) {
+	root := testutil.CopyExample(t, "minimal")
+	p, err := project.Open(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	src, _ := random.Image(64, 1)
+	tag, _ := name.NewTag("saved:1")
+	archive := filepath.Join(dir, "saved.tar")
+	if err := tarball.WriteToFile(archive, tag, src); err != nil {
+		t.Fatal(err)
+	}
+	docker := filepath.Join(dir, "docker")
+	if err := testutil.WriteExecutable(docker, []byte(fakeDocker)); err != nil {
+		t.Fatal(err)
+	}
+	logf := filepath.Join(dir, "log")
+	t.Setenv("FAKE_DOCKER_LOG", logf)
+	t.Setenv("FAKE_DOCKER_ARCHIVE", archive)
+	// 23:30 in UTC-2 is the next UTC day.
+	at := time.Date(2026, 12, 8, 23, 30, 0, 0, time.FixedZone("x", -2*3600))
+	b := &DockerBuilder{Docker: docker, WorkDir: filepath.Join(dir, "work"), RecipeCache: " Day ", Now: func() time.Time { return at }} // as ParseRecipeCache reads it
+	recipe := []byte("FROM a AS b\nRUN true\nFROM scratch AS " + RecipeStage + "\nRUN apk add x\n")
+	_, cleanup, err := b.Build(context.Background(), p, BuildRequest{Image: "front", Inputs: "sha256:0123456789abcdef0123", Recipe: recipe})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanup()
+	want := "FROM a AS b\nRUN true\nFROM scratch AS " + RecipeStage + "\nARG " + RecipeDayArg + "\nRUN apk add x\n"
+	if df, _ := os.ReadFile(logf + ".dockerfile"); string(df) != want {
+		t.Errorf("built Dockerfile = %q, want %q", df, want)
+	}
+	raw, _ := os.ReadFile(logf)
+	if !strings.Contains(string(raw), " --build-arg "+RecipeDayArg+"=2026-12-09 ") || strings.Contains(string(raw), "--no-cache") {
+		t.Errorf("build call:\n%s", raw)
+	}
+	// A recipe without the stage is refused, before docker builds.
+	if err := os.Remove(logf); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = b.Build(context.Background(), p, BuildRequest{Image: "front", Inputs: "sha256:0123456789abcdef0123", Recipe: []byte("FROM scratch\n")})
+	if err == nil || err.Error() != "image front: the recipe's last FROM line does not name its stage image (FROM … AS image)" {
+		t.Errorf("%v", err)
+	}
+	// A recipe cache it does not know refuses a recipe's build.
+	b.RecipeCache = "week"
+	_, _, err = b.Build(context.Background(), p, BuildRequest{Image: "front", Inputs: "sha256:0123456789abcdef0123", Recipe: recipe})
+	if err == nil || err.Error() != `image front: "week" is no recipe cache: fresh (the default) or day` {
+		t.Errorf("%v", err)
+	}
+	if _, err := os.Stat(logf); !errors.Is(err, os.ErrNotExist) {
+		t.Error("docker ran")
+	}
+}
+
+func TestParseRecipeCache(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]RecipeCache{"": RecipeFresh, "fresh": RecipeFresh, " Day ": RecipeDay} {
+		if got, err := ParseRecipeCache(in); err != nil || got != want {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
+	if _, err := ParseRecipeCache("week"); err == nil || err.Error() != `"week" is no recipe cache: fresh (the default) or day` {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestWithDayArgKeepsCRLFAndTakesTheLastStage(t *testing.T) {
+	t.Parallel()
+	got, err := withDayArg([]byte("FROM a AS " + RecipeStage + "\r\nRUN x\r\n"))
+	if err != nil || string(got) != "FROM a AS "+RecipeStage+"\r\nARG "+RecipeDayArg+"\r\nRUN x\r\n" {
+		t.Errorf("%q %v", got, err)
+	}
+	// A continued RUN line that starts with the word is no stage.
+	if got, err := withDayArg([]byte("FROM a AS " + RecipeStage + "\nRUN x \\\n  from=y\n")); err != nil || string(got) != "FROM a AS "+RecipeStage+"\nARG "+RecipeDayArg+"\nRUN x \\\n  from=y\n" {
+		t.Errorf("%q %v", got, err)
+	}
+	if got, err := withDayArg([]byte("from a as " + RecipeStage)); err != nil || string(got) != "from a as "+RecipeStage+"\nARG "+RecipeDayArg+"\n" {
+		t.Errorf("%q %v", got, err)
+	}
+	// The last FROM line names the stage, on that line; a stage named before it is not the final one.
+	for _, bad := range []string{"FROM a AS " + RecipeStage + "\nFROM b AS other\n", "FROM a \\\n    AS " + RecipeStage + "\n", "RUN x\n"} {
+		if got, err := withDayArg([]byte(bad)); err == nil {
+			t.Errorf("%q taken: %q", bad, got)
+		}
 	}
 }
