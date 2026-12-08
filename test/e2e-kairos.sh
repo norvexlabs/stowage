@@ -134,7 +134,6 @@ for img in api web postgres front backup chown; do
 	digest=$(art "a['images']['$img']")
 	ref="$REG/notes/notes-$img:${digest/:/-}"
 	docker load --input "$tar" >"$WORK/load-$img.log" || { cat "$WORK/load-$img.log"; fail "docker load of $img"; }
-	CLEANUP+=("docker image rm $ref >/dev/null")
 	id=$(docker image inspect --format '{{.Id}}' "$ref") || fail "$ref is not loaded"
 	want_m=$(art "a['manifests']['$img']")
 	want_c=$(art "a['configs']['$img']")
