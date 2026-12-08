@@ -192,7 +192,7 @@ a self-review against the code it describes is enough. Every other commit clears
    the lifecycle suites, as `internal/publish`; `internal/graph` (every ship's skip and re-tag
    decision) e2e, the lifecycle suites and e2e-kairos; `examples/full/audit-allow.yaml` e2e-full and
    e2e-full-k8s, and e2e-full-vm when an entry of artifact `os` or `"*"` changes; Stowage's own
-   `audit-allow.yaml` and `test/selfaudit/` `make self-audit` after lint; `.github/workflows/`,
+   `audit-allow.yaml`, `test/selfaudit/` and `internal/publish/docker.go` (the recipe cache its builds share with `ship`) `make self-audit` after lint; `.github/workflows/`,
    `test/release.sh` and `test/release-notes.sh` (the release workflow's reading of CHANGELOG.md)
    `test/release.sh` after lint; `internal/lint`, `internal/testutil`, `docs/`, `.gitignore` and
    `test/gate.sh` none. A path no rule

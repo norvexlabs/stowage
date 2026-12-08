@@ -52,6 +52,11 @@ const (
 	RecipeDay RecipeCache = "day"
 )
 
+// RecipeCacheEnv is the environment variable that sets the RecipeCache of every build of a recipe
+// Stowage supplies (ship's, and make self-audit's): fresh (the default: never from the cache) or day
+// (from it for the rest of the UTC day). For a hook ship, from the commit's environment.
+const RecipeCacheEnv = "STOWAGE_RECIPE_CACHE"
+
 // RecipeDayArg is the build argument RecipeDay declares at the top of the recipe's final stage,
 // set to the UTC day (YYYY-MM-DD): a value BuildKit keys each later step of the stage on.
 const RecipeDayArg = "STOWAGE_RECIPE_DAY"
@@ -65,6 +70,29 @@ func ParseRecipeCache(v string) (RecipeCache, error) {
 		return RecipeDay, nil
 	}
 	return "", fmt.Errorf("%q is no recipe cache: fresh (the default) or day", v)
+}
+
+// Apply is recipe as a build of it on now's UTC day writes it, and the buildx arguments that give
+// its final stage (RecipeStage) the cache rc says: RecipeFresh keeps the recipe and never serves
+// the stage from the cache (each build takes the packages the distribution's archive holds then);
+// RecipeDay declares RecipeDayArg in the stage (withDayArg) and sets it to the day. Every build of
+// a recipe Stowage supplies goes through it, so one setting rules them all.
+func (rc RecipeCache) Apply(recipe []byte, now time.Time) ([]byte, []string, error) {
+	rc, err := ParseRecipeCache(string(rc))
+	if err != nil {
+		return nil, nil, err
+	}
+	switch rc {
+	case RecipeFresh:
+		return recipe, []string{"--no-cache-filter", RecipeStage}, nil
+	case RecipeDay:
+		out, err := withDayArg(recipe)
+		if err != nil {
+			return nil, nil, err
+		}
+		return out, []string{"--build-arg", RecipeDayArg + "=" + now.UTC().Format(time.DateOnly)}, nil
+	}
+	return nil, nil, fmt.Errorf("recipe cache %q has no build", rc) // ParseRecipeCache returns none
 }
 
 // withDayArg is recipe with `ARG RecipeDayArg` declared right after its last FROM line, which must
@@ -157,15 +185,19 @@ func (b *DockerBuilder) Build(ctx context.Context, p *project.Project, r BuildRe
 		_ = os.RemoveAll(dir)
 		_ = b.run(context.WithoutCancel(ctx), "image", "rm", "--no-prune", tmpTag)
 	}
+	var recipeArgs []string // the recipe's cache (RecipeCache.Apply)
 	if r.Recipe != nil {
 		df, ctxDir = filepath.Join(dir, "Dockerfile"), r.Context
-		recipe := r.Recipe
-		if rc == RecipeDay {
-			if recipe, err = withDayArg(recipe); err != nil {
-				_ = os.RemoveAll(dir)
-				return nil, nil, fmt.Errorf("image %s: %w", r.Image, err)
-			}
+		now := time.Now
+		if b.Now != nil {
+			now = b.Now
 		}
+		recipe, cacheArgs, err := rc.Apply(r.Recipe, now())
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, nil, fmt.Errorf("image %s: %w", r.Image, err)
+		}
+		recipeArgs = cacheArgs
 		if err := os.WriteFile(df, recipe, 0o600); err != nil {
 			_ = os.RemoveAll(dir)
 			return nil, nil, err
@@ -182,21 +214,7 @@ func (b *DockerBuilder) Build(ctx context.Context, p *project.Project, r BuildRe
 	if img.Target != "" {
 		args = append(args, "--target", img.Target)
 	}
-	switch {
-	case r.Recipe == nil:
-	case rc == RecipeDay:
-		// The stage is served from the cache for the day it was built (withDayArg).
-		now := time.Now
-		if b.Now != nil {
-			now = b.Now
-		}
-		args = append(args, "--build-arg", RecipeDayArg+"="+now().UTC().Format(time.DateOnly))
-	default:
-		// A recipe Stowage supplies installs its final stage's packages from a distribution's
-		// archive, which moves under a pinned base: that stage is never served from the cache, so
-		// each build takes the packages the archive holds then (RecipeStage).
-		args = append(args, "--no-cache-filter", RecipeStage)
-	}
+	args = append(args, recipeArgs...)
 	keys := make([]string, 0, len(img.Args))
 	for k := range img.Args {
 		keys = append(keys, k)

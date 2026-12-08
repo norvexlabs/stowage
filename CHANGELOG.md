@@ -12,7 +12,8 @@ follow [SemVer](https://semver.org/).
   build cache for the rest of the UTC day, instead of installing it from the distribution's
   archive at every build: a publisher shipping several releases a day builds the OS bundle in a
   fraction of the time. Unset (or `fresh`) keeps every build fresh. The end-to-end suites ship
-  with `day`.
+  with `day`, and Stowage's own `make self-audit` builds the same recipes under the same
+  setting, where it used to take whatever the host had cached, however old.
 
 ### Fixed
 

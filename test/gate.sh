@@ -94,6 +94,10 @@ for f in "${changed[@]}"; do
 		need e2e "$f"
 		lifecycle "$f"
 		[[ $f == internal/publish/os.go ]] && need e2e-kairos "$f"
+		# The recipe cache (RecipeCache.Apply), which make self-audit's builds go through too. The
+		# gate's self-audit builds under day; the fresh path the release workflow takes is e2e's
+		# (e2e-registry.sh ships fresh), and self-audit's arguments for both are its unit test's.
+		[[ $f == internal/publish/docker.go ]] && selfaudit=true
 		;;
 	# The TrueNAS steps (vmtruenas*.go) are what both VM suites' OpenTofu roots run; vmseed*.go their
 	# seed; vmssh*.go, vmkit*.go and vmhostkey*.go the verbs e2e-vm runs over SSH.
@@ -350,7 +354,7 @@ make build
 ./bin/stowage -C examples/stateless lint
 if $hooks; then test/hooks.sh; fi
 if $nftinput; then test/nft-input.sh; fi
-if $selfaudit; then make -o build self-audit; fi
+if $selfaudit; then STOWAGE_RECIPE_CACHE=${STOWAGE_RECIPE_CACHE-day} make -o build self-audit; fi
 if $release; then test/release.sh; fi
 # The VM chain runs one suite at a time, beside the parallel suites. Both run the binaries the
 # build above made (-o build): a suite's own build would rewrite ./bin while another one runs a

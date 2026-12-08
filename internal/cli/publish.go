@@ -162,27 +162,22 @@ func (o *options) auditFlags(c *cobra.Command) {
 // for a hook ship, from the commit's environment.
 const AuditDBEnv = "STOWAGE_AUDIT_DB"
 
-// RecipeCacheEnv is how the final stage of an image Stowage supplies (the OS bundle, the front, …)
-// meets the build cache: fresh (the default: never from it) or day (from it for the rest of the
-// UTC day). For a hook ship, from the commit's environment.
-const RecipeCacheEnv = "STOWAGE_RECIPE_CACHE"
-
-// recipeCache is RecipeCacheEnv's value, refused when unknown.
+// recipeCache is publish.RecipeCacheEnv's value, refused when unknown.
 func (o *options) recipeCache() (publish.RecipeCache, error) {
-	rc, err := publish.ParseRecipeCache(o.getenv(RecipeCacheEnv))
+	rc, err := publish.ParseRecipeCache(o.getenv(publish.RecipeCacheEnv))
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", RecipeCacheEnv, err)
+		return "", fmt.Errorf("%s: %w", publish.RecipeCacheEnv, err)
 	}
 	return rc, nil
 }
 
 // dockerBuilder is the builder of a run that injects none: the local Docker engine, its work
-// directory in cache, its recipes' cache as RecipeCacheEnv says. Only a build reads that setting:
+// directory in cache, its recipes' cache as publish.RecipeCacheEnv says. Only a build reads that setting:
 // a value it does not know refuses ship (recipeCache), never a command that builds nothing.
 func (o *options) dockerBuilder(cache string) *publish.DockerBuilder {
 	rc, err := o.recipeCache()
 	if err != nil {
-		rc = publish.RecipeCache(o.getenv(RecipeCacheEnv)) // Build refuses it
+		rc = publish.RecipeCache(o.getenv(publish.RecipeCacheEnv)) // Build refuses it
 	}
 	return &publish.DockerBuilder{WorkDir: filepath.Join(cache, "stowage", "build"), Stdout: o.err, Stderr: o.err, RecipeCache: rc, Now: o.now}
 }

@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/name"
 
+	"github.com/norvexlabs/stowage/internal/publish"
 	"github.com/norvexlabs/stowage/internal/sbom"
 )
 
@@ -41,6 +42,11 @@ func main() {
 }
 
 func run(ctx context.Context, bin, allowFile, db, cache, examples string) (err error) {
+	// The recipes meet the build cache as a ship's do: refused before anything when unknown.
+	rc, err := publish.ParseRecipeCache(os.Getenv(publish.RecipeCacheEnv))
+	if err != nil {
+		return fmt.Errorf("%s: %w", publish.RecipeCacheEnv, err)
+	}
 	// Deferred: a run that fails, a recipe that no longer builds included, judges them too, and a
 	// stopgap may be what to change.
 	defer func() { err = errors.Join(err, stopgaps(ctx, os.Stderr, recipes, examples, proxyMod, dockerProbe)) }()
@@ -76,7 +82,11 @@ func run(ctx context.Context, bin, allowFile, db, cache, examples string) (err e
 	for _, r := range recipes {
 		tag := "stowage-self-audit/" + r.key + ":latest"
 		fmt.Fprintf(os.Stderr, "building %s\n", r.key)
-		if err := docker(ctx, bytes.NewReader(r.file), nil, "buildx", "build", "--platform", sbom.Platform, "--load", "-t", tag, "-"); err != nil {
+		file, args, err := buildArgs(rc, r.file, tag, time.Now()) // each build reads the clock, as a ship's does
+		if err != nil {
+			return fmt.Errorf("build %s: %w", r.key, err)
+		}
+		if err := docker(ctx, bytes.NewReader(file), nil, args...); err != nil {
 			return fmt.Errorf("build %s: %w", r.key, err)
 		}
 		archive := r.key + ".tar"
@@ -145,6 +155,16 @@ func run(ctx context.Context, bin, allowFile, db, cache, examples string) (err e
 	}
 	fmt.Printf("passes: no fixable finding at or above high (%d accepted by %s)\n", g.Allowed, allowFile)
 	return nil
+}
+
+// buildArgs is the recipe as it is built, read from standard input, and the docker arguments that
+// build it as tag, its final stage meeting the cache as rc says (publish.RecipeCache.Apply).
+func buildArgs(rc publish.RecipeCache, recipe []byte, tag string, now time.Time) ([]byte, []string, error) {
+	file, cache, err := rc.Apply(recipe, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	return file, append(append([]string{"buildx", "build", "--platform", sbom.Platform, "--load", "-t", tag}, cache...), "-"), nil
 }
 
 // docker runs the Docker CLI, stdin and stdout as given, its stderr passed through.

@@ -727,8 +727,9 @@ Off until the project configures a key (`signing: { provider: cosign-key, key: �
   instead (an argument holding the day, declared at the top of the stage, keys its layers), for
   a publisher building many releases a day — the end-to-end suites — where a fresh install per
   build costs minutes and the archive rarely moves within the day; the stages before it (Go builds of pinned modules) keep the
-  cache; the scanner and the volume helper install nothing, their files their pinned bases'. A
-  project's own images are its Dockerfiles' and keep the cache: a project raises a package by a
+  cache; the scanner and the volume helper install nothing, their files their pinned bases'.
+  `make self-audit` builds the recipes through the same rule (`RecipeCache.Apply`), so it audits
+  what a ship under the same setting builds. A project's own images are its Dockerfiles' and keep the cache: a project raises a package by a
   version constraint, which changes the layer's instruction. The archive's state is the one input
   no digest holds: the bundle, which embeds the release's version, is built for every release, so
   each takes the archive as it is then, and a `ship again` of the same release keeps the bundle

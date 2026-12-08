@@ -1,11 +1,13 @@
 package publish
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -341,6 +343,27 @@ func TestParseRecipeCache(t *testing.T) {
 	}
 	if _, err := ParseRecipeCache("week"); err == nil || err.Error() != `"week" is no recipe cache: fresh (the default) or day` {
 		t.Errorf("%v", err)
+	}
+}
+
+// Apply reads its value as ParseRecipeCache does: a spelling it accepts builds, one it refuses is
+// refused, never an empty recipe.
+func TestRecipeCacheApplyReadsEverySpelling(t *testing.T) {
+	t.Parallel()
+	recipe := []byte("FROM a AS " + RecipeStage + "\nRUN x\n")
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for _, v := range []RecipeCache{"", "fresh", " Fresh "} {
+		if got, args, err := v.Apply(recipe, now); err != nil || !bytes.Equal(got, recipe) || !slices.Equal(args, []string{"--no-cache-filter", RecipeStage}) {
+			t.Errorf("%q: %q %q %v", v, got, args, err)
+		}
+	}
+	for _, v := range []RecipeCache{"day", " Day "} {
+		if got, args, err := v.Apply(recipe, now); err != nil || !strings.Contains(string(got), "ARG "+RecipeDayArg) || !slices.Equal(args, []string{"--build-arg", RecipeDayArg + "=2026-12-08"}) {
+			t.Errorf("%q: %q %q %v", v, got, args, err)
+		}
+	}
+	if got, args, err := RecipeCache("week").Apply(recipe, now); err == nil || got != nil || args != nil {
+		t.Errorf("week: %q %q %v", got, args, err)
 	}
 }
 
