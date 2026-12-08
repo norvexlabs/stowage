@@ -208,8 +208,9 @@ real `describe --json`, of [examples/full](../examples/full), is
     `ssh-allow`: a VM of this release keeps the SSH sources `ssh-allow set` gave over its seed's
     at every boot. The name is given from 0.58.0; the behaviour it names came with the
     `ssh-allow` verb in 0.50.0, so an OS from 0.50.0 to 0.57.x behaves so without naming it: on a
-    running VM, the verb answering is the test. `vm seed --json` gives the same list
-    ([vm create](vm-create.md)).
+    running VM, the verb answering is the test. `vsphere-power` (from 0.61.0): this release's
+    installer runs `vm vsphere power` — on the operator's machine, the installer a seed's
+    `ctl_path` names. `vm seed --json` gives the same list ([vm create](vm-create.md)).
   - `short_name`: the `<short>` of `<short>-stow`, the installer's name, so a program finds the
     installer an install keeps, `<dir>/<short>-stow`.
   - `shapes`: the shapes the spec declares, in the order `docker`, `kubernetes`, `kairos`.
