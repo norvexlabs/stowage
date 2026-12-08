@@ -525,7 +525,7 @@ release's signature covers), which an earlier installer ignores:
 - To run it: write the file out, make it executable, run it. `<short>-stow script` prints the
   bootstrap script (the file inside a shell script), what `docker run --rm <installer image>`
   prints. On any of the four platforms it runs the verbs of an operator's machine: `script`,
-  `describe`, the `k8s` verbs, the `vm` verbs (`vm seed`, `vm truenas …`, `vm host-key`, `vm kit
+  `describe`, the `k8s` verbs, the `vm` verbs (`vm seed`, `vm truenas …`, `vm vsphere power`, `vm host-key`, `vm kit
   …`) and `mirror`.
 - Which image a target uses: an install runs on linux/amd64 alone, which the release's images
   are built for. `docker run` takes the image of the Docker host's platform, so an arm64 host gets

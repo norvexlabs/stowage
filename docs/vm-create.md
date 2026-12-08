@@ -28,6 +28,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
 <short>-stow vm host-key HOSTNAME --json --known-hosts-line LINE [--user U] [--ssh-key FILE] [--host H]   # the VM's own SSH host key; the seed's one-time key retired
 <short>-stow vm kit create|check|take HOSTNAME … --known-hosts-line LINE   # a handoff kit issued on the VM or taken by it, over SSH (see [kits](kits.md))
 <short>-stow vm truenas import-image|seed|stop [--timeout DURATION]   # TrueNAS steps an OpenTofu root runs (see "The TrueNAS steps")
+<short>-stow vm vsphere power [on|off] --vm MOID --uuid UUID [--shutdown-timeout D] [--force=false] [--timeout D] [--json]   # a vSphere VM's power, read or changed (see "The vSphere step")
 ```
 
 - `vm create` makes no VM: it writes the files and prints the steps. An OpenTofu root makes one
@@ -1060,6 +1061,64 @@ installer, `<short>-stow` (the program `stowage_vm_seed.ctl_path` names):
   larger than the image's virtual size or the right image, then run this again). A failure
   exits 1 naming the API's error: a `local-exec` provisioner that fails taints its resource at
   create, and the next apply runs it again, which each step takes.
+
+## The vSphere step (`vm vsphere`)
+
+vSphere's provider (`vmware/vsphere`) cannot power a VM off: its `vsphere_virtual_machine` keeps
+the VM on, and its `power_state` is read alone. Until it can, `vm vsphere power` reads a VM's power
+state or changes it, with the release's installer, `<short>-stow` (the program
+`stowage_vm_seed.ctl_path` names), run by the OpenTofu provider's `stowage_vm_power`:
+
+```bash
+<short>-stow vm vsphere power --vm MOID --uuid UUID [--json]                 # read the VM's power state
+<short>-stow vm vsphere power on --vm MOID --uuid UUID [--json]              # power it on (a suspended VM resumes)
+<short>-stow vm vsphere power off --vm MOID --uuid UUID [--shutdown-timeout D] [--force=false] [--json]
+```
+
+- **The API.** It reads the vCenter from the environment `vmware/vsphere` reads:
+  `VSPHERE_SERVER` (its host name or address, with its port or not, no scheme or path: refused
+  otherwise), `VSPHERE_USER`, `VSPHERE_PASSWORD`, and `VSPHERE_ALLOW_UNVERIFIED_SSL` (`true` or
+  `false`, as Go's `strconv` spells a boolean; unset, `false`) to accept a self-signed certificate.
+  It speaks vCenter's REST API (the vSphere Automation API under `/api`) over HTTPS alone, and
+  follows no redirect (the session's token would go with it): vCenter 7.0 Update 2 or later. A session opened by the run is closed as it ends. The account reads the
+  VM and needs `VirtualMachine.Interact.PowerOn` (a start or a resume) and
+  `VirtualMachine.Interact.PowerOff` (a guest's shutdown, or a forced power-off) on it.
+- **The VM.** `--vm` is its managed object id (`vm-<number>`, `vsphere_virtual_machine`'s `moid`),
+  `--uuid` its BIOS UUID (`vsphere_virtual_machine`'s `id`, 8-4-4-4-12 hexadecimal digits, read in
+  any case). The run reads the VM `--vm` names and acts on it only when its BIOS UUID is `--uuid`:
+  a VM removed, or a moid that now names another VM (registered again), is never acted on.
+- **`off`.** A VM off already is left. A running VM's guest is given `--shutdown-timeout`
+  (default 5m) to shut down: it is asked once its VMware Tools take the request (the OS bundle runs
+  them: `open-vm-tools`), so a guest still booting is asked when its Tools are up, and a guest
+  shutting down already (a run cut off asked it) is waited for, not asked again; a request the
+  vCenter answers `RESOURCE_BUSY` (another operation on the VM), `SERVICE_UNAVAILABLE` (Tools
+  stopped meanwhile) or `NOT_ALLOWED_IN_CURRENT_STATE` (the VM's state changing) is asked again at
+  the next read, and none is asked once the time ran out. Once the VM is off within that time, done. Otherwise — the guest never took the
+  shutdown, or did not end it — it is forced off (powered off as by its power button held), and a
+  suspended VM at once (no guest runs to shut down); a line on standard error says which, unless
+  the VM went off by itself first. `--force=false` refuses each of those instead, naming it: power
+  the VM off in vSphere, or run again without `--force=false`. `off` refuses a `--timeout` not at
+  least a minute longer than `--shutdown-timeout` (the login, the check and the forced power-off
+  fit in that minute), naming the `--timeout` to give.
+- **`on`.** A VM on already is left; one off is started, one suspended resumed (vCenter answers
+  once it is on).
+- **`--timeout`** (default 10m) bounds the whole run, the shutdown's wait included; a run it cuts
+  off says to run it again with a longer one.
+- **Output.** Without `--json`, one line, `<moid>: <state>`. With `--json`, one object, the state
+  once the run is done ([the machine interface](machine-interface.md)):
+
+  ```json
+  {"format": 1, "vm": "vm-42", "uuid": "4231b0a6-…", "power_state": "off", "forced": false}
+  ```
+
+  `power_state` is `on`, `off` or `suspended`, or `absent` when the read finds no VM of that moid
+  and UUID; `forced` says this run forced the VM off (not when another client powered it off
+  first).
+- **Exit status.** `0` done (an absent VM read included); `3` refused, the VM left as it was — an
+  argument or a variable missing or malformed (before the vCenter is reached), a state other than
+  `on` or `off`, or `on`/`off` of a VM absent (its fix: make the VM again, or give `--vm` the moid
+  the vCenter now gives the VM of that BIOS UUID, which OpenTofu reads again at a refresh); `1` failed (the vCenter not reached, the login
+  refused, an answer other than the API's, a VM `--force=false` does not force off, the timeout).
 
 ## VMs made by `vm create --create opentofu` (0.39.0 and earlier)
 

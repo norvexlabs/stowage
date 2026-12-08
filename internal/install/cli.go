@@ -1391,7 +1391,7 @@ func vmCreateCommand(in *Installer, o *Options, prepare func() error, terminal f
 	var hkJSON bool
 	hostKey.Flags().BoolVar(&hkJSON, "json", false, "print the key as one JSON object (required: it is for a program)")
 	_ = hostKey.MarkFlagRequired("json")
-	vm.AddCommand(create, seed, hostKey, truenasCommand(os.Getenv))
+	vm.AddCommand(create, seed, hostKey, truenasCommand(os.Getenv), vsphereCommand(os.Getenv))
 	if k := in.vmKitCommand(o, prepare, terminal); k != nil {
 		vm.AddCommand(k)
 	}

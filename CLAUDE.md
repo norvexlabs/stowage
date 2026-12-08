@@ -149,7 +149,7 @@ a self-review against the code it describes is enough. Every other commit clears
    (`examples/full`'s chart on kind), as does a change to `examples/full` (its compose file
    alone runs only e2e-full, its chart alone only e2e-full-k8s). A change to `internal/kairos`, to the OS bundle or disk code of
    `internal/publish` (`os.go`), to `internal/graph`'s OS keys or to `examples/minimal`'s
-   `kairos` shape, to the VM's backup runner (`internal/backup`), or to the VM side of `internal/install` (`vm*.go`, `hostd*.go`, `seed*.go`), runs `make
+   `kairos` shape, to the VM's backup runner (`internal/backup`), or to the VM side of `internal/install` (`vm*.go` but `vmvsphere*.go`, `hostd*.go`, `seed*.go`), runs `make
    e2e-kairos` (the bundle and disks built for real, the bundle's `<short>-stow` run, ~25 min); a
    change to the cloud images' registration (`internal/cloud`, `internal/publish/cloud.go`,
    `internal/cli/cloud.go`) runs it as `STOWAGE_CLOUD_ENV=<file>
@@ -174,7 +174,9 @@ a self-review against the code it describes is enough. Every other commit clears
    (`internal/truenas`, `vmtruenas*.go`). Each must
    print PASS. `make gate`
    runs exactly these, and also: the VM's creation, verbs and health gate (`vmcreate*.go`,
-   `vmcli*.go`, `vmhealth*.go`) run e2e-vm; `test/libvirtd/` runs e2e-kairos (a path not in the tree keeps its rule, as a `GATE_BASE`
+   `vmcli*.go`, `vmhealth*.go`) run e2e-vm; the vSphere step (`vmvsphere*.go`) runs smoke-install
+   alone (the installer it is built into) and its client (`internal/vsphere`) none: no suite
+   reaches a vCenter, `make check` runs both against the fake one (`internal/vsphere/vspheretest`); `test/libvirtd/` runs e2e-kairos (a path not in the tree keeps its rule, as a `GATE_BASE`
    diff names it); a test script runs its own suite (`test/lib.sh`,
    `pins.sh`, `sweep.sh`: e2e, e2e-docker, e2e-full, e2e-stateless, e2e-k8s, e2e-full-k8s); `go.mod`/`go.sum`
    run every suite but e2e-full-vm; `internal/flock` (every lock Stowage takes: the installs', the host

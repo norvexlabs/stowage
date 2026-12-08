@@ -118,6 +118,10 @@ for f in "${changed[@]}"; do
 		lifecycle "$f"
 		vm_side "$f"
 		;;
+	# The vSphere step (vm vsphere power): no suite reaches a vCenter; make check runs it against
+	# the fake (internal/vsphere/vspheretest); smoke-install, as for any installer file, builds the
+	# installer it is part of.
+	internal/install/vmvsphere*.go) need smoke-install "$f" ;;
 	internal/install/vm*.go)
 		need smoke-install "$f"
 		lifecycle "$f"
@@ -218,6 +222,7 @@ for f in "${changed[@]}"; do
 	internal/lint/* | internal/testutil/*) ;;
 	# Stowage's own release gate: make self-audit (images built, scanned; needs the network).
 	audit-allow.yaml | test/selfaudit/*) selfaudit=true ;;
+	internal/vsphere/*) ;; # the vSphere step's client: make check runs it against the fake vCenter
 	internal/truenas/*) # the TrueNAS steps' client: both VM suites' roots run them
 		need e2e-vm "$f"
 		need e2e-full-vm "$f"

@@ -30,6 +30,7 @@ var machineObjects = map[string]any{
 	"fetch":             Fetched{},
 	"vm-seed":           VMSeed{},
 	"vm-host-key":       VMHostKey{},
+	"vm-vsphere-power":  VSpherePower{},
 	"kit-create":        IssuedKit{},
 	"health":            Health{},
 	"vm-ssh-allow":      SSHAllow{},

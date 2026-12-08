@@ -240,7 +240,7 @@ Every command, verb and flag is described in the reference page each line links.
 |---|---|---|
 | Docker | install and re-run, `status`, `describe`, `ps`, `logs`, `restart`/`stop`/`start`, `exec`, `schema`, `provision`, `updates`, `upgrade` (`--version`), `rollback`, `reset-db`, `uninstall`, `secrets export`/`rotate`/`set`/`show`, `backup`, `restore`, `disk-check`, `tune`, `registry-login`, `script`, `audit`, `sbom export` | [docs/installer.md](docs/installer.md), [docs/host.md](docs/host.md), [docs/tuning.md](docs/tuning.md) |
 | Kubernetes | `k8s install`, `status`, `updates`, `upgrade` (`--version`), `rollback`, `reset-db`, `uninstall`, `provision`, `secrets export`/`rotate`/`show`, `tune` | [docs/kubernetes.md](docs/kubernetes.md) |
-| Creating a VM | `vm seed`, `vm create`, `vm host-key`, `vm truenas` (`import-image`, `seed`, `stop`: the TrueNAS steps an OpenTofu root runs) | [docs/vm-create.md](docs/vm-create.md) |
+| Creating a VM | `vm seed`, `vm create`, `vm host-key`, `vm truenas` (`import-image`, `seed`, `stop`: the TrueNAS steps an OpenTofu root runs), `vm vsphere power` (a vSphere VM's power, read or changed) | [docs/vm-create.md](docs/vm-create.md) |
 | On the Kairos VM | `install`, `status`, `describe`, `health`, `events`, `ps`, `logs`, `restart`/`stop`/`start`, `exec`, `provision`, `updates`, `upgrade`, `rollback`, `reset-db`, `network`, `ssh-allow`, `backup`, `restore`, `secrets export`/`rotate`/`set`/`show`, `host-key`, `registry-login`, `tune`, `reboot`, `shutdown` | [docs/vm.md](docs/vm.md) |
 | Every shape | `kit create`/`check` (`k8s kit`, `vm kit`), `mirror export`/`import` | [docs/kits.md](docs/kits.md), [docs/mirror.md](docs/mirror.md) |
 
@@ -312,6 +312,7 @@ internal/install/     the installer: the Docker shape (install, re-run, status, 
                       mirror export / import
 internal/cloud/       the cloud images' registration: each cloud's settings and its built-in OpenTofu module (tofu/<cloud>), applied once per image
 internal/truenas/     TrueNAS's API: the disk image into a zvol, the seed upload, a VM's stop (vm truenas)
+internal/vsphere/     vCenter's REST API: a VM's power (vm vsphere power); vspheretest/, a fake vCenter for tests
 internal/testutil/    test helpers
 examples/             minimal (the phase-1 smoke target), full (every spec key), stateless (no database, nothing built, no front)
 test/                 end-to-end scripts (make e2e, make e2e-docker, make e2e-full, make e2e-stateless, make e2e-k8s, make e2e-full-k8s, make e2e-kairos, make e2e-vm, make e2e-full-vm), the commit gate's suite selection (gate.sh), the git hooks' test (hooks.sh), the kernel's proof of a Docker host's input table (nft-input.sh), the release workflow's reading of CHANGELOG.md and its test (release-notes.sh, release.sh), their shared helpers (lib.sh), the VM helpers (vm.sh), the bare-metal machine a TrueNAS VM plays for e2e-full-vm (metal-truenas, an OpenTofu module, and the iPXE its netbooted machine boots, metal-truenas/ipxe), Stowage's own release gate (selfaudit, with audit-allow.yaml at the root), their pinned images (pins.sh) and the sweep of earlier runs (sweep.sh)

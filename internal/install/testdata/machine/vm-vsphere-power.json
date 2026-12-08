@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "vm": "vm",
+  "uuid": "uuid",
+  "power_state": "power_state",
+  "forced": true
+}

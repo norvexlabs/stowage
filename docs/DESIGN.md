@@ -2111,6 +2111,16 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   job (its source names the run): none means nothing ran, and the run ends as any failure does. TrueNAS queues one convert behind the
   running one and answers a further call with the queued job, so the job handed back is checked
   to be the run's own before it is waited for.
+  vSphere's provider (`vmware/vsphere`) cannot power a VM off (`power_state` is read alone, and its
+  update powers the VM on), so `<short>-stow vm vsphere power` does, by the same rule (a stopgap in
+  TODO.md): the OpenTofu provider's `stowage_vm_power` runs it, an in-place update, as
+  stowage-deploy's power plans need. It speaks vCenter's REST API with the standard library alone
+  (four calls, no SDK), reads the environment `vmware/vsphere` reads, and acts on a VM only once the
+  VM its moid names shows the BIOS UUID given: a moid is reused when a VM is registered again, the
+  UUID is the VM's own. Off is the guest's shutdown first (VMware Tools, which the OS bundle runs),
+  one budget for the Tools to come up and the guest to shut down, so a run again after one cut off
+  waits for the shutdown under way rather than pulling the plug; forced once the budget runs out,
+  as a power plan must end with the VM off.
 - **The app's access to the host** — the daemon serves its whole API (the reference app drives
   status, updates, upgrade and power from its console) on a second socket, which only the
   services the spec names mount, in a directory a container cannot write; every request carries

@@ -25,7 +25,7 @@ share; each shape's own fields and verbs are on its page:
 | The VM's `health`: whether the install is ready, as the health gate judges it | [vm.md](vm.md), `health` |
 | The installer image: one `<short>-stow` per platform, the release's payload appended to it (its tar, its length, `STOWAGE-PAYLOAD1`) | [publisher.md](publisher.md), "To verify an image" |
 | `k8s status --json` and the `k8s` verbs' `--json` | [kubernetes.md](kubernetes.md) |
-| `vm seed --json`, `vm host-key --json`, `<short>-stow host-key --json` | [vm-create.md](vm-create.md) |
+| `vm seed --json`, `vm host-key --json`, `<short>-stow host-key --json`, `vm vsphere power --json` | [vm-create.md](vm-create.md) |
 | The VM's `status --json`, its verbs' `--json`, exit status on the VM, the host daemon's API | [vm.md](vm.md) |
 | Following a VM's upgrade or rollback from `status --json` alone | [below](#following-a-vms-boot) |
 | The `command` provider contract (programs Stowage calls, not this interface) | [contracts.md](contracts.md) |
@@ -35,7 +35,7 @@ differ from what this release prints, indentation included:
 [internal/install/testdata/machine/](../internal/install/testdata/machine/) — `describe`,
 `status-docker`, `status-k8s`, `status-vm`, `status-refused`, `result` (the verbs' `--json`),
 `updates`, `resolve`, `fetch`, `vm-seed`, `vm-seed-disk-only` (`vm seed --json --disk-only`),
-`vm-host-key`, `kit-create`, `health`, `schema`, and the VM's `vm-ssh-allow` (`ssh-allow --json`),
+`vm-host-key`, `vm-vsphere-power`, `kit-create`, `health`, `schema`, and the VM's `vm-ssh-allow` (`ssh-allow --json`),
 `vm-network` (`network --json`), `vm-ps` (`ps --json`), `vm-event` (one line of `events --json`,
 compact, as each entry is printed), `backup-status`, `backup-settings` and `backup-list`
 (`backup list --json`). A list holds one element. The audit's report is not among them:
