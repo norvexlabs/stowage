@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/spf13/cobra"
@@ -19,12 +20,18 @@ import (
 func resolveCmd(o *options) *cobra.Command {
 	var keys []string
 	var q install.ResolveRequest
-	var ca string
+	var ca, after string
 	c := &cobra.Command{
-		Use:   "resolve <prefix>/<name>-installer <version> --key FILE [--key FILE]…",
-		Short: "Resolve a release's version to its installer's digest, its signature checked against the keys given",
-		Args:  cobra.ExactArgs(2),
+		Use:   "resolve <prefix>/<name>-installer <version>|latest --key FILE [--key FILE]… | resolve <prefix>/<name>-installer --after V --channel C --key FILE…",
+		Short: "Resolve a release's version to its installer's digest, or list a channel's releases after a version, signatures checked against the keys given",
+		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("after") {
+				return resolveAfter(cmd, o, &q, keys, ca, after, args)
+			}
+			if len(args) != 2 {
+				return fmt.Errorf("give a version (or %s), or --after V to list the releases after one", install.Latest)
+			}
 			c, err := releaseClient(cmd, o, "resolve", &q, keys, ca, args)
 			if err != nil {
 				return err
@@ -48,18 +55,62 @@ func resolveCmd(o *options) *cobra.Command {
 			if res.Yanked {
 				fmt.Fprintf(o.out, "yanked     %s\n", res.YankReason)
 			}
+			if res.Changelog != "" {
+				fmt.Fprintf(o.out, "\n%s\n", strings.TrimRight(res.Changelog, "\n"))
+			}
 			return nil
 		},
 	}
 	releaseFlags(c, o, &q, &keys, &ca)
+	c.Flags().StringVar(&after, "after", "", "list the releases of --channel after this version instead, in the release scheme's order (the version itself left out)")
 	return c
+}
+
+// resolveAfter is `resolve --after V`: the releases of a channel after V, each signed by a key
+// given; a version argument, --revision and --allow-yanked are refused with it (each version's
+// latest signed revision is listed, a yanked one marked).
+func resolveAfter(cmd *cobra.Command, o *options, q *install.ResolveRequest, keys []string, ca, after string, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("--after %s lists the releases after it: give the installer repository alone, no version", after)
+	}
+	for _, f := range []string{"revision", "allow-yanked"} {
+		if cmd.Flags().Changed(f) {
+			return fmt.Errorf("--%s: --after lists each version's latest signed revision, a yanked one marked; remove it", f)
+		}
+	}
+	if after == "" || after == install.Latest {
+		return fmt.Errorf("--after %q: give the version the list starts after", after)
+	}
+	c, err := releaseClient(cmd, o, "resolve", q, keys, ca, []string{args[0], after})
+	if err != nil {
+		return err
+	}
+	list, err := install.ResolveAfter(cmd.Context(), c, *q)
+	if err != nil {
+		return refusedExit(o, err)
+	}
+	if o.json {
+		return o.emitJSON(list)
+	}
+	if len(list.Releases) == 0 {
+		fmt.Fprintf(o.out, "%s: nothing after %s on %s\n", list.Name, list.After, list.Channel)
+		return nil
+	}
+	for _, r := range list.Releases {
+		mark := ""
+		if r.Yanked {
+			mark = "  yanked"
+		}
+		fmt.Fprintf(o.out, "%s %s (revision %d)%s\n", list.Name, r.Version, r.Revision, mark)
+	}
+	return nil
 }
 
 // releaseFlags are the flags of the commands that pick a release from the registry alone
 // (resolve, fetch).
 func releaseFlags(c *cobra.Command, o *options, q *install.ResolveRequest, keys *[]string, ca *string) {
 	c.Flags().StringArrayVar(keys, "key", nil, "a public key (PEM file) the release must be signed by; repeat it for each key trusted (required)")
-	c.Flags().StringVar(&q.Channel, "channel", "", "the channel (default: the one channel holding the version)")
+	c.Flags().StringVar(&q.Channel, "channel", "", "the channel (default: the one channel holding the version; required with latest and --after)")
 	c.Flags().IntVar(&q.Revision, "revision", 0, "the package revision (default: the latest signed one)")
 	c.Flags().StringVar(ca, "registry-ca", "", "the CA the registry's certificate chains to, a PEM file, besides the system's")
 	c.Flags().BoolVar(&q.AllowYanked, "allow-yanked", false, "take a yanked release too (yanked: true) instead of refusing it")

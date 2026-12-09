@@ -430,3 +430,15 @@ func FuzzRegexNeverPanics(f *testing.F) {
 		_, _ = r.Compare(a, b)
 	})
 }
+
+// latest is no version; a word beside it is one.
+func TestCheckReservedVersion(t *testing.T) {
+	if err := CheckReservedVersion("latest"); err == nil || !strings.Contains(err.Error(), "version latest is the word stowage resolve and fetch take") {
+		t.Errorf("latest: %v", err)
+	}
+	for _, v := range []string{"latests", "1.0.0", "Latest"} {
+		if err := CheckReservedVersion(v); err != nil {
+			t.Errorf("%s: %v", v, err)
+		}
+	}
+}

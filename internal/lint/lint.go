@@ -252,6 +252,8 @@ func (l *linter) versioning() {
 		l.errf("version.scheme", "%v", err)
 	} else if err := version.CheckVersionTag(tag); err != nil {
 		l.errf("version.scheme", "%v", err)
+	} else if err := version.CheckReservedVersion(v); err != nil {
+		l.errf("version.source", "%v", err)
 	} else {
 		l.releasable = true
 	}

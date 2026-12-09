@@ -10,5 +10,6 @@
   "opentofu": "opentofu",
   "stowage_version": "stowage_version",
   "signed_by": "signed_by",
-  "yanked": true
+  "yanked": true,
+  "changelog": "changelog"
 }

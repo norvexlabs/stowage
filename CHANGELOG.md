@@ -3,6 +3,24 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.62.0]
+
+### Added
+
+- Release discovery without a project, for a deploy tool: `stowage resolve … latest --channel C`
+  takes the channel's latest release (its pointer's signature checked); `stowage resolve …
+  --after V --channel C` lists the channel's releases after a version in the release scheme's
+  order, each signed by a key given, a yanked one marked; `resolve --json` gives the release's
+  changelog section (`changelog`, left out when it has none). `stowage fetch … latest` takes the
+  channel's latest too.
+- `stowage capabilities [--json]` names what this stowage offers a program running it
+  (`release-discovery`), so a deploy tool tests a name and never compares Stowage versions.
+
+### Changed
+
+- `ship` and `lint` refuse a version spelled `latest`, the word `resolve` and `fetch` take for a
+  channel's latest release.
+
 ## [0.61.0] - 2026-12-08
 
 ### Added

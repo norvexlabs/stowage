@@ -672,7 +672,9 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   another's: under SemVer use a prefix (`beta-{v}`), not a suffix (`{v}-beta`, a pre-release).
   No channel name, template prefix or release tag may start with `held-`, the prefix of the marks
   the publisher tags held content with (`ship` and `lint` refuse it: `… starts with held-, which
-  Stowage's held marks start with`).
+  Stowage's held marks start with`). No version is spelled `latest`, the word `stowage resolve`
+  and `fetch` take for a channel's latest release (`ship` and `lint` refuse it: `version latest is
+  the word stowage resolve and fetch take for a channel's latest release`).
 - **Interpolation** that needs a value is `${X}`, `$X`, `${X:?msg}`; `${X:-v}`, `${X-v}`,
   `${X:+v}`, `${X+v}` are defined when X is unset.
 - **`stowage.lock`** (next to `stowage.yaml`, committed; written by `stowage lock`). It is

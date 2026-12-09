@@ -1,5 +1,7 @@
 package install
 
+import "slices"
+
 // capability is a name of what this Stowage offers that a program would otherwise tell by
 // comparing Stowage versions, and when it holds for an installer of r: describe --json and vm seed
 // --json give the names that hold (capabilities), so a reader tests a name and never orders
@@ -37,3 +39,25 @@ func capabilities(r *Release) []string {
 // installer (r bundled into its OS) is vmCommand's tree, without them. newCommandOn registers them
 // by this rule, and capabilities names vsphere-power by it.
 func operatorVMVerbs(r *Release) bool { return !r.Manifest.Bundled() && r.Spec.Shapes.Kairos != nil }
+
+// StowageCapabilities is `stowage capabilities --json`: what the stowage command itself offers a
+// program running it without a project (a deploy tool running resolve and fetch), named as
+// installers name theirs, so the program tests a name and never orders Stowage versions.
+type StowageCapabilities struct {
+	Format         int      `json:"format"` // MachineFormat
+	StowageVersion string   `json:"stowage_version"`
+	Capabilities   []string `json:"capabilities"`
+}
+
+// stowageCapabilityList is every name the stowage command offers, sorted; a name is added with
+// its feature and never removed while MachineFormat stays.
+var stowageCapabilityList = []string{
+	// resolve takes `latest` (the channel pointer's release, as fetch does), lists a channel's
+	// releases after a version (--after) and gives a release's changelog section.
+	"release-discovery",
+}
+
+// CommandCapabilities is the stowage command's StowageCapabilities, built as version.
+func CommandCapabilities(version string) StowageCapabilities {
+	return StowageCapabilities{Format: MachineFormat, StowageVersion: version, Capabilities: slices.Clone(stowageCapabilityList)}
+}

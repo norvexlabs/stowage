@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,6 +38,30 @@ type resolveEnv struct {
 	installer string // the installer index's digest every release names
 	// onBlob, when set, is called with the path of each blob read, before it is served.
 	onBlob atomic.Pointer[func(path string)]
+	// failSignatures, when set, answers every read of a signature (a referrer, or a tag
+	// sha256-…) with a refusal (403, which the client does not retry).
+	failSignatures atomic.Bool
+	mu             sync.Mutex
+	requests       []string // each read's path (GET), in order
+}
+
+// forget clears the reads recorded.
+func (e *resolveEnv) forget() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.requests = nil
+}
+
+// requested is the index of the first request whose path ends with suffix (-1: none).
+func (e *resolveEnv) requested(suffix string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i, p := range e.requests {
+		if strings.HasSuffix(p, suffix) {
+			return i
+		}
+	}
+	return -1
 }
 
 func newResolveEnv(t *testing.T) *resolveEnv {
@@ -45,6 +71,15 @@ func newResolveEnv(t *testing.T) *resolveEnv {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if h := e.onBlob.Load(); h != nil && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") {
 			(*h)(r.URL.Path)
+		}
+		if r.Method == http.MethodGet {
+			e.mu.Lock()
+			e.requests = append(e.requests, r.URL.Path)
+			e.mu.Unlock()
+		}
+		if e.failSignatures.Load() && (strings.Contains(r.URL.Path, "/referrers/") || strings.Contains(r.URL.Path, "/manifests/sha256-")) {
+			http.Error(w, "denied", http.StatusForbidden)
+			return
 		}
 		reg.ServeHTTP(w, r)
 	}))
@@ -380,4 +415,214 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// point moves channel's pointer to m, signed by signers.
+func (e *resolveEnv) point(t *testing.T, channel string, m *release.Manifest, signers ...*testutil.KeySigner) {
+	t.Helper()
+	data, err := m.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.putAnnotated(t, channel, data, m.Annotations(), signers...)
+}
+
+// latest is the version of the channel's pointer at its latest signed revision, with its
+// changelog section; a channel not told, one without a pointer and an unsigned pointer are
+// refused.
+func TestResolveLatest(t *testing.T) {
+	t.Parallel()
+	e := newResolveEnv(t)
+	key := keyFile(t, e.signer)
+	e.publish(t, "1.0.0", 1, "stable", nil, e.signer)
+	m := e.publish(t, "2.0.0", 1, "stable", func(m *release.Manifest) { m.Changelog.Project = "### Added\n- a thing\n" }, e.signer)
+	e.publish(t, "2.0.0", 2, "stable", func(m *release.Manifest) { m.Changelog.Project = "### Added\n- a thing, rebuilt\n" }, e.signer)
+	e.publish(t, "3.0.0", 1, "stable", nil, e.signer) // published, the pointer not moved to it
+	e.point(t, "stable", m, e.signer)
+	out, stderr, code := e.resolve(t, "latest", "--channel", "stable", "--key", key, "--json")
+	var got install.Resolution
+	if code != 0 || json.Unmarshal([]byte(out), &got) != nil || got.Release != (install.Version{Version: "2.0.0", Revision: 2}) || got.Changelog != "### Added\n- a thing, rebuilt\n" {
+		t.Fatalf("exit %d: %s%s", code, out, stderr)
+	}
+	if out, _, code := e.resolve(t, "latest", "--channel", "stable", "--key", key); code != 0 || !strings.HasSuffix(out, "\n### Added\n- a thing, rebuilt\n") {
+		t.Errorf("text: exit %d: %s", code, out)
+	}
+	// A release without a changelog section leaves the key out.
+	if out, _, code := e.resolve(t, "1.0.0", "--key", key, "--json"); code != 0 || strings.Contains(out, "changelog") {
+		t.Errorf("no changelog: exit %d: %s", code, out)
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"latest", "--key", key}, "which channel is not told"},
+		{[]string{"latest", "--channel", "beta", "--key", key}, "the channel beta has no release in"},
+	} {
+		if _, stderr, code := e.resolve(t, c.args...); code != 3 || !strings.Contains(stderr, c.want) {
+			t.Errorf("%v: exit %d: %s", c.args, code, stderr)
+		}
+	}
+	// The release signed, the pointer's own copy (other bytes, so another digest) unsigned.
+	edge := e.publish(t, "4.0.0", 1, "edge", nil, e.signer)
+	edge.Date = edge.Date.Add(time.Hour)
+	e.point(t, "edge", edge)
+	if _, stderr, code := e.resolve(t, "latest", "--channel", "edge", "--key", key); code != 3 || !strings.Contains(stderr, "is not signed by a key given (--key)") {
+		t.Errorf("unsigned pointer: exit %d: %s", code, stderr)
+	}
+	// The pointer is read before the listing: a release tagged then pointed to in between is in
+	// the listing.
+	e.forget()
+	if _, stderr, code := e.resolve(t, "latest", "--channel", "stable", "--key", key); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if p, l := e.requested("/notes-release/manifests/stable"), e.requested("/notes-release/tags/list"); p < 0 || l < 0 || p > l {
+		t.Errorf("pointer read at %d, tags listed at %d", p, l)
+	}
+	// A yanked pointer is refused; one its tag no longer holds fails, to try again; one naming
+	// another channel's release fails.
+	yanked := e.publish(t, "5.0.0", 1, "rc", func(m *release.Manifest) { m.Yanked = &release.Yank{Reason: "broken", Date: m.Date} }, e.signer)
+	e.point(t, "rc", yanked, e.signer)
+	if _, stderr, code := e.resolve(t, "latest", "--channel", "rc", "--key", key, "--allow-yanked"); code != 3 || !strings.Contains(stderr, "the channel rc's release 5.0.0-rc-1 is yanked: broken") {
+		t.Errorf("yanked pointer: exit %d: %s", code, stderr)
+	}
+	moved := e.publish(t, "6.0.0", 1, "next", nil, e.signer)
+	e.point(t, "next", moved, e.signer)
+	e.publish(t, "6.0.0", 1, "next", func(m *release.Manifest) { m.Date = m.Date.Add(time.Hour) }, e.signer) // rebuilt since
+	if _, stderr, code := e.resolve(t, "latest", "--channel", "next", "--key", key); code != 1 || !strings.Contains(stderr, "which its tag no longer holds: a yank or a rebuild of it is under way") {
+		t.Errorf("moved pointer: exit %d: %s", code, stderr)
+	}
+	if _, stderr, code := e.resolve(t, "latest", "--channel", "stable", "--revision", "1", "--key", key); code != 3 || !strings.Contains(stderr, "--revision 1 with latest") {
+		t.Errorf("latest --revision: exit %d: %s", code, stderr)
+	}
+	e.point(t, "dev", e.publish(t, "7.0.0", 1, "stable", nil, e.signer), e.signer)
+	if _, stderr, code := e.resolve(t, "latest", "--channel", "dev", "--key", key); code != 1 || !strings.Contains(stderr, "names notes's release on stable, not notes's on dev") {
+		t.Errorf("another channel's pointer: exit %d: %s", code, stderr)
+	}
+}
+
+// --after lists a channel's later versions in the scheme's order, each its latest signed
+// revision, a yanked one marked, an unsigned one and the version itself left out.
+func TestResolveAfter(t *testing.T) {
+	t.Parallel()
+	e := newResolveEnv(t)
+	key := keyFile(t, e.signer)
+	e.publish(t, "0.9.0", 1, "stable", nil, e.signer)
+	e.publish(t, "1.0.0", 1, "stable", nil, e.signer)
+	e.publish(t, "1.0.0", 2, "stable", nil, e.signer) // a later revision of V: not after V
+	e.publish(t, "1.10.0", 1, "stable", func(m *release.Manifest) { m.Changelog.Project = "ten" }, e.signer)
+	e.publish(t, "1.2.0", 1, "stable", nil, e.signer)
+	e.publish(t, "1.2.0", 2, "stable", nil, e.signer)
+	e.publish(t, "1.3.0", 1, "stable", func(m *release.Manifest) { m.Yanked = &release.Yank{Reason: "broken", Date: m.Date} }, e.signer)
+	e.publish(t, "2.0.0", 1, "stable", nil) // unsigned
+	e.publish(t, "5.0.0", 1, "beta", nil, e.signer)
+	out, stderr, code := e.resolve(t, "--after", "1.0.0", "--channel", "stable", "--key", key, "--json")
+	var got install.ReleaseList
+	if code != 0 || json.Unmarshal([]byte(out), &got) != nil {
+		t.Fatalf("exit %d: %s%s", code, out, stderr)
+	}
+	want := install.ReleaseList{Format: install.MachineFormat, Name: "notes", Channel: "stable", After: "1.0.0", Releases: []install.ListedRelease{
+		{Version: "1.2.0", Revision: 2}, {Version: "1.3.0", Revision: 1, Yanked: true}, {Version: "1.10.0", Revision: 1, Changelog: "ten"}}}
+	if g, w := mustJSON(t, got), mustJSON(t, want); g != w {
+		t.Errorf("got  %s\nwant %s", g, w)
+	}
+	// Both sides of the bound: just before 1.10.0 lists it, 1.10.0 itself lists nothing.
+	if out, _, code := e.resolve(t, "--after", "1.9.9", "--channel", "stable", "--key", key); code != 0 || out != "notes 1.10.0 (revision 1)\n" {
+		t.Errorf("--after 1.9.9: exit %d: %q", code, out)
+	}
+	if out, _, code := e.resolve(t, "--after", "1.10.0", "--channel", "stable", "--key", key, "--json"); code != 0 || !strings.Contains(out, `"releases": []`) {
+		t.Errorf("--after 1.10.0: exit %d: %s", code, out)
+	}
+	if out, _, code := e.resolve(t, "--after", "1.10.0", "--channel", "stable", "--key", key); code != 0 || out != "notes: nothing after 1.10.0 on stable\n" {
+		t.Errorf("--after 1.10.0 text: exit %d: %q", code, out)
+	}
+	if out, _, code := e.resolve(t, "--after", "1.2.5", "--channel", "stable", "--key", key); code != 0 || out != "notes 1.3.0 (revision 1)  yanked\nnotes 1.10.0 (revision 1)\n" {
+		t.Errorf("--after 1.2.5: exit %d: %q", code, out)
+	}
+	// A signature that cannot be read fails the list: the release may be one the keys sign.
+	e.failSignatures.Store(true)
+	if out, stderr, code := e.resolve(t, "--after", "1.0.0", "--channel", "stable", "--key", key); code != 1 || !strings.Contains(stderr, "403") {
+		t.Errorf("signatures not read: exit %d: %s%s", code, out, stderr)
+	}
+	e.failSignatures.Store(false)
+	for _, c := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"--after", "1.0.0", "--key", key}, 3, "which channel is not told"},
+		{[]string{"--after", "1.0.0", "--channel", "stabel", "--key", key}, 3, "the channel stabel has no release signed by a key given"},
+		{[]string{"--after", "one", "--channel", "stable", "--key", key}, 3, "not a version of notes"},
+		{[]string{"--after", "1.0.0", "--channel", "Stable", "--key", key}, 3, "is not a channel name"},
+		{[]string{"1.0.0", "--after", "1.0.0", "--channel", "stable", "--key", key}, 1, "give the installer repository alone"},
+		{[]string{"--after", "1.0.0", "--channel", "stable", "--revision", "1", "--key", key}, 1, "--revision: --after lists"},
+		{[]string{"--after", "1.0.0", "--channel", "stable", "--allow-yanked", "--key", key}, 1, "--allow-yanked: --after lists"},
+		{[]string{"--after", "latest", "--channel", "stable", "--key", key}, 1, "give the version the list starts after"},
+		{[]string{"--key", key}, 1, "give a version (or latest), or --after V"},
+	} {
+		if _, stderr, code := e.resolve(t, c.args...); code != c.code || !strings.Contains(stderr, c.want) {
+			t.Errorf("%v: exit %d: %s", c.args, code, stderr)
+		}
+	}
+}
+
+// A `command` scheme orders versions with a program only its project runs: --after refuses.
+func TestResolveAfterRefusesACommandScheme(t *testing.T) {
+	t.Parallel()
+	e := newResolveEnv(t)
+	e.publish(t, "1.0.0", 1, "stable", func(m *release.Manifest) { m.Scheme = release.Scheme{Provider: "command"} }, e.signer)
+	if _, stderr, code := e.resolve(t, "--after", "0.1", "--channel", "stable", "--key", keyFile(t, e.signer)); code != 3 || !strings.Contains(stderr, "cannot be listed in order") {
+		t.Errorf("exit %d: %s", code, stderr)
+	}
+}
+
+// capabilities names release-discovery, as text and as JSON with the build's version.
+func TestCapabilities(t *testing.T) {
+	t.Parallel()
+	e := newResolveEnv(t)
+	if out, stderr, code := e.run(t, "capabilities"); code != 0 || out != "release-discovery\n" {
+		t.Errorf("exit %d: %q %s", code, out, stderr)
+	}
+	out, stderr, code := e.run(t, "capabilities", "--json")
+	var got install.StowageCapabilities
+	if code != 0 || json.Unmarshal([]byte(out), &got) != nil || got.StowageVersion != "0.57.0" || !slices.Contains(got.Capabilities, "release-discovery") || got.Format != install.MachineFormat {
+		t.Errorf("exit %d: %s%s", code, out, stderr)
+	}
+}
+
+// A release whose scheme does not take V is left out (a project that changed its scheme); later
+// releases of several schemes are refused, having no one order; a manifest no key signs decides
+// nothing.
+func TestResolveAfterAcrossSchemes(t *testing.T) {
+	t.Parallel()
+	e := newResolveEnv(t)
+	key := keyFile(t, e.signer)
+	e.publish(t, "2.0.0", 1, "stable", nil, e.signer)
+	e.publish(t, "abc", 1, "beta", func(m *release.Manifest) {
+		m.Scheme = release.Scheme{Provider: "regex", Config: map[string]any{"pattern": "(?P<n>[a-z]+)", "order": []any{"n:str"}}}
+	}, e.signer)
+	e.publish(t, "2.0.0", 1, "beta", nil, e.signer)
+	if out, stderr, code := e.resolve(t, "--after", "1.0.0", "--channel", "beta", "--key", key); code != 0 || out != "notes 2.0.0 (revision 1)\n" {
+		t.Errorf("a scheme not taking V: its release left out: exit %d: %q %s", code, out, stderr)
+	}
+	// A manifest no key signs decides nothing: neither a command scheme's refusal nor a channel.
+	e.publish(t, "9.0.0", 1, "beta", func(m *release.Manifest) { m.Scheme = release.Scheme{Provider: "command"} })
+	e.publish(t, "1.0.0", 1, "ghost", nil)
+	if out, stderr, code := e.resolve(t, "--after", "1.0.0", "--channel", "beta", "--key", key); code != 0 || out != "notes 2.0.0 (revision 1)\n" {
+		t.Errorf("unsigned command scheme: exit %d: %q %s", code, out, stderr)
+	}
+	if _, stderr, code := e.resolve(t, "--after", "0.1.0", "--channel", "ghost", "--key", key); code != 3 || !strings.Contains(stderr, "the channel ghost has no release signed by a key given (--key)") {
+		t.Errorf("unsigned channel: exit %d: %s", code, stderr)
+	}
+	e.publish(t, "1.5x", 1, "edge", func(m *release.Manifest) {
+		m.Scheme = release.Scheme{Provider: "regex", Config: map[string]any{"pattern": "(?P<n>[0-9a-z.]+)", "order": []any{"n:str"}}}
+	}, e.signer)
+	e.publish(t, "2.0.0", 1, "edge", nil, e.signer)
+	if _, stderr, code := e.resolve(t, "--after", "1.0.0", "--channel", "edge", "--key", key); code != 3 || !strings.Contains(stderr, "are of several schemes (1.5x-edge-1 and 2.0.0-edge-1)") {
+		t.Errorf("several schemes: exit %d: %s", code, stderr)
+	}
+	// V no signed release's scheme takes is refused, whatever an unsigned manifest says.
+	e.publish(t, "one", 1, "other", func(m *release.Manifest) { m.Scheme = release.Scheme{Provider: "command"} })
+	if _, stderr, code := e.resolve(t, "--after", "one", "--channel", "stable", "--key", key); code != 3 || !strings.Contains(stderr, "one: not a version of notes by the scheme of any of its signed releases on stable") {
+		t.Errorf("V no signed scheme takes: exit %d: %s", code, stderr)
+	}
 }

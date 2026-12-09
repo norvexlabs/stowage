@@ -205,6 +205,7 @@ func TestEachRuleFires(t *testing.T) {
 		want  string
 	}{
 		{"bad name", []edit{{specFile, "\nname: notes\n", "\nname: Notes\n"}}, nil, "name:"},
+		{"version latest", []edit{{specFile, "scheme: { provider: semver }", "scheme: { provider: regex, pattern: \"(?P<n>[a-z0-9.]+)\", order: [\"n:str\"] }"}}, map[string]string{"VERSION": "latest\n", "changes/latest.md": "- x\n"}, "version.source: version latest is the word stowage resolve and fetch take"},
 		{"untracked of a ref", []edit{{specFile, "postgres: { ref: ", "postgres: { untracked: [{ path: api/x.bin }], ref: "}}, nil, "images.postgres: ref and build fields are exclusive"},
 		{"handoff bad name", []edit{{specFile, "  - name: second-site\n", "  - name: Second\n"}}, nil, "handoffs[0].name"},
 		{"handoff long name", []edit{{specFile, "  - name: second-site\n", "  - name: aaaaaaaaaaaaaaaaaaaaaaaaa\n"}}, nil, "at most 24 characters"},

@@ -83,6 +83,12 @@ func TestFetchUnpacksTheOpenTofuPackage(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "opentofu   "+e.prefix+"/notes-opentofu@"+d+"\n") {
 		t.Errorf("resolve: exit %d: %s%s", code, out, stderr)
 	}
+	// latest takes the version the channel's pointer names, not a later one published.
+	e.point(t, "stable", e.publish(t, "2.0.0", 1, "stable", func(m *release.Manifest) { m.Artifacts.OpenTofu = d }, e.signer), e.signer)
+	e.publish(t, "3.0.0", 1, "stable", func(m *release.Manifest) { m.Artifacts.OpenTofu = d }, e.signer)
+	if out, stderr, code := e.fetch(t, "latest", "opentofu", filepath.Join(t.TempDir(), "latest"), "--channel", "stable", "--key", keyFile(t, e.signer)); code != 0 || !strings.HasPrefix(out, "notes 2.0.0 (revision 1), channel stable\n") {
+		t.Errorf("latest: exit %d: %s%s", code, out, stderr)
+	}
 	again := filepath.Join(t.TempDir(), "again")
 	out, stderr, code = e.fetch(t, "2.0.0", "opentofu", again, "--key", keyFile(t, e.signer))
 	if code != 0 || !strings.Contains(out, "unpacked   "+again+"\n") || !strings.Contains(out, "signed by  "+keyID(t, e.signer.PEM)) {

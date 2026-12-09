@@ -17,7 +17,7 @@ func fetchCmd(o *options) *cobra.Command {
 	var q install.ResolveRequest
 	var ca string
 	c := &cobra.Command{
-		Use:   "fetch <prefix>/<name>-installer <version> opentofu DIR --key FILE [--key FILE]…",
+		Use:   "fetch <prefix>/<name>-installer <version>|latest opentofu DIR --key FILE [--key FILE]…",
 		Short: "Unpack a release's OpenTofu package into DIR, the release's signature checked against the keys given",
 		Args:  cobra.ExactArgs(4),
 		RunE: func(cmd *cobra.Command, args []string) error {

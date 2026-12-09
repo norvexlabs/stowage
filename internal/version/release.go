@@ -3,6 +3,7 @@ package version
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -127,6 +128,15 @@ func TemplateConflicts(channels []Channel, s Scheme, reserved []string) ([]strin
 		}
 	}
 	return out, nil
+}
+
+// CheckReservedVersion refuses a version spelled as a reserved word: `stowage resolve … latest`
+// asks for a channel's latest release, so a release spelled so could not be asked for by its name.
+func CheckReservedVersion(v string) error {
+	if slices.Contains(ReservedTags, v) {
+		return fmt.Errorf("version %s is the word stowage resolve and fetch take for a channel's latest release: give another version", v)
+	}
+	return nil
 }
 
 // VersionConflicts reports where a tag that version v writes on one channel, at revision 1 or

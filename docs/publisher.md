@@ -59,8 +59,10 @@ stowage -C <project> yank <version> --reason TEXT [--channel C] [--revision N]
 stowage -C <project> prune --channel C [<version>]    # mutable channels only
 stowage -C <project> prune --channel C --keep N      # any channel: all but its N latest and the pointer's
 stowage -C <project> releases [--channel C] [--json]
-stowage resolve <prefix>/<name>-installer <version> --key FILE [--key FILE]… [--channel C] [--revision N] [--registry-ca FILE] [--allow-yanked] [--json]   # no project
-stowage fetch <prefix>/<name>-installer <version> opentofu DIR --key FILE [--key FILE]… [--channel C] [--revision N] [--registry-ca FILE] [--allow-yanked] [--json]   # no project
+stowage resolve <prefix>/<name>-installer <version>|latest --key FILE [--key FILE]… [--channel C] [--revision N] [--registry-ca FILE] [--allow-yanked] [--json]   # no project
+stowage resolve <prefix>/<name>-installer --after V --channel C --key FILE [--key FILE]… [--registry-ca FILE] [--json]   # no project
+stowage capabilities [--json]
+stowage fetch <prefix>/<name>-installer <version>|latest opentofu DIR --key FILE [--key FILE]… [--channel C] [--revision N] [--registry-ca FILE] [--allow-yanked] [--json]   # no project
 stowage -C <project> hook install [--channel C] [--disks]       # write git's post-commit hook for this project
 stowage -C <project> hook post-commit [--channel C] [--disks]   # what that hook runs: ship a version bump in the background
 stowage --version
@@ -217,7 +219,18 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   yanked counts, refused unless `--allow-yanked`, and named `(yanked there)` in the channels the
   refusal lists; yanked on each, the yank is the refusal; on several, refused, naming them): its latest revision
   signed by a `--key` (`--revision N`: that revision alone), one not yanked before a yanked one —
-  the release `upgrade --version` would take. Each `--key` is a PEM public key file (required,
+  the release `upgrade --version` would take. `latest` as the version (with `--channel`, refused
+  without one: `which channel is not told`) takes the version the channel's pointer names, its own
+  signature checked by a `--key` (refused unsigned, and refused when the channel has no pointer:
+  `the channel C has no release in …`), then that version's latest signed revision as for any
+  version (a later revision of the pointer's version is taken); no
+  release is spelled `latest` (`ship` refuses it); `--revision` with `latest` is refused (give the
+  version to take one of its revisions). A yanked pointer is refused (`the channel C's
+  release T is yanked`: give a version), and one whose release tag no longer holds it (a yank or
+  a rebuild under way, or cut short: the next `ship` or the yank's end moves the pointer) fails,
+  exit `1`: `… a yank or a rebuild of it is under way (or was cut short); try again once it ends,
+  or give a version`. Each
+  `--key` is a PEM public key file (required,
   repeatable); no other key is trusted, the release's own included. It checks that the manifest
   is `<name>`'s, names an installer, and that the registry holds that installer by digest. It reads
   with the Docker client's login (`docker login`, `DOCKER_CONFIG`), never a secret on the command
@@ -225,7 +238,9 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   `--registry-ca`). Without `--json` it prints `<name> <version> (revision N), channel C`, then
   `installer  <prefix>/<name>-installer@sha256:…`, `opentofu   <prefix>/<name>-opentofu@sha256:…`
   (a release with an OpenTofu package), `stowage    <version>` (left out when the
-  manifest records none), `signed by  sha256:…` and, for a yanked release, `yanked     <reason>`;
+  manifest records none), `signed by  sha256:…`, for a yanked release `yanked     <reason>`, and
+  the release's section of the project's changelog after an empty line (when its manifest records
+  one);
   `--json` prints one object ([machine interface](machine-interface.md#stowage-resolve)). Exit `0`
   resolved, `3` refused, its reason and what to do on standard error: no revision signed by a key
   given, no such version (or revision) on the channel or in the repository, a version signed on several
@@ -236,7 +251,36 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   read, or one gone between two reads of it), a `--key` or `--registry-ca` file that cannot be read
   (or no `--key` at all), a `--registry-ca` that is no PEM certificate, a `--key` that is
   no public key, an argument that names no installer repository, `--revision` under 1, a test release's flag.
-- `fetch <prefix>/<name>-installer <version> opentofu DIR` unpacks a release's OpenTofu package
+- `resolve <prefix>/<name>-installer --after V --channel C` lists the releases of channel `C`
+  after version `V`, for a deploy tool telling an operator what is newer than its pin: each later
+  version once, in the order of the release scheme the manifests record (`V` itself, any revision
+  of it, and every earlier version left out; `V` need not be published), as its latest revision
+  signed by a `--key`, a revision not yanked before a yanked one — a version whose every signed
+  revision is yanked is listed, marked yanked; a version no `--key` signs is left out and decides
+  nothing (a manifest no key signs never refuses the list); a release whose scheme does not take
+  `V` (a project that changed its scheme) is left out: list after a version of its scheme; a
+  release published without an installer is listed (`fetch` takes it, `resolve` refuses it). Without
+  `--json` it prints `<name> <version> (revision N)` per release, `  yanked` after a yanked one,
+  or `<name>: nothing after V on C`; `--json` prints one object
+  ([machine interface](machine-interface.md#stowage-resolve---after)). Refused (exit `3`): no
+  `--channel` (`which channel is not told`), a `--channel` that is no channel name, a channel
+  holding no release a `--key` signs (`the channel C has no release signed by a key given (--key)
+  in …`), a `V` no signed release's scheme on the channel takes (`V: not a version of <name> by
+  the scheme of any of its signed releases on C`), a signed release with a `command` scheme
+  (`cannot be listed in order`: it orders versions with a program only the project runs), later
+  releases of several schemes (`are of several schemes …`: they have no one order; resolve a
+  version by name). Two spellings a scheme takes as one version are listed once. Failed (exit
+  `1`): `resolve`'s failures but the installer's (a signature that cannot be read fails the list:
+  the release could be one a key signs), a version argument beside `--after`, `--revision`,
+  `--allow-yanked`, and `--after` empty or `latest`.
+- `capabilities` names what this `stowage` offers a program that runs it without a project (a
+  deploy tool running `resolve` and `fetch`), one name per line (`--json`: one object, [machine
+  interface](machine-interface.md#stowage-capabilities)), so the program tests a name and never
+  compares Stowage versions; a name is added with its feature and never removed while the
+  interface's `format` stays. `release-discovery`: `resolve` takes `latest` and `--after` and gives a release's
+  changelog section, `fetch` takes `latest`. A `stowage` without the command (before 0.62.0) has
+  none of them.
+- `fetch <prefix>/<name>-installer <version>|latest opentofu DIR` unpacks a release's OpenTofu package
   (see "The OpenTofu package" below) into `DIR`, for a deploy tool that applies the product's
   roots: it takes the release exactly as `resolve` does — the same arguments and flags, the same
   `--key` trust, refusals and failures, but a release need not name an installer — then reads
@@ -448,7 +492,9 @@ release for a test run, never the project's, without editing the spec:
 | `changelog` | `[{"version", "text"}]` |
 | `ship`, `verify`, `promote` | `{"digest", "manifest"}` |
 | `releases` | `[{"digest", "manifest"}]` |
-| `resolve` | `{"format", "name", "release": {"version", "revision"}, "channel", "installer", "opentofu", "stowage_version", "signed_by", "yanked"}` ([machine interface](machine-interface.md#stowage-resolve)) |
+| `resolve` | `{"format", "name", "release": {"version", "revision"}, "channel", "installer", "opentofu", "stowage_version", "signed_by", "yanked", "changelog"}` ([machine interface](machine-interface.md#stowage-resolve)) |
+| `resolve --after` | `{"format", "name", "channel", "after", "releases": [{"version", "revision", "yanked", "changelog"}]}` ([machine interface](machine-interface.md#stowage-resolve---after)) |
+| `capabilities` | `{"format", "stowage_version", "capabilities"}` ([machine interface](machine-interface.md#stowage-capabilities)) |
 | `fetch` | `{"format", "name", "release": {"version", "revision"}, "channel", "opentofu", "dir", "signed_by", "yanked"}` ([machine interface](machine-interface.md#stowage-fetch)) |
 
 The release manifest (artifact type `application/vnd.stowage.release.v1+json`) holds:

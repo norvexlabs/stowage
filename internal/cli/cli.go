@@ -184,7 +184,7 @@ func newRoot(o *options) *cobra.Command {
 	pf.StringSliceVar(&o.test.Shapes, "shapes", nil, "a test release: only these shapes (docker, kubernetes, kairos)")
 	pf.StringVar(&o.test.Push, "test-push", "", "a test release: publish with this account, USER:ENV (the variable holding its password), never the project's token")
 	pf.StringVar(&o.test.Pull, "test-pull", "", "a test release: the pull account its installers carry, USER:ENV, or none; never the project's")
-	root.AddCommand(lintCmd(o), versionCmd(o), changelogCmd(o), planCmd(o), lockCmd(o), hookCmd(o),
+	root.AddCommand(lintCmd(o), versionCmd(o), capabilitiesCmd(o), changelogCmd(o), planCmd(o), lockCmd(o), hookCmd(o),
 		shipCmd(o), verifyCmd(o), auditCmd(o), sbomCmd(o), promoteCmd(o), yankCmd(o), pruneCmd(o), releasesCmd(o), resolveCmd(o), fetchCmd(o), openTofuCmd(o))
 	return root
 }

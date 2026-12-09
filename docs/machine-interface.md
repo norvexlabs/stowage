@@ -16,6 +16,8 @@ share; each shape's own fields and verbs are on its page:
 | `updates --json` on Docker and Kubernetes (the VM's object, `follows` theirs alone) | [below](#updates---json) |
 | `kit create --json` on every shape: a kit issued as one JSON object, no file | [kits.md](kits.md) |
 | `stowage resolve --json` — a version to its installer's digest, its signature checked, with no project and no install | [below](#stowage-resolve) |
+| `stowage resolve --after V --json` — a channel's releases after a version, signed, in the scheme's order | [below](#stowage-resolve---after) |
+| `stowage capabilities --json` — what the stowage command offers a program, by name | [below](#stowage-capabilities) |
 | `stowage fetch … opentofu DIR --json` — a release's OpenTofu package unpacked, by the digest its signed release artifact names | [below](#stowage-fetch) |
 | A backup streamed out (`backup run --output`, `backup export`) and given back (`restore --input`) | [below](#a-backup-streamed-out) |
 | A secrets file's `export: true`: whether `--secrets` makes the install made again, read before it runs | [below](#a-secrets-files-export-mark) |
@@ -34,7 +36,7 @@ These objects are also files, made from the installer's own types by its tests, 
 differ from what this release prints, indentation included:
 [internal/install/testdata/machine/](../internal/install/testdata/machine/) — `describe`,
 `status-docker`, `status-k8s`, `status-vm`, `status-refused`, `result` (the verbs' `--json`),
-`updates`, `resolve`, `fetch`, `vm-seed`, `vm-seed-disk-only` (`vm seed --json --disk-only`),
+`updates`, `resolve`, `resolve-after`, `capabilities` (`stowage capabilities --json`), `fetch`, `vm-seed`, `vm-seed-disk-only` (`vm seed --json --disk-only`),
 `vm-host-key`, `vm-vsphere-power`, `kit-create`, `health`, `schema`, and the VM's `vm-ssh-allow` (`ssh-allow --json`),
 `vm-network` (`network --json`), `vm-ps` (`ps --json`), `vm-event` (one line of `events --json`,
 compact, as each entry is printed), `backup-status`, `backup-settings` and `backup-list`
@@ -301,7 +303,7 @@ real `describe --json`, of [examples/full](../examples/full), is
 
 ## stowage resolve
 
-- `stowage resolve <prefix>/<name>-installer <version> --key FILE [--key FILE]… [--channel C]
+- `stowage resolve <prefix>/<name>-installer <version>|latest --key FILE [--key FILE]… [--channel C]
   [--revision N] [--registry-ca FILE] [--allow-yanked] --json` is the publisher's
   ([publisher](publisher.md)), for a program that pins releases before anything runs them (a
   deploy tool writing an OpenTofu root, a CI job): it reads the registry alone, with no project's
@@ -316,11 +318,13 @@ real `describe --json`, of [examples/full](../examples/full), is
     "opentofu": "ghcr.io/acme/notes/notes-opentofu@sha256:…",
     "stowage_version": "0.57.0",
     "signed_by": "sha256:…",
-    "yanked": false
+    "yanked": false,
+    "changelog": "### Added\n- …\n"
   }
   ```
   `format` is the interface's version, as `describe`'s; `name` the project; `release` the release
-  found: `<version>`'s latest revision on the channel signed by a `--key` (`--revision N`: that
+  found (`latest`, with `--channel` alone: the version the channel's pointer names, the pointer's
+  signature checked, then as any version): `<version>`'s latest revision on the channel signed by a `--key` (`--revision N`: that
   one), a revision not yanked before a yanked one, as `upgrade --version` takes it; `channel`
   `--channel`, else the one channel holding such a release (a copy no `--key` signs counts
   nowhere; a signed one yanked counts, refused unless `--allow-yanked`, and named
@@ -335,21 +339,63 @@ real `describe --json`, of [examples/full](../examples/full), is
   DER public key (SubjectPublicKeyInfo) of the `--key` whose signature the release carries — what
   `openssl pkey -pubin -in FILE -outform DER | sha256sum` prints of that file —, so a program
   tells which of its keys signed; `yanked` `true` only with `--allow-yanked`, which resolves a
-  yanked release instead of refusing it. Each `--key` is the only trust: the keys a release
+  yanked release instead of refusing it; `changelog` the release's section of the project's
+  changelog, as its signed manifest records it, left out when it records none (a `stowage` before
+  0.62.0 never gives it: test `release-discovery` in `stowage capabilities`). Each `--key` is the only trust: the keys a release
   carries are not read. Exit `0` resolved; `3` refused, the reason and what to do on standard
   error and no object (no revision signed by a key given, no such version or revision on the
-  channel or in the repository, a version signed on several channels without `--channel`, a
+  channel or in the repository, `latest` without `--channel`, a channel without a pointer, a
+  pointer no key given signs, a yanked pointer, `--revision` with `latest`, a version signed on several channels without `--channel`, a
   `--channel` that is no channel name, a version no scheme of the repository's releases takes, a yanked release without `--allow-yanked`, a release published
   without an installer); `1` failed (the registry not read, a release manifest of the repository
   that does not decode (from a newer Stowage: resolve with that one), the installer not in the registry, a signature that could not be checked (a referrer not
-  read, or one gone between two reads of it), a `--key` or `--registry-ca` file that cannot be read
+  read, or one gone between two reads of it), a pointer its release's tag no longer holds (a yank or a
+  rebuild under way: try again once it ends), a pointer naming another project's or channel's release, a `--key` or `--registry-ca` file that cannot be read
   (or no `--key` at all), a `--registry-ca` that is no PEM certificate, a key file that is no public key, an
   argument that names no installer repository, `--revision` under 1, a test release's flag:
   `--test-*` or `--shapes`).
 
+## stowage resolve --after
+
+- `stowage resolve <prefix>/<name>-installer --after V --channel C --key FILE [--key FILE]…
+  [--registry-ca FILE] --json` lists, for a deploy tool, what is newer than the release it pins
+  (see `resolve --after` in [publisher](publisher.md)): one object, nothing else on standard
+  output:
+  ```json
+  {
+    "format": 1,
+    "name": "notes",
+    "channel": "stable",
+    "after": "1.0.0",
+    "releases": [
+      { "version": "1.2.0", "revision": 2, "yanked": false, "changelog": "### Fixed\n- …\n" },
+      { "version": "1.3.0", "revision": 1, "yanked": true }
+    ]
+  }
+  ```
+  `after` is `V` as given; `releases` the channel's versions after `V` in the release scheme's
+  order (`[]` when none), each its latest revision signed by a `--key`, not yanked before yanked:
+  `yanked` `true` when every signed revision is; `changelog` as `resolve`'s, left out when none. A
+  release a deploy tool picks from the list is then taken with `resolve` (or `fetch`) by its
+  version, as any (a release published without an installer is listed: `fetch` takes it,
+  `resolve` refuses it). Exit `0` listed; `3` refused, `1` failed, as [publisher](publisher.md) lists.
+
+## stowage capabilities
+
+- `stowage capabilities --json` names what the `stowage` command offers a program running it
+  without a project:
+  ```json
+  { "format": 1, "stowage_version": "0.62.0", "capabilities": ["release-discovery"] }
+  ```
+  `stowage_version` this `stowage`'s version; `capabilities` sorted names, added with their feature
+  and never removed while `format` stays — a program tests a name and never orders Stowage
+  versions: `release-discovery` (`resolve` takes `latest` and `--after` and gives `changelog`;
+  `fetch` takes `latest`). A `stowage` before 0.62.0 has no `capabilities` command (it fails, exit
+  `1`): none of them. Exit `0`.
+
 ## stowage fetch
 
-- `stowage fetch <prefix>/<name>-installer <version> opentofu DIR --key FILE [--key FILE]…
+- `stowage fetch <prefix>/<name>-installer <version>|latest opentofu DIR --key FILE [--key FILE]…
   [--channel C] [--revision N] [--registry-ca FILE] [--allow-yanked] --json` is the publisher's
   ([publisher](publisher.md)), for a deploy tool that applies a product's OpenTofu roots: it
   takes the release exactly as `stowage resolve` does (the same arguments, flags, refusals and

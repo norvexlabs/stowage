@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/sigstore/sigstore/pkg/cryptoutils"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/norvexlabs/stowage/internal/lint"
 	"github.com/norvexlabs/stowage/internal/registry"
@@ -39,9 +41,16 @@ type Resolution struct {
 	// SignedBy is the KeyID of the given key whose signature the release carries.
 	SignedBy string `json:"signed_by"`
 	Yanked   bool   `json:"yanked"`
+	// Changelog is the release's section of the project's changelog, as its signed manifest
+	// records it; left out when it records none.
+	Changelog string `json:"changelog,omitempty"`
 	// YankReason is the yank's reason, for the text output; never in the JSON.
 	YankReason string `json:"-"`
 }
+
+// Latest is the version word that asks for the release of the channel's pointer: no release is
+// spelled so (version.ReservedTags).
+const Latest = "latest"
 
 // ResolveRequest is what `stowage resolve` asks: the installer repository <prefix>/<name>-installer,
 // a version, its channel (empty: the one channel holding it), its revision (0: the latest), the PEM
@@ -126,7 +135,7 @@ func Resolve(ctx context.Context, c *registry.Client, q ResolveRequest) (*Resolu
 		return nil, err
 	}
 	res := &Resolution{Format: MachineFormat, Name: r.name, Release: Version{m.ProjectVersion, m.Revision}, Channel: r.channel,
-		Installer: ref.String(), StowageVersion: m.StowageVersion, SignedBy: by, Yanked: m.Yanked != nil}
+		Installer: ref.String(), StowageVersion: m.StowageVersion, SignedBy: by, Yanked: m.Yanked != nil, Changelog: m.Changelog.Project}
 	if m.Artifacts.OpenTofu != "" {
 		res.OpenTofu = r.prefix + "/" + r.name + openTofuSuffix + "@" + m.Artifacts.OpenTofu
 	}
@@ -161,17 +170,24 @@ func resolveRelease(ctx context.Context, c *registry.Client, q ResolveRequest) (
 	if q.Channel != "" && !lint.ChannelName(q.Channel) {
 		return nil, refuse("give --channel a channel name (lower-case letters, digits and -)", "--channel %q is not a channel name", q.Channel)
 	}
+	who := keysGiven(name)
+	if q.Version == Latest && q.Revision > 0 {
+		return nil, refuse("give the version instead of "+Latest+" to take one of its revisions", "--revision %d with %s: the latest is its version's latest revision", q.Revision, Latest)
+	}
+	if q.Version == Latest {
+		// The pointer before the listing: a release is tagged before a pointer moves to it, so
+		// the listing that follows holds the version the pointer names.
+		if q.Version, err = pointerVersion(ctx, c, prefix, name, q.Channel, trust, who); err != nil {
+			return nil, err
+		}
+	}
 	read, err := readChannel(ctx, c, prefix, name, q.Channel)
 	if err != nil {
 		return nil, err
 	}
-	if err := read.failed(); err != nil {
-		if f, ok := errors.AsType[foreignManifest](err); ok {
-			return nil, fmt.Errorf("release manifest %s could not be read (from a newer Stowage? resolve with the stowage that published it): %w", f.tag, f.err)
-		}
+	if err := readFailed(read); err != nil {
 		return nil, err
 	}
-	who := trustee{"a key given (--key)", "give --key a public key " + name + " signs its releases with (one its project lists in signing.public_keys), or choose a release it signs"}
 	channel, p, err := read.resolve(ctx, c, name, q, trust, who)
 	if err != nil {
 		return nil, err
@@ -180,6 +196,61 @@ func resolveRelease(ctx context.Context, c *registry.Client, q ResolveRequest) (
 		return nil, yankRefusal(name, m, channel, q.Revision)
 	}
 	return &resolved{prefix: prefix, name: name, channel: channel, read: read, p: p}, nil
+}
+
+// keysGiven is how a refusal for want of a signature names the keys `resolve --key` gives, and
+// its fix.
+func keysGiven(name string) trustee {
+	return trustee{"a key given (--key)", "give --key a public key " + name + " signs its releases with (one its project lists in signing.public_keys), or choose a release it signs"}
+}
+
+// readFailed is the first error a read of the release repository ended with, a manifest from a
+// newer Stowage named so.
+func readFailed(read *channelRead) error { return resolveReadErr(read.failed()) }
+
+// resolveReadErr is err, a release manifest from a newer Stowage named so for `resolve`.
+func resolveReadErr(err error) error {
+	if f, ok := errors.AsType[foreignManifest](err); ok {
+		return fmt.Errorf("release manifest %s could not be read (from a newer Stowage? resolve with the stowage that published it): %w", f.tag, f.err)
+	}
+	return err
+}
+
+// pointerVersion is the version of the release channel's pointer names, its signature checked:
+// `latest`, read as an install's `updates` reads a pointer (channelTarget): a yanked pointer is
+// refused, and one its release's tag no longer holds (a yank or a rebuild under way) fails, to try
+// again. The version's latest revision is then picked as any version's is.
+func pointerVersion(ctx context.Context, c *registry.Client, prefix, name, channel string, trust *sigverify.Verifier, who trustee) (string, error) {
+	if channel == "" {
+		return "", refuse("add --channel: "+Latest+" is a channel's latest release", "%s %s: which channel is not told", name, Latest)
+	}
+	repo, err := c.Repo(prefix + "/" + name + "-release")
+	if err != nil {
+		return "", err
+	}
+	m, d, err := readRelease(ctx, c, repo.String(), channel)
+	if err != nil {
+		return "", resolveReadErr(err)
+	}
+	if m == nil {
+		return "", refuse("choose a channel "+name+" publishes on", "the channel %s has no release in %s", channel, repo)
+	}
+	if err := verifySigned(ctx, c, repo, d, m, trust, who); err != nil {
+		return "", err
+	}
+	if m.Name != name || m.Channel != channel {
+		return "", fmt.Errorf("the channel %s's pointer in %s names %s's release on %s, not %s's on %s", channel, repo, m.Name, m.Channel, name, channel)
+	}
+	if m.Yanked != nil {
+		return "", refuse("give a version instead of "+Latest+": the channel's latest is yanked", "the channel %s's release %s is yanked: %s", channel, m.Tag, m.Yanked.Reason)
+	}
+	switch tm, td, err := readRelease(ctx, c, repo.String(), m.Tag); {
+	case err != nil:
+		return "", resolveReadErr(err)
+	case tm == nil || td != d:
+		return "", fmt.Errorf("the channel %s's pointer names %s, which its tag no longer holds: a yank or a rebuild of it is under way (or was cut short); try again once it ends, or give a version", channel, m.Tag)
+	}
+	return m.ProjectVersion, nil
 }
 
 // signedBy is the KeyID of the given key whose signature the release picked carries.
@@ -335,4 +406,154 @@ func (r *channelRead) schemeRefuses(name, v string) error {
 		return nil
 	}
 	return refused
+}
+
+// ReleaseList is `stowage resolve --after V --json`: the releases of a channel after version V,
+// in the order of the release scheme, each its version's latest revision signed by a key given.
+type ReleaseList struct {
+	Format   int             `json:"format"` // MachineFormat
+	Name     string          `json:"name"`
+	Channel  string          `json:"channel"`
+	After    string          `json:"after"`
+	Releases []ListedRelease `json:"releases"`
+}
+
+// ListedRelease is one release of a ReleaseList.
+type ListedRelease struct {
+	Version  string `json:"version"`
+	Revision int    `json:"revision"`
+	// Yanked is true when no revision of the version signed by a key given is live.
+	Yanked bool `json:"yanked"`
+	// Changelog is the release's section of the project's changelog; left out when none.
+	Changelog string `json:"changelog,omitempty"`
+}
+
+// ResolveAfter lists the releases on q.Channel after version q.Version, by the scheme the
+// releases record: each later version once, as its latest revision signed by a key q.Keys
+// holds, a revision not yanked before a yanked one (listed, marked yanked). A version no key
+// given signs is left out and decides nothing, as resolve passes it over; a signed release whose
+// scheme does not take q.Version is left out. It refuses (Refused) no channel, a channel that is
+// no channel name or holds no signed release, a version no release's scheme takes, and a signed
+// release of a `command` scheme, which orders versions with a program only a project runs; the
+// failures are Resolve's.
+func ResolveAfter(ctx context.Context, c *registry.Client, q ResolveRequest) (*ReleaseList, error) {
+	prefix, name, err := SplitInstaller(q.Installer)
+	if err != nil {
+		return nil, err
+	}
+	if len(q.Keys) == 0 {
+		return nil, errors.New("no key to check the release's signature with")
+	}
+	trust, err := sigverify.New(q.Keys)
+	if err != nil {
+		return nil, err
+	}
+	if q.Version == Latest {
+		return nil, refuse("give the version the list starts after", "--after %s: %s is no version", Latest, Latest)
+	}
+	if q.Channel == "" {
+		return nil, refuse("add --channel: --after lists one channel's releases", "%s --after %s: which channel is not told", name, q.Version)
+	}
+	if !lint.ChannelName(q.Channel) {
+		return nil, refuse("give --channel a channel name (lower-case letters, digits and -)", "--channel %q is not a channel name", q.Channel)
+	}
+	read, err := readChannel(ctx, c, prefix, name, q.Channel)
+	if err != nil {
+		return nil, err
+	}
+	if err := readFailed(read); err != nil {
+		return nil, err
+	}
+	// Each version of the channel once (by spelling: pick takes a scheme's equal spellings), its
+	// latest revision signed by a key given; a manifest no key signs decides nothing, a refusal
+	// included.
+	var versions []string
+	for i, t := range read.tags {
+		if m := read.ms[i]; m != nil && m.Name == name && m.Tag == t && m.Channel == q.Channel && !slices.Contains(versions, m.ProjectVersion) {
+			versions = append(versions, m.ProjectVersion)
+		}
+	}
+	picks := make([]*release.Manifest, len(versions))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(readers)
+	for i, v := range versions {
+		g.Go(func() error {
+			p, err := read.pick(gctx, c, name, q.Channel, v, 0, trust, keysGiven(name), func(string, ...any) {})
+			if _, ok := Refusal(err); ok {
+				return nil // no revision signed by a key given
+			}
+			if err == nil {
+				picks[i] = p.m
+			}
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	// One release per version: two spellings a scheme takes as equal pick one each.
+	var signed []*release.Manifest
+	for _, m := range picks {
+		if m != nil && !slices.ContainsFunc(signed, func(o *release.Manifest) bool { return o.Tag == m.Tag || isVersion(o, m.ProjectVersion) }) {
+			signed = append(signed, m)
+		}
+	}
+	if len(signed) == 0 {
+		return nil, refuse("choose a channel "+name+" publishes on", "the channel %s has no release signed by a key given (--key) in %s", q.Channel, read.repo)
+	}
+	// The signed releases after V by each one's scheme; one whose scheme does not take V (a
+	// project that changed its scheme) is left out, as it cannot be ordered against V, and V no
+	// signed release's scheme takes is refused.
+	var later []*release.Manifest
+	taken := false
+	for _, m := range signed {
+		s, err := scheme(m)
+		if err != nil {
+			return nil, err
+		}
+		if s == nil {
+			return nil, refuse("resolve a version by name: "+m.Tag+"'s scheme orders versions with a command its project runs", "%s's releases on %s cannot be listed in order", name, q.Channel)
+		}
+		if err := s.Validate(q.Version); err != nil {
+			continue
+		}
+		taken = true
+		if cmpv, err := s.Compare(q.Version, m.ProjectVersion); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Tag, err)
+		} else if cmpv < 0 {
+			later = append(later, m)
+		}
+	}
+	if !taken {
+		return nil, refuse("give --after a version "+name+"'s releases on "+q.Channel+" spell", "%s: not a version of %s by the scheme of any of its signed releases on %s", q.Version, name, q.Channel)
+	}
+	// One order: releases of several schemes (a project that changed its scheme) have none.
+	for _, m := range later[min(1, len(later)):] {
+		if !reflect.DeepEqual(m.Scheme, later[0].Scheme) {
+			return nil, refuse("resolve a version by name: the project changed its scheme", "%s's releases after %s on %s are of several schemes (%s and %s): they have no one order", name, q.Version, q.Channel, later[0].Tag, m.Tag)
+		}
+	}
+	list := &ReleaseList{Format: MachineFormat, Name: name, Channel: q.Channel, After: q.Version, Releases: []ListedRelease{}}
+	if len(later) > 0 {
+		s, err := scheme(later[0])
+		if err != nil {
+			return nil, err
+		}
+		var sortErr error
+		slices.SortStableFunc(later, func(a, b *release.Manifest) int {
+			r, err := s.Compare(a.ProjectVersion, b.ProjectVersion)
+			if err != nil {
+				sortErr = cmp.Or(sortErr, fmt.Errorf("%s and %s: %w", a.Tag, b.Tag, err))
+			}
+			return r
+		})
+		if sortErr != nil {
+			return nil, sortErr
+		}
+	}
+	picks = later
+	for _, m := range picks {
+		list.Releases = append(list.Releases, ListedRelease{Version: m.ProjectVersion, Revision: m.Revision, Yanked: m.Yanked != nil, Changelog: m.Changelog.Project})
+	}
+	return list, nil
 }

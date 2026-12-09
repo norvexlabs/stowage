@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "name": "name",
+  "channel": "channel",
+  "after": "after",
+  "releases": [
+    {
+      "version": "version",
+      "revision": 1,
+      "yanked": true,
+      "changelog": "changelog"
+    }
+  ]
+}

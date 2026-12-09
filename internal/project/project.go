@@ -96,5 +96,8 @@ func (p *Project) CheckTags(v string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := version.CheckReservedVersion(v); err != nil {
+		more = append(more, err.Error())
+	}
 	return append(conflicts, more...), nil
 }

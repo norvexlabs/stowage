@@ -226,8 +226,9 @@ Every command, verb and flag is described in the reference page each line links.
 | `lock [--update]` | pins this Stowage in `stowage.lock` |
 | `ship` | builds what changed, pushes it by digest, signs it, audits it (a project that signs), moves the channel's pointer; `--disks` the VM's disks |
 | `verify`, `releases` | a published release and its signatures; the releases of a channel |
-| `resolve <prefix>/<name>-installer <version> --key FILE` | a version to its installer's digest, its signature checked against the keys given; no project, no install |
-| `fetch <prefix>/<name>-installer <version> opentofu DIR --key FILE` | a release's OpenTofu package (the project's roots, `opentofu` in the spec) unpacked into `DIR`, the release's signature checked; no project, no install |
+| `resolve <prefix>/<name>-installer <version>\|latest --key FILE` | a version (or the channel's latest) to its installer's digest and its changelog section, its signature checked against the keys given; `--after V --channel C`: the channel's releases after V, in the scheme's order; no project, no install |
+| `capabilities [--json]` | names what this stowage offers a program running it (`release-discovery`), so a deploy tool tests a name, never a version |
+| `fetch <prefix>/<name>-installer <version>\|latest opentofu DIR --key FILE` | a release's OpenTofu package (the project's roots, `opentofu` in the spec) unpacked into `DIR`, the release's signature checked; no project, no install |
 | `opentofu push DIR <host>/<repository>:<tag>` | a directory that is no project (an OpenTofu module's repository) pushed as the OpenTofu module package `opentofu.modules` pins; prints its reference by digest |
 | `audit`, `sbom export` | a release's SBOMs scanned; the SBOMs, verified, as files |
 | `promote`, `yank`, `prune` | re-tag a release onto another channel; withdraw one; drop old ones |
