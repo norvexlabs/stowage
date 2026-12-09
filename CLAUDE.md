@@ -303,6 +303,16 @@ asks for one:
   reads updates `internal/graph` and its tests together.
 - **Determinism**: iterate maps through sorted keys wherever order reaches output or a digest.
 - **The registry is the single deployment point**: nothing reaches an operator except through it.
+- **A release is run by the installer it carries; a binary frozen at creation runs creation
+  steps only.** Every operation on an install is performed by the release it acts on (Docker: the
+  kept `<dir>/<short>-stow`, replaced by each upgrade; the VM: its own installer, over SSH;
+  Kubernetes: the installer of the release the cluster runs, fetched by the digest it records),
+  or by tooling that depends on no release. The seed's `ctl_path` (the creating release's
+  installer, on the operator's machine) serves the create alone: no step that outlives it — power,
+  a destroy-time step, a kit taken by a running box — reads it. A hypervisor operation (create,
+  power, stop before a destroy) needs the hypervisor alone: no registry, no release, no SSH to the
+  guest; the hypervisor's own provider does it where it can, the OpenTofu provider natively where
+  it cannot, each such gap documented with the upstream limit that justifies it.
 - **Stowage knows no project.** Projects depend on Stowage, never the reverse: no project name,
   path or behaviour appears in code, docs, examples or tests. Examples are fictional
   (`examples/minimal`, `examples/full`).
