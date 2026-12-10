@@ -161,11 +161,6 @@ Chrome may move its date earlier. The leaf's own curve is not concerned.
    distrust. A pool with CAs added may not. Check the registry client's pool (system pool plus a
    `--ca`), the install check's chain read, and the provider's fetch, then state in the docs what
    each does from 2027-02-23.
-9. **The data partition sealed by the TPM: check swtpm first.** Before the Should item
-    "Encrypted data on the Kairos shape" is called blocked by hardware, run libvirt with swtpm in
-    `test/libvirtd`. If kcrypt seals and unseals there, that item becomes this Must. If not, it
-    goes under Blocked with what unblocks it.
-
 ### Blocked — upstream or accounts
 
 1. **Cloud images on AWS and Azure**: `ship` registers the `cloud_publish` images through
