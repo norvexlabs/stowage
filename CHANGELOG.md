@@ -3,6 +3,15 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.64.0]
+
+### Added
+
+- A list of age keys holding no post-quantum one is warned about, never refused: by `secrets
+  export` (every shape), by `backup config` and `backup status` each time they show the
+  recipients, and in the log of every backup encrypted to it (a scheduled one's journal too). What it encrypts can be kept today and opened by a quantum computer later; make
+  post-quantum keys with `age-keygen -pq` and give those (`age1pq1…`).
+
 ## [0.63.0] - 2026-12-10
 
 ### Removed

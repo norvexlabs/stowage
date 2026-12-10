@@ -385,6 +385,21 @@ func (in *Installer) fitExport(mode string) {
 // key starts age1 and not this.
 const pqRecipientPrefix = "age1pq1"
 
+// classicRecipientsWarning is said wherever a list of age keys holding no post-quantum one is
+// given or shown (what names what it encrypts): a copy taken today opens to a quantum computer
+// later. A warning, never a refusal: the keys an operator holds decide. Empty for any other list.
+func classicRecipientsWarning(list []string, what string) string {
+	if len(list) == 0 {
+		return ""
+	}
+	for _, s := range list {
+		if strings.HasPrefix(s, pqRecipientPrefix) {
+			return ""
+		}
+	}
+	return fmt.Sprintf("warning: %s encrypted to classic age keys alone (age1…): a copy taken today opens to a quantum computer later; give post-quantum keys instead (age-keygen -pq makes one, age1pq1…)", what)
+}
+
 // maxRecipientLen bounds one recipient, in bytes: a post-quantum key is 1959, a classic one 62.
 const maxRecipientLen = 2048
 

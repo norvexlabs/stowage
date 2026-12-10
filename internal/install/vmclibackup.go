@@ -42,6 +42,7 @@ func backupCommand(c *hostClient, name string, stdout, stderr io.Writer) *cobra.
 			if err := c.do(cmd.Context(), http.MethodGet, "/v1/backup/status", nil, &st); err != nil {
 				return err
 			}
+			warnClassicBackups(stderr, st.Settings)
 			if asJSON {
 				return printJSON(stdout, st)
 			}
@@ -138,6 +139,7 @@ func backupCommand(c *hostClient, name string, stdout, stderr io.Writer) *cobra.
 					return err
 				}
 			}
+			warnClassicBackups(stderr, s)
 			if asJSON {
 				return printJSON(stdout, s)
 			}
@@ -323,6 +325,14 @@ func backupCommand(c *hostClient, name string, stdout, stderr io.Writer) *cobra.
 	vf.StringArrayVar(&vRecipients, "recipient", nil, "try these age public keys (repeatable)")
 	root.AddCommand(status, config, runCmd, list, verify, export)
 	return root
+}
+
+// warnClassicBackups says, on w, that the settings s shows encrypt to classic age keys alone:
+// `backup status` and `backup config` show them, the backup job's log says it again.
+func warnClassicBackups(w io.Writer, s BackupSettings) {
+	if m := classicRecipientsWarning(s.Recipients, "backups are"); m != "" {
+		fmt.Fprintln(w, m)
+	}
 }
 
 func printBackupSettings(w io.Writer, ctl string, s BackupSettings) {

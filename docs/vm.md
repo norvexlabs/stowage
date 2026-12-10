@@ -1413,7 +1413,10 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   `backup config` and its JSON say only that it is set), `recipients` (1 to 16 age public keys,
   `age1…`, X25519 or post-quantum `age1pq1…`, at most 2048 bytes each, one per flag, never
   both in one list: refused when
-  given, naming the classic keys to replace; given, they replace the list. To move to
+  given, naming the classic keys to replace; given, they replace the list. A list holding no post-quantum key is warned about on standard error, never refused (`warning: … encrypted to classic age keys alone (age1…): a copy taken today opens to a quantum computer later; give post-quantum keys instead (age-keygen -pq makes one, age1pq1…)`) — by `backup config` and `backup status`
+  each time they show them, and in the log of every backup encrypted to such a list (`warning:
+  this backup is encrypted to classic age keys alone …`: the run's output, the timer's journal),
+  `backup run --output`'s own `--recipient`s among them. To move to
   post-quantum keys: `age-keygen -pq`, then `backup config --recipient age1pq1…`; the archives
   written before stay readable with the old identity, so keep it, and give `restore` both
   identities in one file, which reads an archive of either kind), `retention_days`

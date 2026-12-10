@@ -702,7 +702,7 @@ refusal is the verb's Result.
   `age1pq1…` keys, from `age-keygen` or `age-keygen -pq`, at most 2048 bytes each, never both
   in one list: refused, naming the classic keys to replace; a refused key shows only when it
   starts `age1`, by its first 16 bytes, and anything else, an identity pasted by mistake among
-  them, by its place and length alone) writes the install's secrets for a
+  them, by its place and length alone; a list holding no post-quantum key is warned about on standard error, never refused (`warning: … encrypted to classic age keys alone (age1…): a copy taken today opens to a quantum computer later; give post-quantum keys instead (age-keygen -pq makes one, age1pq1…)`)) writes the install's secrets for a
   disaster recovery: the generated ones (a rotated secret's `KEY_NEXT` and `KEY_PREVIOUS` with
   them), the secret inputs (the Cloudflare token among them), what the provision hook returned
   (`provision.env`) and, for an install in the `internal` TLS mode, the front's local CA (its

@@ -344,7 +344,7 @@ the current directory. A release with no chart (published without the shape) is 
   (or `KEY_ACCEPTED`, the one of them that holds a value, as on Docker; the Secret holds the three)
   to the pods that check the value.
 - `secrets export --recipient age1…` (repeatable, 1 to 16 keys, classic `age1…` or post-quantum
-  `age1pq1…`, never both in one list, as on Docker; `-o FILE`, default
+  `age1pq1…`, never both in one list, classic keys alone warned about, as on Docker; `-o FILE`, default
   `<name>-secrets.age`, 0600, never over a file; `-` for standard output) writes the release's
   secrets for a disaster recovery in the format of the Docker shape's `secrets export` (see
   `secrets export` in [installer](installer.md)), encrypted to those age public keys and

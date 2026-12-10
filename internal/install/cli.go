@@ -452,7 +452,7 @@ func newCommandOn(platform string, r *Release, self string, stdout, stderr io.Wr
 			return in.SetSecret(cmd.Context(), key, value)
 		}
 	}
-	root.AddCommand(secretsCommand(name, func(args string) string { return in.secretsCmd(onDocker, args) }, stdout, func(c *cobra.Command) { dirFlag(c) }, rotate, passes, replaces, set, in.checkSetValue, terminal, func(_ *cobra.Command, recipients []string) ([]byte, error) {
+	root.AddCommand(secretsCommand(name, func(args string) string { return in.secretsCmd(onDocker, args) }, stdout, stderr, func(c *cobra.Command) { dirFlag(c) }, rotate, passes, replaces, set, in.checkSetValue, terminal, func(_ *cobra.Command, recipients []string) ([]byte, error) {
 		if err := prepare(); err != nil {
 			return nil, err
 		}
@@ -781,7 +781,7 @@ func k8sCommand(in *Installer, o *Options, prepare func() error, terminal func(b
 		err = run(cmd, 0, false, func(ctx context.Context) error { raw, err = in.K8sExportSecrets(ctx, recipients); return err })
 		return raw, err
 	}
-	k.AddCommand(secretsCommand(in.R.Spec.Name, func(args string) string { return in.secretsCmd(onK8s, args) }, o.Out, func(c *cobra.Command) {
+	k.AddCommand(secretsCommand(in.R.Spec.Name, func(args string) string { return in.secretsCmd(onK8s, args) }, o.Out, o.Log, func(c *cobra.Command) {
 		if c.Name() == "rotate" {
 			c.Flags().DurationVar(&rotateTimeout, "timeout", 6*time.Minute, "how long kubectl waits for each restarted workload to be ready")
 		}
@@ -928,7 +928,7 @@ func pipedInput(f *os.File) bool {
 // terminal when it is one) recorded by set (none without it), and `export`, the secrets export
 // returns written where --output says (none without it); flags adds the shape's own flags to each.
 // Its help names the verbs it has alone.
-func secretsCommand(name string, cmdFor func(args string) string, stdout io.Writer, flags func(*cobra.Command), rotate func(cmd *cobra.Command, key, pass string, confirm func() error) error, passes bool, replaces func(key string) bool,
+func secretsCommand(name string, cmdFor func(args string) string, stdout, stderr io.Writer, flags func(*cobra.Command), rotate func(cmd *cobra.Command, key, pass string, confirm func() error) error, passes bool, replaces func(key string) bool,
 	set func(cmd *cobra.Command, key, value string) error, check func(key, value string) error, terminal func(accessible bool) Prompter,
 	export func(cmd *cobra.Command, recipients []string) ([]byte, error), show func(cmd *cobra.Command, key string) (string, error)) *cobra.Command {
 	var verbs []string
@@ -1060,8 +1060,16 @@ func secretsCommand(name string, cmdFor func(args string) string, stdout io.Writ
 				if err != nil {
 					return err
 				}
+				// Once the file is written: a refused export warns of nothing.
+				warn := func() {
+					if w := classicRecipientsWarning(recipients, "the secrets file is"); w != "" {
+						fmt.Fprintln(stderr, w)
+					}
+				}
 				if output == "-" {
-					_, err = stdout.Write(raw)
+					if _, err = stdout.Write(raw); err == nil {
+						warn()
+					}
 					return err
 				}
 				f, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -1076,6 +1084,7 @@ func secretsCommand(name string, cmdFor func(args string) string, stdout io.Writ
 					return err
 				}
 				fmt.Fprintf(stdout, "wrote %s, encrypted to %d key(s): keep it off this machine\n", output, len(recipients))
+				warn()
 				return nil
 			},
 		}

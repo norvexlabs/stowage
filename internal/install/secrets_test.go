@@ -513,3 +513,56 @@ func TestAnIdentityGivenAsARecipientIsNotEchoed(t *testing.T) {
 		}
 	}
 }
+
+// A list of classic age keys alone is warned about on standard error, naming age-keygen -pq: the
+// file a copy taken today holds opens to a quantum computer later. Post-quantum keys are not, and
+// the warning never reaches standard output, which `-o -` gives the file.
+func TestASecretsExportToClassicKeysAloneIsWarned(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	if err := e.install(nil); err != nil {
+		t.Fatal(err)
+	}
+	classic, _ := age.GenerateX25519Identity()
+	pq, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(key string) (string, string) {
+		var o, l bytes.Buffer
+		cmd := newCommand(e.r, e.self, &o, &l, K8sOptions{}, func(bool) Prompter { return nil })
+		cmd.SetArgs([]string{"secrets", "export", "--recipient", key, "-o", "-", "--dir", e.dir})
+		if err := cmd.ExecuteContext(context.Background()); err != nil {
+			t.Fatalf("%v\n%s", err, l.String())
+		}
+		return o.String(), l.String()
+	}
+	out, errs := run(classic.Recipient().String())
+	if !strings.Contains(errs, "warning: the secrets file is encrypted to classic age keys alone") || !strings.Contains(errs, "age-keygen -pq") {
+		t.Errorf("classic keys alone, not warned: %q", errs)
+	}
+	if strings.Contains(out, "warning") {
+		t.Error("the warning is in the file's output")
+	}
+	if _, errs := run(pq.Recipient().String()); strings.Contains(errs, "warning") {
+		t.Errorf("post-quantum keys warned: %q", errs)
+	}
+}
+
+func TestClassicRecipientsWarning(t *testing.T) {
+	t.Parallel()
+	classic, _ := age.GenerateX25519Identity()
+	pq, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, p := classic.Recipient().String(), pq.Recipient().String()
+	for _, tc := range []struct {
+		list []string
+		warn bool
+	}{{nil, false}, {[]string{c}, true}, {[]string{c, c}, true}, {[]string{p}, false}, {[]string{p, p}, false}, {[]string{c, p}, false}} {
+		if got := classicRecipientsWarning(tc.list, "x is"); (got != "") != tc.warn {
+			t.Errorf("%d keys: warned %v, want %v", len(tc.list), got != "", tc.warn)
+		}
+	}
+}

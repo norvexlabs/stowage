@@ -1170,6 +1170,7 @@ func (h *Hostd) planBackup(ctx context.Context, req BackupRequest) (*backupPlan,
 		if t.recips, err = parseRecipients(list, maxRecipients); err != nil {
 			return nil, refuseRequest(err)
 		}
+		t.given = list
 	case err != nil:
 		return nil, err
 	case c == nil:
@@ -1289,6 +1290,7 @@ type backupTarget struct {
 	c      *BackupConfig
 	output bool
 	recips []age.Recipient
+	given  []string // the keys recips was read from (a --output run's, given or the settings')
 }
 
 // backupStore opens t's store for the backup obj, and what closes it.
@@ -1334,12 +1336,13 @@ func (h *Hostd) backupStore(in *Installer, t backupTarget, obj string) (backupSt
 // apart. The dump or the manifest is the backup's last object: one that failed leaves none of
 // them.
 func (h *Hostd) dumpUpload(ctx context.Context, in *Installer, env *EnvFile, st backupStore, t backupTarget, pg *providers.AgeRclone, profile, obj string, logf func(string, ...any)) (int64, error, error) {
-	recips := t.recips
+	recips, keys := t.recips, t.given
 	if recips == nil {
 		var err error
 		if recips, err = validBackup(*t.c, pg); err != nil {
 			return 0, nil, err
 		}
+		keys = t.c.Recipients
 	}
 	// A backup of volumes half restored would pass for a whole one (an upgrade's first too).
 	if err := in.volumesSplit(); err != nil {
@@ -1469,6 +1472,11 @@ func (h *Hostd) dumpUpload(ctx context.Context, in *Installer, env *EnvFile, st 
 	if err := h.recordDigests(sums, time.Now()); err != nil {
 		discard()
 		return 0, nil, fmt.Errorf("recording the backup's digests: %w", err)
+	}
+	// In the job's log once the backup is whole (a failed one warns of nothing): the operator's
+	// run and the timer's journal both show it.
+	if w := classicRecipientsWarning(keys, "this backup is"); w != "" {
+		logf("%s", w)
 	}
 	if t.output {
 		return total, nil, nil // streamed out, kept until the next one or the daemon's start: nothing to prune

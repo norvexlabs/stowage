@@ -310,6 +310,9 @@ func TestABackupStreamedOutAndGivenBack(t *testing.T) {
 	if err != nil || out != "" {
 		t.Fatalf("%v %q %s", err, out, errs)
 	}
+	if !strings.Contains(errs, "warning: this backup is encrypted to classic age keys alone") {
+		t.Errorf("a backup to a classic key alone, not warned: %s", errs)
+	}
 	lines := strings.Split(strings.TrimSpace(errs), "\n")
 	var named ExportedBackup
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &named); err != nil {

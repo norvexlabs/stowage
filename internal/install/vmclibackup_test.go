@@ -1,7 +1,9 @@
 package install
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -13,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"filippo.io/age"
 )
 
 // `backup list` marks a backup of a profile the release dropped, which retention never prunes.
@@ -224,5 +228,52 @@ func TestAStopsGraceIsWholeSeconds(t *testing.T) {
 		if got := stopSeconds(grace); got != want {
 			t.Errorf("%s: %s, want %s", grace, got, want)
 		}
+	}
+}
+
+// `backup config` warns, on standard error, of recipients holding no post-quantum key, each time
+// it shows them; post-quantum ones are not warned about.
+func TestBackupConfigWarnsOfClassicRecipientsAlone(t *testing.T) {
+	t.Parallel()
+	e, d, _, key := backupVM(t)
+	sock := served(t, d)
+	conf := filepath.Join(t.TempDir(), "rclone.conf")
+	if err := os.WriteFile(conf, []byte(rcloneConf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const warned = "warning: backups are encrypted to classic age keys alone"
+	// Apart: the warning on standard error alone, standard output still the JSON a reader parses.
+	split := func(args ...string) (string, string) {
+		var out, errb bytes.Buffer
+		cmd := vmCommand(e.r, e.self, &out, &errb, func(bool) Prompter { return nil }, clientTimes{unit: time.Millisecond, env: func(string) string { return "" }})
+		cmd.SetArgs(append(args, "--socket", sock))
+		if err := cmd.ExecuteContext(context.Background()); err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, errb.String())
+		}
+		return out.String(), errb.String()
+	}
+	if out, errs := split("backup", "config", "--destination", "store:backups/notes", "--rclone-config", conf, "--recipient", key.Recipient().String()); !strings.Contains(errs, warned) || strings.Contains(out, "warning") {
+		t.Fatalf("set: %q %q", out, errs)
+	}
+	for _, args := range [][]string{{"backup", "config", "--json"}, {"backup", "status", "--json"}} {
+		out, errs := split(args...)
+		if !strings.Contains(errs, warned) || !json.Valid([]byte(out)) {
+			t.Fatalf("%v: %q %q", args, out, errs)
+		}
+	}
+	// A backup streamed out to the settings' keys says it in the job's log.
+	file := filepath.Join(t.TempDir(), "b.tar")
+	if out, err := ctl(e, sock, "backup", "run", "--output", file); err != nil || !strings.Contains(out, "warning: this backup is encrypted to classic age keys alone") {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+	pq, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := ctl(e, sock, "backup", "run", "--output", filepath.Join(t.TempDir(), "pq.tar"), "--recipient", pq.Recipient().String()); err != nil || strings.Contains(out, "warning") {
+		t.Fatalf("run to a post-quantum key: %v\n%s", err, out)
+	}
+	if out, err := ctl(e, sock, "backup", "config", "--recipient", pq.Recipient().String()); err != nil || strings.Contains(out, "warning") {
+		t.Fatalf("post-quantum: %v\n%s", err, out)
 	}
 }

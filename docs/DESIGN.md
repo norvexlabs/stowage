@@ -1517,7 +1517,9 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   Backups and the secrets export take post-quantum age keys as age does, refusing a list mixing
   them with classic ones (age would refuse it too, at the run: the file would be open to a
   quantum computer through the classic key); the old identity keeps reading the archives written
-  before. The `internal` mode's local CA of an install entering that mode is a P-384 root the
+  before. A list of classic keys alone is warned about wherever it is given, shown or used (a
+  backup's log), never refused: the keys an operator holds decide, and a refusal would stop the
+  backups of one who has no post-quantum key yet. The `internal` mode's local CA of an install entering that mode is a P-384 root the
   installer makes (Caddy makes P-256 alone), placed only into a volume holding none, so a root
   clients trust is never replaced; its name ends with an ID taken from its key, since Windows'
   chain engine refuses a leaf whose root shares its name with another root it trusts (Caddy's own

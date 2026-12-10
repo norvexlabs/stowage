@@ -746,7 +746,7 @@ func vmCommand(r *Release, self string, stdout, stderr io.Writer, terminal func(
 			return c.follow(cmd.Context(), stderr, started)
 		}
 	}
-	secrets := secretsCommand(name, func(args string) string { return in.secretsCmd(onVM, args) }, stdout, func(*cobra.Command) {}, rotate, passes, replaces, set, in.checkSetValue, terminal, func(cmd *cobra.Command, recipients []string) ([]byte, error) {
+	secrets := secretsCommand(name, func(args string) string { return in.secretsCmd(onVM, args) }, stdout, stderr, func(*cobra.Command) {}, rotate, passes, replaces, set, in.checkSetValue, terminal, func(cmd *cobra.Command, recipients []string) ([]byte, error) {
 		var out SecretsExport
 		err := c.do(cmd.Context(), http.MethodPost, "/v1/secrets/export", SecretsExportRequest{Recipients: recipients}, &out)
 		_, _ = io.WriteString(stderr, out.Log)
