@@ -3,6 +3,18 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.62.1]
+
+### Fixed
+
+- A ship no longer fails when the registry serves a signature or an SBOM attestation just written
+  a few seconds late: it reads it again for up to a minute, then names both causes (the lag, or
+  the signing key).
+- `hook post-commit` run again for a commit whose ship failed ships the untracked files taken at
+  that commit, never the working tree's, which may already hold the next release's; those files
+  are staged whole or not at all, and a ship that finds them gone (published already) is
+  refused rather than made without them.
+
 ## [0.62.0] - 2026-12-09
 
 ### Added

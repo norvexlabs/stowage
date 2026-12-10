@@ -476,6 +476,14 @@ func TestSweep(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A Stage killed mid-copy leaves its temporary directory: one an hour old goes, a recent one
+	// (a Stage running) stays.
+	base := filepath.Dir(r.StagedDir(old))
+	testutil.Write(t, base, ".stage-killed/a.txt", "a")
+	testutil.Write(t, base, ".stage-running/a.txt", "a")
+	if err := os.Chtimes(filepath.Join(base, ".stage-killed"), now.Add(-2*time.Hour), now.Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.Sweep(shipped, now); err != nil {
 		t.Fatal(err)
 	}
@@ -483,6 +491,33 @@ func TestSweep(t *testing.T) {
 		if _, err := os.Stat(r.StagedDir(id)); (err == nil) != want {
 			t.Errorf("%s staged %v, want %v", id, err == nil, want)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(base, ".stage-killed")); !os.IsNotExist(err) {
+		t.Errorf("a stale stage left: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(base, ".stage-running")); err != nil {
+		t.Errorf("a running stage removed: %v", err)
+	}
+	// Stage again replaces a set whole: the earlier set stays until the new one is in place.
+	if err := r.Stage(recent, nil); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(r.StagedDir(recent)); err != nil || len(entries) != 0 {
+		t.Errorf("restaged: %v %v", entries, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(base, ".aside-*")); len(left) != 0 {
+		t.Errorf("the earlier set left aside: %v", left)
+	}
+	// A set put aside (a Stage between its two renames) is never swept, whatever its date.
+	testutil.Write(t, base, ".aside-.stage-1/a.txt", "a")
+	if err := os.Chtimes(filepath.Join(base, ".aside-.stage-1"), now.Add(-48*time.Hour), now.Add(-48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Sweep(shipped, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, ".aside-.stage-1")); err != nil {
+		t.Errorf("a set put aside swept: %v", err)
 	}
 	// Every entry is tried: one that cannot be removed is told, and the others go.
 	if os.Geteuid() == 0 {

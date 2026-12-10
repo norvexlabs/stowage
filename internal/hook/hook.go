@@ -224,23 +224,50 @@ func (r Repo) StagedDir(id string) string { return filepath.Join(r.Dir(), "untra
 
 // Stage copies each of files (paths relative to the working tree's top level, each a regular file
 // or absent: an absent one is skipped) into StagedDir(id), byte for byte, its permission bits kept.
+// The set is copied beside it, then renamed into place whole: StagedDir(id) exists only holding
+// every file of a stage that finished (none, an empty directory), so a later run may reuse it.
 // What an earlier run staged for id is replaced.
 func (r Repo) Stage(id string, files []string) error {
 	if !objectID.MatchString(id) {
 		return fmt.Errorf("%q is not a full commit id", id)
 	}
 	dir := r.StagedDir(id)
-	if err := os.RemoveAll(dir); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return err
 	}
+	tmp, err := os.MkdirTemp(filepath.Dir(dir), ".stage-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
 	for _, f := range files {
 		src := filepath.Join(r.Top, filepath.FromSlash(f))
 		if _, err := os.Lstat(src); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err := copyFile(src, filepath.Join(dir, filepath.FromSlash(f)), 0o700); err != nil {
+		if err := copyFile(src, filepath.Join(tmp, filepath.FromSlash(f)), 0o700); err != nil {
 			return fmt.Errorf("stage %s: %w", f, err)
 		}
+	}
+	// The earlier set is renamed aside, not removed, until the new one is in place: a rename that
+	// fails puts it back, so StagedDir(id) never goes missing between two whole sets.
+	old := ""
+	if _, err := os.Lstat(dir); err == nil {
+		// `.aside-`, which Sweep never removes (it removes a `.stage-*` an hour old, and the set
+		// put aside keeps its own date): only this run removes it, or puts it back.
+		old = filepath.Join(filepath.Dir(dir), ".aside-"+filepath.Base(tmp))
+		if err := os.Rename(dir, old); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(tmp, dir); err != nil {
+		if old != "" {
+			_ = os.Rename(old, dir)
+		}
+		return err
+	}
+	if old != "" {
+		return os.RemoveAll(old)
 	}
 	return nil
 }
@@ -341,6 +368,14 @@ func (r Repo) Sweep(id string, now time.Time) error {
 	var errs []error
 	for _, e := range entries {
 		other := e.Name()
+		if strings.HasPrefix(other, ".stage-") { // a Stage killed mid-copy left it
+			if fi, err := e.Info(); err == nil && now.Sub(fi.ModTime()) >= time.Hour {
+				if err := os.RemoveAll(filepath.Join(r.Dir(), "untracked", other)); err != nil {
+					errs = append(errs, err)
+				}
+			}
+			continue
+		}
 		if !objectID.MatchString(other) {
 			continue
 		}

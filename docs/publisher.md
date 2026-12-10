@@ -453,14 +453,25 @@ release for a test run, never the project's, without editing the spec:
     moved meanwhile, and a file the commit does not record (untracked or ignored) is not in it —
     but an image's declared untracked files (`images.<key>.untracked`, the one exception): `hook
     post-commit` copies each the commit's spec declares from the working tree at the commit, byte
-    for byte with its permission bits, into `<git common dir>/stowage/untracked/<full id>/` (`stowage hook: untracked
+    for byte with its permission bits, into `<git common dir>/stowage/untracked/<full id>/`, whole
+    or not at all (copied beside it, then renamed into place; with no file to take, an empty
+    directory records it) (`stowage hook: untracked
     <path> taken for the ship`; a required one absent starts no ship: `images.<key>.untracked:
     <path> is required and absent from the working tree; <version> not shipped`), and the
     background run copies them into the checkout before the ship (`stowage hook: untracked <path>
     copied into the checkout`), refusing one the commit records (`untracked <path>: the commit
     records it, so the working tree's copy is not taken`) or a path through a directory the
     commit records as a link (`untracked <path>: the commit records <dir> as no directory`); they
-    are removed once the ship succeeds, and kept when it fails, for its run by hand; a
+    are removed once the ship succeeds, and kept when it fails, for its run by hand: `hook
+    post-commit` run again for that commit ships those, never the working tree's, which may hold
+    the next release's (`stowage hook: the untracked files taken at this commit's first run are
+    shipped (<dir>; remove it to take the working tree's)`); a ship of a commit whose spec declares
+    untracked files and that finds none staged (a ship of it published already) is refused, never
+    made without them (`<version> is not shipped: no untracked files are staged for <id>, whose
+    spec declares some (a ship of it published already, which removed them: …)`). Once a ship of it
+    published, its files are removed: `hook post-commit` run at that commit again stages the
+    working tree's anew, as at a first run, so to publish a commit again use `stowage ship` from a
+    tree holding its files; a
     successful ship also removes those of a commit before it, or that the repository no longer
     has, staged more than 7 days before (a recent one's ship may still wait for the lock, and a
     later commit's stay), a failure there only warned (`stowage hook: warning: staged untracked
@@ -826,6 +837,17 @@ byte: its commit may be under way.
 OS bundle, disk image, OpenTofu package, installer (its index and each of its images) and release manifest is signed
 by digest before its tag moves, with the `cosign` CLI (v3, on
 `PATH`, or `STOWAGE_COSIGN`); a signature already made by a listed public key is not made again.
+Each new signature, and each new SBOM attestation, is read back before the tag moves; a registry
+that serves it (or its manifest) some seconds after the write (read-after-write lag) is read
+again after 1, 2, 4, 8, 15 and 30 s, a minute in all, while the read answers as such a registry
+does (no signature or attestation yet, a manifest or blob not found, 429 or 5xx, a connection
+that failed or timed out); any other answer (an account refused, a certificate not trusted, a key
+that cannot be read) stops the ship at once. Still none after the minute: `signed <digest>, and the registry still serves no signature
+by a trusted key after 1m0s: the registry may not serve it yet (run the ship again), or the
+signing key's public half is not in signing.public_keys` (an attestation: `attested the SBOM of
+<digest>, and the registry still serves no attestation by a trusted key after 1m0s: …`, the same
+two causes); another failure: `… its signature could not be read back[ after <time waited>]: …`
+(`… its attestation could not be read back …`).
 `key` is a file (relative to the project root), `env://VAR` or a KMS/Vault URI; an encrypted key
 file reads its password from `COSIGN_PASSWORD`. Signatures are OCI referrers (sigstore bundles),
 read from the registry's referrers API or, on a registry without one (the GitHub Container

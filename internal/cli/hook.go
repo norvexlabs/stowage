@@ -118,17 +118,37 @@ func (o *options) postCommit(channel string, disks bool) error {
 		args = append(args, "--disks")
 	}
 	// The untracked files are taken now, at the commit: a file staged for a later release never
-	// reaches this one, however long its ship waits for the lock.
-	staged, err := stageUntracked(p, r, d.Commit, specRel)
+	// reaches this one, however long its ship waits for the lock. A commit whose earlier ship
+	// failed keeps the files taken then: a run again never takes the working tree's, which may
+	// hold the next release's.
+	kept := false
+	rel, _, err := repoPath(r.Top, d.Commit, p.Root, true)
+	if err != nil {
+		return err
+	}
+	s, err := specAt(r, d.Commit, rel, specRel)
 	if err != nil {
 		return fmt.Errorf("%w; %s not shipped", err, d.Version)
 	}
-	for _, s := range staged {
-		fmt.Fprintf(o.out, "stowage hook: untracked %s taken for the ship\n", s)
+	if _, err := os.Stat(r.StagedDir(d.Commit)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("the untracked files staged for %s: %w; %s not shipped", d.Commit, err, d.Version)
+	} else if err == nil && declaresUntracked(s) {
+		kept = true
+		fmt.Fprintf(o.out, "stowage hook: the untracked files taken at this commit's first run are shipped (%s; remove it to take the working tree's)\n", r.StagedDir(d.Commit))
+	} else {
+		staged, err := stageUntracked(p, r, d.Commit, specRel)
+		if err != nil {
+			return fmt.Errorf("%w; %s not shipped", err, d.Version)
+		}
+		for _, s := range staged {
+			fmt.Fprintf(o.out, "stowage hook: untracked %s taken for the ship\n", s)
+		}
 	}
 	logPath := r.LogPath(p.Spec.Name, tag)
 	if err := o.launch(exe, args, logPath); err != nil {
-		_ = os.RemoveAll(r.StagedDir(d.Commit))
+		if !kept {
+			_ = os.RemoveAll(r.StagedDir(d.Commit))
+		}
 		return fmt.Errorf("start the ship of %s: %w", d.Version, err)
 	}
 	// The disks are said where they are decided: a release without them is one vm create refuses
@@ -192,7 +212,18 @@ func (o *options) hookShip(ctx context.Context, channel, v, commit string, disks
 			err = fmt.Errorf("remove the checkout of %s: %w", id, rerr)
 		}
 	}()
-	// The untracked files the working tree held at the commit, into the checkout.
+	// The untracked files the working tree held at the commit, into the checkout. Under the lock:
+	// a ship of the commit that ran first and published removed them, and a ship without the files
+	// a commit declares is never made.
+	if _, err := os.Stat(r.StagedDir(id)); errors.Is(err, os.ErrNotExist) {
+		s, err := specAt(r, id, rel, spec)
+		if err != nil {
+			return err
+		}
+		if declaresUntracked(s) {
+			return fmt.Errorf("%s is not shipped: no untracked files are staged for %s, whose spec declares some (a ship of it published already, which removed them: publish it again with stowage ship from a tree holding its files; or check %s out and run stowage hook post-commit there, which stages the working tree's)", v, id, id)
+		}
+	}
 	copied, err := r.Unstage(id, top)
 	if err != nil {
 		return err
@@ -220,19 +251,9 @@ func stageUntracked(p *project.Project, r hook.Repo, id, specRel string) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	if specRel == "" {
-		specRel = filepath.Join(rel, project.SpecFile)
-	}
-	raw, ok, err := gitcmd.FileAt(r.Top, id, filepath.ToSlash(specRel))
-	if err == nil && !ok {
-		err = fmt.Errorf("%s is not committed", specRel)
-	}
+	s, err := specAt(r, id, rel, specRel)
 	if err != nil {
-		return nil, fmt.Errorf("the spec at %s: %w", id, err)
-	}
-	s, err := spec.Parse(raw)
-	if err != nil {
-		return nil, fmt.Errorf("the spec at %s: %w", id, err)
+		return nil, err
 	}
 	var files []string
 	for _, key := range s.ImageNames() {
@@ -250,6 +271,36 @@ func stageUntracked(p *project.Project, r hook.Repo, id, specRel string) ([]stri
 		}
 	}
 	return files, r.Stage(id, files)
+}
+
+// specAt is the project's spec as commit id records it: at specRel ("": the project directory
+// rel's stowage.yaml).
+func specAt(r hook.Repo, id, rel, specRel string) (*spec.Spec, error) {
+	if specRel == "" {
+		specRel = filepath.Join(rel, project.SpecFile)
+	}
+	raw, ok, err := gitcmd.FileAt(r.Top, id, filepath.ToSlash(specRel))
+	if err == nil && !ok {
+		err = fmt.Errorf("%s is not committed", specRel)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the spec at %s: %w", id, err)
+	}
+	s, err := spec.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("the spec at %s: %w", id, err)
+	}
+	return s, nil
+}
+
+// declaresUntracked reports whether an image of s declares untracked files.
+func declaresUntracked(s *spec.Spec) bool {
+	for _, key := range s.ImageNames() {
+		if len(s.Images[key].Untracked) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // inCheckout is o run on the project at rel (and the spec at spec, when set) in the checkout at

@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
+	"net/http"
 	"os"
 	"slices"
 	"sort"
@@ -26,6 +28,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/norvexlabs/stowage/internal/digest"
@@ -69,7 +72,10 @@ type Builder interface {
 
 // Publisher acts on one project's registry.
 type Publisher struct {
-	Project *project.Project
+	// SignedReadBack is the waits between reads of a signature or an attestation just written
+	// that the registry does not serve yet (nil: signedReadBack); a test shortens them.
+	SignedReadBack []time.Duration
+	Project        *project.Project
 	// Registry writes with the publisher's credentials; Upstream reads pinned upstream images;
 	// Anonymous reads with no account, as an install does when registry.pull is none (nil checks
 	// nothing).
@@ -541,12 +547,75 @@ func (p *Publisher) ensureSigned(ctx context.Context, d name.Digest) error {
 	if err := p.Signer.Sign(ctx, d); err != nil {
 		return fmt.Errorf("sign %s: %w", d, err)
 	}
-	if err := p.verify(ctx, d); err != nil {
-		return fmt.Errorf("signed %s, and the signature does not verify (is the signing key's public half in signing.public_keys?): %w", d, err)
+	if waited, err := p.readBack(ctx, func() error { return p.verify(ctx, d) }); err != nil {
+		if errors.Is(err, ErrUnsigned) {
+			return fmt.Errorf("signed %s, and the registry still serves no signature by a trusted key%s: the registry may not serve it yet (run the ship again), or the signing key's public half is not in signing.public_keys: %w", d, after(waited), err)
+		}
+		return fmt.Errorf("signed %s, and its signature could not be read back%s: %w", d, after(waited), err)
 	}
 	p.logf("signed %s", d)
 	return nil
 }
+
+// readBack runs read, the read of a signature or an attestation just written, again after each
+// wait of readBackWaits while it fails with an answer a registry's read-after-write lag gives (no
+// signature or attestation yet, a referrer listed and not served, a registry busy or not
+// reachable: mayClear); any other answer (an account refused, a key that cannot be read) is
+// returned at once. It returns the time waited. A cancelled context ends the wait.
+func (p *Publisher) readBack(ctx context.Context, read func() error) (time.Duration, error) {
+	waits := p.readBackWaits()
+	var waited time.Duration
+	for i := 0; ; i++ {
+		err := read()
+		if err == nil || i == len(waits) || !mayClear(err) {
+			return waited, err
+		}
+		select {
+		case <-ctx.Done():
+			return waited, fmt.Errorf("waiting for it to read back: %w", ctx.Err())
+		case <-time.After(waits[i]):
+			waited += waits[i]
+		}
+	}
+}
+
+// mayClear reports whether err is an answer a registry gives while it does not serve what was
+// just written: no signature or attestation yet, a manifest or blob not found (404), a registry
+// busy (429, 5xx), a connection that failed or timed out (never a certificate refused, a proxy's
+// refusal or a URL: those do not clear by waiting).
+func mayClear(err error) bool {
+	if errors.Is(err, ErrUnsigned) || errors.Is(err, ErrNoAttestation) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var te *transport.Error
+	if errors.As(err, &te) {
+		return te.StatusCode == http.StatusNotFound || te.StatusCode == http.StatusTooManyRequests || te.StatusCode >= 500
+	}
+	if errors.As(err, new(*net.OpError)) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout() && !errors.Is(err, context.DeadlineExceeded)
+}
+
+// after is " after d" for a wait d, "" for none.
+func after(d time.Duration) string {
+	if d == 0 {
+		return ""
+	}
+	return " after " + d.String()
+}
+
+// readBackWaits is SignedReadBack, else signedReadBack.
+func (p *Publisher) readBackWaits() []time.Duration {
+	if p.SignedReadBack != nil {
+		return p.SignedReadBack
+	}
+	return signedReadBack
+}
+
+// signedReadBack is the waits between reads of a signature just written: a minute in all.
+var signedReadBack = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second, 30 * time.Second}
 
 // ensureSBOMOf attests on d the SBOM attested on src (what names it), unless a trusted key already
 // has: d holds src's software — a disk its bundle's, an installer index its target image's —, so
@@ -569,8 +638,11 @@ func (p *Publisher) ensureSBOMOf(ctx context.Context, d, src name.Digest, what s
 	if err := p.Signer.Attest(ctx, d, doc); err != nil {
 		return fmt.Errorf("attest the SBOM of %s: %w", d, err)
 	}
-	if _, err := p.attestation(ctx, d); err != nil {
-		return fmt.Errorf("attested the SBOM of %s, and the attestation does not read back by a trusted key: %w", d, err)
+	if waited, err := p.readBack(ctx, func() error { _, err := p.attestation(ctx, d); return err }); err != nil {
+		if errors.Is(err, ErrNoAttestation) {
+			return fmt.Errorf("attested the SBOM of %s, and the registry still serves no attestation by a trusted key%s: the registry may not serve it yet (run the ship again), or the signing key's public half is not in signing.public_keys: %w", d, after(waited), err)
+		}
+		return fmt.Errorf("attested the SBOM of %s, and its attestation could not be read back%s: %w", d, after(waited), err)
 	}
 	p.logf("attested the SBOM of %s (%s's)", d, what)
 	return nil
@@ -607,8 +679,11 @@ func (p *Publisher) ensureSBOM(ctx context.Context, d name.Digest, platform stri
 	if err := p.Signer.Attest(ctx, d, doc); err != nil {
 		return fmt.Errorf("attest the SBOM of %s: %w", d, err)
 	}
-	if _, err := p.attestation(ctx, d); err != nil {
-		return fmt.Errorf("attested the SBOM of %s, and the attestation does not read back by a trusted key: %w", d, err)
+	if waited, err := p.readBack(ctx, func() error { _, err := p.attestation(ctx, d); return err }); err != nil {
+		if errors.Is(err, ErrNoAttestation) {
+			return fmt.Errorf("attested the SBOM of %s, and the registry still serves no attestation by a trusted key%s: the registry may not serve it yet (run the ship again), or the signing key's public half is not in signing.public_keys: %w", d, after(waited), err)
+		}
+		return fmt.Errorf("attested the SBOM of %s, and its attestation could not be read back%s: %w", d, after(waited), err)
 	}
 	p.logf("attested the SBOM of %s", d)
 	return nil

@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,8 +13,10 @@ import (
 	"io"
 	"log"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -33,6 +36,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"go.yaml.in/yaml/v3"
 
@@ -273,6 +277,31 @@ type fakeSigner struct {
 	// reference.
 	countMu         sync.Mutex
 	verifies, reads map[string]int
+	// lag is how many reads of a new signature answer unsigned before it is served; lagged
+	// counts them per digest.
+	lag    int
+	lagged map[string]int
+	// attLag is lag for a new attestation; attLagged counts its reads.
+	attLag    int
+	attLagged map[string]int
+	// downAfterSign fails each check after a signature is made.
+	downAfterSign bool
+	signed        map[string]bool
+}
+
+// late reports whether a read of d, written, is one of the first n the registry answers as
+// absent (m counts them).
+func (f *fakeSigner) late(m *map[string]int, d name.Digest, n int) bool {
+	f.countMu.Lock()
+	defer f.countMu.Unlock()
+	if *m == nil {
+		*m = map[string]int{}
+	}
+	if (*m)[d.String()] >= n {
+		return false
+	}
+	(*m)[d.String()]++
+	return true
 }
 
 // count adds one to m[d], made when nil.
@@ -330,7 +359,7 @@ func (f *fakeSigner) Attestation(_ context.Context, d name.Digest) ([]byte, erro
 		return nil, errors.New("registry unreachable")
 	}
 	doc, ok := f.atts[d.String()]
-	if !ok {
+	if !ok || (f.attLag > 0 && f.late(&f.attLagged, d, f.attLag)) {
 		return nil, fmt.Errorf("%s: %w", d, ErrNoAttestation)
 	}
 	return doc, nil
@@ -343,6 +372,12 @@ func (f *fakeSigner) Sign(_ context.Context, d name.Digest) error {
 	if f.onSign != nil {
 		f.onSign(d)
 	}
+	f.countMu.Lock()
+	if f.signed == nil {
+		f.signed = map[string]bool{}
+	}
+	f.signed[d.String()] = true
+	f.countMu.Unlock()
 	if !f.untrusted {
 		f.sigs[d.String()] = true
 	}
@@ -352,6 +387,15 @@ func (f *fakeSigner) Sign(_ context.Context, d name.Digest) error {
 
 func (f *fakeSigner) Verify(_ context.Context, d name.Digest) error {
 	f.count(&f.verifies, d)
+	f.countMu.Lock()
+	signed := f.signed[d.String()]
+	f.countMu.Unlock()
+	if signed && f.downAfterSign {
+		return errors.New("registry unreachable")
+	}
+	if f.lag > 0 && f.sigs[d.String()] && f.late(&f.lagged, d, f.lag) {
+		return fmt.Errorf("%s: not served yet: %w", d, ErrUnsigned)
+	}
 	if f.down || (f.downOn != "" && strings.Contains(d.String(), f.downOn)) {
 		return errors.New("registry unreachable")
 	}
@@ -524,7 +568,7 @@ func (e *env) publisher() (*Publisher, string) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	pub := &Publisher{Project: p, Registry: e.reg, Upstream: e.reg, Builder: e.builder, StowageVersion: "0.1.0", Scan: e.scan, AuditOverride: e.override,
+	pub := &Publisher{SignedReadBack: []time.Duration{0, 0}, Project: p, Registry: e.reg, Upstream: e.reg, Builder: e.builder, StowageVersion: "0.1.0", Scan: e.scan, AuditOverride: e.override,
 		Installer: testInstallers(e.installer), Pull: e.pull, Disks: e.disks, WorkDir: e.t.TempDir(), Anonymous: e.anon, Now: func() time.Time { return e.now }, Log: e.log}
 	if e.signer != nil {
 		pub.Signer, pub.SBOM = e.signer, e.signer
@@ -1595,6 +1639,86 @@ func TestASigningFailureMovesNoTag(t *testing.T) {
 		eq(t, repo+" tag", e.digest(repo, "1.0.0"), "")
 	}
 	eq(t, "pointer", e.digest("notes-release", "stable"), "")
+}
+
+// Only answers a registry's read-after-write lag gives are read again: no signature or
+// attestation yet, a manifest not found, a registry busy, a network failure.
+func TestMayClear(t *testing.T) {
+	t.Parallel()
+	for err, want := range map[error]bool{
+		fmt.Errorf("x: %w", ErrUnsigned):                                                                   true,
+		fmt.Errorf("x: %w", ErrNoAttestation):                                                              true,
+		&transport.Error{StatusCode: http.StatusNotFound}:                                                  true,
+		&transport.Error{StatusCode: http.StatusTooManyRequests}:                                           true,
+		&transport.Error{StatusCode: http.StatusBadGateway}:                                                true,
+		&transport.Error{StatusCode: http.StatusUnauthorized}:                                              false,
+		&transport.Error{StatusCode: http.StatusForbidden}:                                                 false,
+		&net.OpError{Op: "dial", Err: errors.New("refused")}:                                               true,
+		&url.Error{Op: "Get", URL: "https://r", Err: &net.OpError{Op: "dial", Err: errors.New("refused")}}: true,
+		&url.Error{Op: "Get", URL: "https://r", Err: x509.UnknownAuthorityError{}}:                         false,
+		fmt.Errorf("x: %w", context.DeadlineExceeded):                                                      false,
+		fmt.Errorf("read: %w", io.ErrUnexpectedEOF):                                                        true,
+		errors.New("only sha256 digests are verified"):                                                     false,
+	} {
+		if got := mayClear(err); got != want {
+			t.Errorf("%v: %v, want %v", err, got, want)
+		}
+	}
+}
+
+// A signature the registry serves only after some reads (read-after-write lag) is read again: the
+// ship goes on. One never served fails it naming both causes, the lag and the key.
+func TestASignatureServedLateIsReadAgain(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.sign()
+	e.signer.lag = 2 // the reads before each new signature is served; SignedReadBack waits twice
+	if _, err := e.ship("stable", 1); err != nil {
+		t.Fatal(err)
+	}
+	e3 := newEnv(t)
+	e3.sign()
+	e3.signer.attLag = 2 // an SBOM's attestation served late too
+	if _, err := e3.ship("stable", 1); err != nil {
+		t.Fatal(err)
+	}
+	e2 := newEnv(t)
+	e2.sign()
+	e2.signer.lag = 3 // one read more than the waits allow
+	if _, err := e2.ship("stable", 1); err == nil || !strings.Contains(err.Error(), "the registry may not serve it yet (run the ship again), or the signing key's public half is not in signing.public_keys") {
+		t.Fatalf("got %v", err)
+	}
+	eq(t, "pointer", e2.digest("notes-release", "stable"), "")
+	// A read that fails for good (no lag gives it) is said at once; a cancelled context ends the
+	// wait.
+	e5 := newEnv(t)
+	e5.sign()
+	e5.signer.downAfterSign = true
+	if _, err := e5.ship("stable", 1); err == nil || !strings.Contains(err.Error(), "its signature could not be read back: registry unreachable") {
+		t.Fatalf("down: %v", err)
+	}
+	// A registry busy (503) is read again until it answers; the time waited is said.
+	busy := 0
+	p0, _ := e5.publisher()
+	p0.SignedReadBack = []time.Duration{time.Millisecond, time.Millisecond}
+	if waited, err := p0.readBack(context.Background(), func() error {
+		if busy++; busy < 3 {
+			return &transport.Error{StatusCode: http.StatusServiceUnavailable}
+		}
+		return nil
+	}); err != nil || waited != 2*time.Millisecond || busy != 3 {
+		t.Fatalf("busy: %v %s %d", err, waited, busy)
+	}
+	if waited, err := p0.readBack(context.Background(), func() error { return fmt.Errorf("x: %w", ErrUnsigned) }); err == nil || after(waited) != " after 2ms" {
+		t.Fatalf("never served: %v %q", err, after(waited))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p, _ := e5.publisher()
+	p.SignedReadBack = []time.Duration{time.Hour} // only the cancellation ends it
+	if _, err := p.readBack(ctx, func() error { return fmt.Errorf("x: %w", ErrUnsigned) }); err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: %v", err)
+	}
 }
 
 func TestTurningSigningOnNeedsANewRevision(t *testing.T) {

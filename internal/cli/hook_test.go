@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -45,6 +46,9 @@ func runHookTo(t *testing.T, out io.Writer, b *randomBuilder, env map[string]str
 		now: func() time.Time { return time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC) }, out: out, err: &errOut,
 		executable: func() (string, error) { return "/usr/local/bin/stowage", nil },
 		launch: func(exe string, args []string, logPath string) error {
+			if env["FAIL_LAUNCH"] == "1" {
+				return errors.New("no session")
+			}
 			l = append(l, launched{exe, args, logPath})
 			return nil
 		}}
@@ -441,6 +445,16 @@ func TestHookShipTakesTheUntrackedFilesOfTheCommit(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.StagedDir(head), "api", "blob.bin")); err != nil {
 		t.Fatalf("a failed ship left no staged file: %v", err)
 	}
+	// The hook run again for that commit ships the files taken at its first run, never the
+	// working tree's, which holds the next release's now.
+	out, logs, l, err = runHook(t, b, env, "-C", root, "hook", "post-commit")
+	if err != nil || !strings.Contains(out, "the untracked files taken at this commit's first run are shipped") ||
+		len(l) != 1 || !slices.Contains(l[0].args, "--ship") || !slices.Contains(l[0].args, head) {
+		t.Fatalf("again: %v %+v\n%s%s", err, l, out, logs)
+	}
+	if got, err := os.ReadFile(filepath.Join(r.StagedDir(head), "api", "blob.bin")); err != nil || string(got) != "made elsewhere" {
+		t.Fatalf("restaged: %q %v", got, err)
+	}
 	out, logs, _, err = runHook(t, b, env, "-C", root, "hook", "post-commit", "--ship", "1.0.0", "--commit", head)
 	if err != nil || b.n == 0 || !strings.Contains(out, "stowage hook: untracked api/blob.bin copied into the checkout\n") ||
 		!strings.Contains(out+logs, "image api: untracked api/blob.bin sha256:") {
@@ -553,5 +567,76 @@ func TestSpecInRepoFollowsTheCommitsLinks(t *testing.T) {
 	}
 	if rel, present, err := repoPath(r.Top, "HEAD", dir, true); err != nil || !present || rel != "." {
 		t.Fatalf("the top level: %q %v %v", rel, present, err)
+	}
+}
+
+// A first run that staged nothing (an optional file absent) is kept as such: a run again takes no
+// file the working tree holds since. A stage that fails leaves nothing staged, so the run after it
+// stages whole. A launch that fails keeps what an earlier run staged. A ship whose staged files
+// are gone (published already) is refused, never made without them.
+func TestHookStagesWholeOrNothing(t *testing.T) {
+	t.Parallel()
+	root := registryProject(t)
+	testutil.SetYAML(t, root, "stowage.yaml", []string{"images", "api"}, map[string]any{"context": "api", "dockerfile": "api/Dockerfile", "inputs": []string{"api/"},
+		"untracked": []map[string]any{{"path": "api/blob.bin"}, {"path": "api/more.bin"}}})
+	testutil.Write(t, root, ".gitignore", "api/blob.bin\napi/more.bin\n")
+	testutil.GitRepo(t, root)
+	head := strings.TrimSpace(testutil.Git(t, root, "rev-parse", "HEAD"))
+	b := &randomBuilder{}
+	env := map[string]string{"NOTES_PUSH_TOKEN": "t0ken"}
+	r, err := hook.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, logs, l, err := runHook(t, b, env, "-C", root, "hook", "post-commit"); err != nil || len(l) != 1 {
+		t.Fatalf("first: %v %+v %s", err, l, logs)
+	}
+	if entries, err := os.ReadDir(r.StagedDir(head)); err != nil || len(entries) != 0 {
+		t.Fatalf("nothing staged, recorded: %v %v", entries, err)
+	}
+	testutil.Write(t, root, "api/blob.bin", "the next release's")
+	if out, logs, _, err := runHook(t, b, env, "-C", root, "hook", "post-commit"); err != nil || !strings.Contains(out, "first run are shipped") {
+		t.Fatalf("again: %v\n%s%s", err, out, logs)
+	}
+	if _, err := os.Stat(filepath.Join(r.StagedDir(head), "api", "blob.bin")); !os.IsNotExist(err) {
+		t.Fatalf("the working tree's file taken: %v", err)
+	}
+	// A launch that fails keeps the staged set of an earlier run.
+	fail := map[string]string{"NOTES_PUSH_TOKEN": "t0ken", "FAIL_LAUNCH": "1"}
+	if _, logs, _, _ := runHook(t, b, fail, "-C", root, "hook", "post-commit"); !strings.Contains(logs, "no session") {
+		t.Fatalf("launch: %s", logs)
+	}
+	if _, err := os.Stat(r.StagedDir(head)); err != nil {
+		t.Fatalf("a failed launch removed the kept set: %v", err)
+	}
+	// A stage that fails half-way leaves nothing staged (root reads what any mode keeps: there,
+	// the set is removed by hand instead).
+	if err := os.RemoveAll(r.StagedDir(head)); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Write(t, root, "api/more.bin", "x")
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(filepath.Join(root, "api", "more.bin"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, logs, _, _ := runHook(t, b, env, "-C", root, "hook", "post-commit"); !strings.Contains(logs, "stage api/more.bin") {
+			t.Fatalf("unreadable: %s", logs)
+		}
+		if _, err := os.Stat(r.StagedDir(head)); !os.IsNotExist(err) {
+			t.Fatalf("a partial set staged: %v", err)
+		}
+		if err := os.Chmod(filepath.Join(root, "api", "more.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, _, _, err := runHook(t, b, env, "-C", root, "hook", "post-commit"); err != nil || !strings.Contains(out, "untracked api/more.bin taken for the ship") || !strings.Contains(out, "untracked api/blob.bin taken for the ship") {
+		t.Fatalf("whole: %v %s", err, out)
+	}
+	// Published, its staged files go: a ship of it run again is refused.
+	if _, _, _, err := runHook(t, b, env, "-C", root, "hook", "post-commit", "--ship", "1.0.0", "--commit", head); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := runHook(t, b, env, "-C", root, "hook", "post-commit", "--ship", "1.0.0", "--commit", head); err == nil || !strings.Contains(err.Error(), "no untracked files are staged for "+head+", whose spec declares some (a ship of it published already") {
+		t.Fatalf("published already: %v", err)
 	}
 }
