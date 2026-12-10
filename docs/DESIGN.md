@@ -1497,9 +1497,18 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   the digest pinned, not by its signature. A tag holding another package is refused, so a
   release tag names one package; a registry has no compare-and-set, so two pushes racing on a new
   tag are not caught (a release's tag is pushed from one place).
-- **Cryptography is raised by adding, never by removing** — CNSA 1.0 (P-384) and post-quantum
-  hybrids come in beside what each surface offers, and nothing a client, a pin or an archive
-  relies on goes, each choice probed against the pinned versions before it is taken. The front
+- **Cryptography: new installs on the strongest algorithm both ends support, old ones moved by
+  the upgrade; each algorithm in one place** — where Stowage is at both ends (the seed, the
+  provider, the module, the VM's SSH), a new install uses CNSA 1.0 (P-384, SHA-384) or a
+  post-quantum hybrid, and an install made before is moved by its upgrade with no compatibility
+  kept (no fallback, no second field), the CHANGELOG saying what its operator does. Where a third
+  party's client connects (a browser, a TLS 1.2 client, an OpenSSH client), an algorithm is added
+  beside what is offered, and nothing such a client relies on goes. The `internal` mode's local CA
+  serves demos: its root is never replaced. Each choice is probed against the pinned versions
+  before it is taken. For agility, each algorithm choice is one constant or one ordered list, read
+  wherever it applies, and every format another tool reads lists keys as typed entries (`type`
+  beside the key) chosen by one preference order, never as a field named after an algorithm, so
+  a new algorithm (an ML-DSA hybrid once the upstream ships it) is one entry and one test. The front
   adds `secp384r1` to Caddy's default key exchanges and keeps its P-256 certificate: a P-384 leaf
   refuses a TLS 1.2 client offering P-256 alone (in TLS 1.2 its curves bound the certificate's),
   TLS 1.2 stays for the clients that have nothing newer, and Go picks the post-quantum hybrid

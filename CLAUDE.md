@@ -316,6 +316,14 @@ asks for one:
 - **Stowage knows no project.** Projects depend on Stowage, never the reverse: no project name,
   path or behaviour appears in code, docs, examples or tests. Examples are fictional
   (`examples/minimal`, `examples/full`).
+- **Cryptography: strongest by default, moved by the upgrade, one place per algorithm.** A new
+  install uses P-384/SHA-384 or a post-quantum hybrid wherever Stowage (or its provider, module or
+  VM) is at both ends; an older install is moved by its upgrade, with no fallback or compatibility
+  field, and the CHANGELOG says what its operator does. Toward a third party's client an
+  algorithm is only added, never removed. Each algorithm is one constant or one ordered list; a
+  format another tool reads carries keys as typed entries picked by one preference order, never a
+  field named after an algorithm (`public_key_p384`). Every algorithm in use is in DESIGN's
+  cryptography inventory, with the upstream release that would bring its post-quantum successor.
 - **No mTLS, no client certificates**: registry auth is a pull account + a publisher token.
 - **Operator-facing terminal UI uses Charm's components** (huh forms, bubbles spinners/progress,
   lipgloss layout) — never raw `read` prompts or hand-rolled ANSI. Every interactive step also
