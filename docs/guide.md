@@ -201,7 +201,7 @@ registry:
   push: { provider: token, user: publisher,  token_env: STOWAGE_PUSH_TOKEN }   # the publisher's only
 signing:
   provider: cosign-key
-  key: env://NOTES_SIGNING_KEY              # or a file, or a KMS / Vault URI
+  keys: [env://NOTES_SIGNING_KEY]           # each a file, env://, or a KMS / Vault URI; each signs
   public_keys: [keys/release.pub]           # what every install trusts
 ```
 
@@ -209,8 +209,8 @@ The pull account is read-only and ships to operators; it may not share a secret 
 account. Create a P-384 key pair as "Signing keys" in the [publisher](publisher.md) shows
 (`openssl` makes the key, `cosign import-key-pair` writes the pair; `cosign generate-key-pair`
 makes a P-256 one, which still verifies but `lint` warns of, naming the move to P-384); keep the private key out of the repository and commit
-the public key. To rotate, follow the four steps there: a release listing the old and the new
-key, signed by the old one, comes first.
+the public key. To rotate, follow the three steps there: a release listing the old and the new
+key in both `keys` and `public_keys`, which both sign, comes first.
 
 ## 8. Declare the shapes
 

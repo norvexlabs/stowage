@@ -274,7 +274,7 @@ func TestTheAuditGateRefusals(t *testing.T) {
 				testutil.Write(t, e.root, "audit-allow.yaml", c.allow)
 			}
 			if c.unsigned {
-				testutil.Edit(t, e.root, "stowage.yaml", "signing: { provider: cosign-key, key: env://SIGNING_KEY, public_keys: [keys/release.pub] }\n", "")
+				testutil.Edit(t, e.root, "stowage.yaml", "signing: { provider: cosign-key, keys: [env://SIGNING_KEY], public_keys: [keys/release.pub] }\n", "")
 				e.signer = nil
 			}
 			_, err := e.ship("stable", 1)

@@ -145,29 +145,16 @@ Chrome may move its date earlier. The leaf's own curve is not concerned.
      compatibility: the pins are P-384 by then).
    - **Test:** a new VM is pinned to P-384 and re-read after a reboot. A VM that reports no P-384 key
      is refused, named. A P-256 `id_ecdsa.pub` is passed over, named.
-4. **Publisher keys: `lint` warns on a P-256 key.** `signing: cosign-key` keeps accepting P-256
-   to P-521. `lint` warns on a P-256 entry of `public_keys` and points to the overlap recipe that
-   "Signing keys" in the publisher reference already gives (adding a P-384 key, never swapping).
-   `examples/full/keys/release-2026.pub` becomes a P-384 key, since examples are copied, and the
-   suites sign with a P-384 key. P-256 test fixtures stay, and the warning's test names them.
-5. **Sign with the old and the new key during a rotation.** Today a rotation needs every install
-   to cross the overlap release, and an install that skipped it is refused toward it, named
-   (0.56.0). Signing each release with both keys for a window (`signing.key` taking a list) lets
-   any install take it directly. The verifier already accepts a signature by any trusted key.
-6. **A warning on a classic-only age recipient list.** The list is used by backups and by the
-   secrets export (stowage-deploy too). Classic recipients alone are open to
-   store-now-decrypt-later. The warning names `age-keygen -pq` (`age1pq1…`) and does not refuse.
-   A list mixing post-quantum and classic recipients is refused already.
-7. **The module package signed on P-384 too.** In `terraform-stowage-vm`, `cosign sign-blob
+4. **The module package signed on P-384 too.** In `terraform-stowage-vm`, `cosign sign-blob
    --signing-algorithm ecdsa-sha2-384-nistp384` signs the package's digest beside the keyless
    P-256 signature, which keyless `cosign sign` cannot change. The module's README gives the
    matching verify command.
-8. **The trust engine, checked and written down.** On Windows and macOS, Go verifies an
+5. **The trust engine, checked and written down.** On Windows and macOS, Go verifies an
    unmodified `x509.SystemCertPool()` through the platform verifier, so it inherits the platform's
    distrust. A pool with CAs added may not. Check the registry client's pool (system pool plus a
    `--ca`), the install check's chain read, and the provider's fetch, then state in the docs what
    each does from 2027-02-23.
-9. **Crypto agility: one place per algorithm, and an inventory.** Each algorithm choice is one
+6. **Crypto agility: one place per algorithm, and an inventory.** Each algorithm choice is one
    constant or one ordered list in the code (the front's curves already are: `frontCurves`), read
    wherever it applies, so a change of algorithm is one edit plus its test. DESIGN gets a
    "Cryptography" inventory: per surface (the front, SSH, signing, checksums, age, the seed, the

@@ -39,6 +39,8 @@ func (e ExitError) Error() string { return fmt.Sprintf("exit %d", e.Code) }
 type options struct {
 	buildVersion string
 	getenv       func(string) string
+	// cacheDir replaces the user's cache directory (os.UserCacheDir) in tests.
+	cacheDir string
 	// registryOpts, builder and disks replace the registry transport, the image builder and the
 	// disk builder in tests.
 	registryOpts []registry.Option
@@ -469,4 +471,12 @@ func defaultChannel(channels map[string]spec.Channel, names []string) string {
 		return ""
 	}
 	return names[0]
+}
+
+// userCacheDir is the user's cache directory, or the one a test gave.
+func (o *options) userCacheDir() (string, error) {
+	if o.cacheDir != "" {
+		return o.cacheDir, nil
+	}
+	return os.UserCacheDir()
 }

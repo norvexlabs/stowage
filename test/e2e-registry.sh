@@ -240,7 +240,7 @@ step "the audit gate: a finding the policy refuses stops the ship before stable 
 # The spec names a signing key of its own (lint reads the spec; the run is signed with --test-key,
 # which a test release refuses to be the project's).
 cp "$WORK/other/other.key" "$WORK/other/other.pub" "$P/keys/"
-printf 'signing: { provider: cosign-key, key: keys/other.key, public_keys: [keys/other.pub] }\naudit: { fail_on: negligible, fixable_only: false }\n' >>"$P/stowage.yaml"
+printf 'signing: { provider: cosign-key, keys: [keys/other.key], public_keys: [keys/other.pub] }\naudit: { fail_on: negligible, fixable_only: false }\n' >>"$P/stowage.yaml"
 if "${S[@]}" ship --channel stable --revision 2 --audit-db "$GRYPE_DB" 2>"$WORK/gate.log"; then fail "ship published past the audit gate"; fi
 grep -q 'no channel moves to it: fix them and ship again' "$WORK/gate.log" || { tail -20 "$WORK/gate.log"; fail "the gate's refusal"; }
 grep -q "^  the project's: fixable " "$WORK/gate.log" && grep -q "^  Stowage's: fixable " "$WORK/gate.log" || { tail -20 "$WORK/gate.log"; fail "the refused findings are not printed by owner"; }

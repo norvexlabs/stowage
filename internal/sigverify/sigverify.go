@@ -97,6 +97,11 @@ func readOf(n, total int, dated bool) string {
 // ErrUnsigned is the answer "no signature by a trusted key", as opposed to a failure to check.
 var ErrUnsigned = errors.New("no signature by a trusted key")
 
+// ErrNotAllRead is the answer "none of the referrers read is by a trusted key, and others were
+// not read" (more than are read, or one listed that could not be): a failure to check, never
+// "unsigned" for a reader; a signer may sign then, as its new signature is the newest, read first.
+var ErrNotAllRead = errors.New("the others were not read")
+
 // Registry is the part of the registry client a verification reads.
 type Registry interface {
 	Referrers(ctx context.Context, d name.Digest, t types.MediaType) ([]v1.Descriptor, error)
@@ -195,11 +200,11 @@ func (v *Verifier) Verify(ctx context.Context, r Registry, d name.Digest) error 
 		}
 	}
 	if readErr != nil {
-		return fmt.Errorf("%s: cannot check signatures: %w", d, readErr)
+		return fmt.Errorf("%s: cannot check signatures: %w (%w)", d, readErr, ErrNotAllRead)
 	}
 	// Candidates left unread may hold the signature: never "unsigned", which a reader passes over.
 	if total > len(refs) {
-		return fmt.Errorf("%s: cannot check signatures: none of the %s read is by a trusted key, and the others were not", d, readOf(len(refs), total, dated))
+		return fmt.Errorf("%s: cannot check signatures: none of the %s read is by a trusted key, and %w", d, readOf(len(refs), total, dated), ErrNotAllRead)
 	}
 	if signatures == 0 {
 		return fmt.Errorf("%s: no signature: %w", d, ErrUnsigned)
@@ -274,10 +279,10 @@ func (v *Verifier) Attestation(ctx context.Context, r AttestationRegistry, d nam
 		}
 	}
 	if readErr != nil {
-		return nil, fmt.Errorf("%s: cannot read its attestations: %w", d, readErr)
+		return nil, fmt.Errorf("%s: cannot read its attestations: %w (%w)", d, readErr, ErrNotAllRead)
 	}
 	if total > len(refs) {
-		return nil, fmt.Errorf("%s: cannot read its attestations: no %s attestation by a trusted key among the %s read, and the others were not", d, predicateType, readOf(len(refs), total, dated))
+		return nil, fmt.Errorf("%s: cannot read its attestations: no %s attestation by a trusted key among the %s read, and %w", d, predicateType, readOf(len(refs), total, dated), ErrNotAllRead)
 	}
 	return nil, fmt.Errorf("%s: no %s attestation by a trusted key: %w", d, predicateType, ErrNoAttestation)
 }

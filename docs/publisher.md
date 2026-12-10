@@ -380,7 +380,7 @@ release for a test run, never the project's, without editing the spec:
   trust — the project's `public_keys` are left out, so no install of the project trusts the run's
   key, and an install of the test release trusts no key of the project's. The two go together;
   a project that signs refuses a test release without them (never signed with the project's
-  key), and refuses its own key (`signing.key`, or a copy of it) and its own `public_keys` as
+  key), and refuses its own keys (any of `signing.keys`, or a copy of one) and its own `public_keys` as
   them (compared as keys, whatever their encoding; a project key that cannot be read refuses the
   test release); the public key must be a PEM public key (PKIX or PKCS#1, as installs read).
   Before a ship or promotion builds anything, and again before each signature and attestation,
@@ -484,7 +484,7 @@ release for a test run, never the project's, without editing the spec:
     fails the ship; it refuses an `<id>` that is not a commit, a commit not at `<version>`, and
     a project holding submodules (their content would not be in the checkout; publish such a
     project with `stowage ship`);
-  - a relative `signing.key` is read from the project's own directory (an untracked key file is
+  - a relative key of `signing.keys` is read from the project's own directory (an untracked key file is
     not in the checkout);
   - git runs, here and in the detection, without git's per-hook variables (`GIT_DIR`,
     `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_PREFIX`), and the ship has the commit's environment
@@ -833,23 +833,36 @@ cause. A registry that refuses the first chunk of a disk's upload, before any wa
 An upload given up (lost, failed, or replaced by the one stream) is deleted, unless it holds every
 byte: its commit may be under way.
 
-**Signing** (`signing: { provider: cosign-key, key: …, public_keys: [...] }`): every image, chart,
+**Signing** (`signing: { provider: cosign-key, keys: […], public_keys: [...] }`): every image, chart,
 OS bundle, disk image, OpenTofu package, installer (its index and each of its images) and release manifest is signed
 by digest before its tag moves, with the `cosign` CLI (v3, on
-`PATH`, or `STOWAGE_COSIGN`); a signature already made by a listed public key is not made again.
+`PATH`, or `STOWAGE_COSIGN`); a key whose signature a digest already carries does not sign it
+again, and a digest one of the keys has not signed is signed by that key, whichever release
+published it (a signature the check does not read — past the 64 newest referrers, or behind
+one listed and not served — counts as not made: the key signs again, its new signature read
+first). A key that attests an SBOM attests the one already attested on the digest, by a key of
+`keys` or of `public_keys`, and a new one only when there is none.
 Each new signature, and each new SBOM attestation, is read back before the tag moves; a registry
 that serves it (or its manifest) some seconds after the write (read-after-write lag) is read
 again after 1, 2, 4, 8, 15 and 30 s, a minute in all, while the read answers as such a registry
 does (no signature or attestation yet, a manifest or blob not found, 429 or 5xx, a connection
 that failed or timed out); any other answer (an account refused, a certificate not trusted, a key
 that cannot be read) stops the ship at once. Still none after the minute: `signed <digest>, and the registry still serves no signature
-by a trusted key after 1m0s: the registry may not serve it yet (run the ship again), or the
-signing key's public half is not in signing.public_keys` (an attestation: `attested the SBOM of
-<digest>, and the registry still serves no attestation by a trusted key after 1m0s: …`, the same
-two causes); another failure: `… its signature could not be read back[ after <time waited>]: …`
+by each signing key after 1m0s: the registry may not serve it yet (run the ship again)` (an
+attestation: `attested the SBOM of <digest>, and the registry still serves no attestation by
+each signing key after 1m0s: …`); another failure: `… its signature could not be read back[ after <time waited>]: …`
 (`… its attestation could not be read back …`).
-`key` is a file (relative to the project root), `env://VAR` or a KMS/Vault URI; an encrypted key
-file reads its password from `COSIGN_PASSWORD`. Signatures are OCI referrers (sigstore bundles),
+`keys` lists the private keys, each a file (relative to the project root), `env://VAR` or a
+KMS/Vault URI (a key listed twice, an empty one or a scalar is refused; the one-key `key:` of
+earlier releases is refused with its fix: `cosign-key: key is now keys, a list (every key in it
+signs every artifact): keys: [K]`); an encrypted key file reads its password from
+`COSIGN_PASSWORD`, so the encrypted files of one project share it. Every key signs (and attests)
+every artifact, in the order listed; a failure with one names it when there are several
+(`signing key K: cosign sign: …`). A command that writes (`ship`, `promote`, `yank`, `prune`, …)
+first derives each key's public key with `cosign public-key` and refuses one that is not in
+`public_keys`, before it reads or writes anything: `signing.keys: K is not the private key of any
+of signing.public_keys, so installs would not trust what it signs: list its public key there
+(cosign public-key --key K)`. Signatures are OCI referrers (sigstore bundles),
 read from the registry's referrers API or, on a registry without one (the GitHub Container
 Registry), its tag fallback, where a referrer listed under its config's type or none is read
 and judged by its own manifest. A check reads at most 64 of a digest's referrers, newest first by
@@ -860,7 +873,7 @@ annotation (another tool's) come after the annotated ones, in the registry's ord
 more than an hour past the clock sorts as undated, after the dated ones; more referrers than
 that are not read: a check finding a trusted signature among the 64 read passes, and one finding
 none answers `cannot check signatures: none of the newest 64 of N read is by a trusted key, and
-the others were not` (`64 of N` when some were undated) — a failure to check, never "unsigned",
+the others were not read` (`64 of N` when some were undated) — a failure to check, never "unsigned",
 so an install never passes over such a release for an older one (an SBOM's read alike: `cannot
 read its attestations: …`); and the
 annotations only order what is read: each signature is still verified. There is no transparency log: the trust anchor is `public_keys`, PEM files in the project that every
@@ -893,19 +906,23 @@ as every check Stowage prints does. Installs and `verify` need nothing: they tak
 
 To move to another key (a P-256 key to P-384, or a key to retire), add it, never swap it:
 
-1. Ship a release whose `public_keys` lists the old and the new key, still signed by the old
-   one (`key:` unchanged): the overlap.
-2. Every install upgrades to it; its installer now trusts both keys.
-3. Ship the next release signed by the new key (`key:` the new one, both still listed).
-4. Once no install runs a release before the overlap, ship one listing the new key alone.
+1. Ship a release whose `keys` and `public_keys` list the old and the new key: both sign it,
+   and its installer trusts both (the overlap). An install trusting only the old key crosses it.
+2. Ship while installs may still run a release before the overlap with both keys still listed:
+   each release is signed by both, so such an install crosses any of them.
+3. Once no install runs a release before the overlap, ship one listing the new key alone, in
+   both lists.
 
-Nothing published is signed again, and a P-256 key stays valid as long as it is listed. Keep the
-overlap published (not yanked, retired or pruned) and in every mirror (`mirror export` of it)
-while an install may run an earlier release: an install that skipped it is refused the new key's
-release, and the refusal names the overlap as the release to upgrade to first (below); without
-it, a VM has no way across, and a Docker or Kubernetes install crosses only by running the new
-release's installer directly (`upgrade --dir D`, `k8s upgrade` without `--version`), checked by
-hand first with the new public key.
+A ship signs each artifact it publishes, and attests its SBOM, with each key that has not, an
+artifact reused from an earlier release (an image left unchanged) included, so every artifact of
+a release carries a signature and an SBOM attestation by each key it lists, a re-run after a
+failure between two keys included. A P-256 key stays valid as long as it is listed. After step 3, an install that
+still runs a release before the overlap is refused the new key's release, and the refusal names
+the latest release signed by a key it trusts as the one to upgrade to first (below): keep those
+releases published (not yanked, retired or pruned) and in every mirror (`mirror export` of them)
+while such an install may exist. Without one, a VM has no way across, and a Docker or Kubernetes
+install crosses only by running the new release's installer directly (`upgrade --dir D`, `k8s
+upgrade` without `--version`), checked by hand first with the new public key.
 
 **Installs verify** the release manifest of every release they read from a registry — `upgrade
 --version` and `updates` on Docker and on Kubernetes, the VM's `updates` and `upgrade` — before anything of it
@@ -952,7 +969,8 @@ which a tag cannot move: `Check the installer: cosign verify --key <public key>
 a PEM `PUBLIC KEY` is named instead: `Check the installer with the project's public key:
 signing.public_keys: …`), the first of `public_keys` (a
 test release's `--test-public-key`), from the project's root, then `  or, with another key: …` for
-each other one, as in a rotation either may sign (or, for a project that does not
+each other one, as a key `public_keys` lists may sign nothing (one kept for installs that
+still trust it alone, while `keys` holds its successor) (or, for a project that does not
 sign, `Not signed (no signing): an install trusts whatever the registry serves.`), then `Then:
 docker run --rm <prefix>/<name>-installer@sha256:… > <name>.sh`.
 Among a version's revisions, `upgrade --version` takes the latest one signed by a trusted key: one

@@ -63,7 +63,7 @@ func registryProject(t *testing.T) string {
 func run(t *testing.T, b *randomBuilder, env map[string]string, args ...string) (string, string, error) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	o := &options{buildVersion: "0.1.0", getenv: func(k string) string { return env[k] }, builder: b, installers: testInstallers,
+	o := &options{buildVersion: "0.1.0", getenv: func(k string) string { return env[k] }, builder: b, installers: testInstallers, cacheDir: t.TempDir(),
 		now: func() time.Time { return time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC) }, out: &out, err: &errOut}
 	cmd := newRoot(o)
 	cmd.SetArgs(args)
@@ -181,7 +181,7 @@ func TestShipPrintsTheBootstrapByDigest(t *testing.T) {
 		writeKey(t, filepath.Join(root, "keys", f), testutil.NewKeySignerOn(t, c).PEM)
 	}
 	p := &project.Project{Root: root, Spec: &spec.Spec{Registry: spec.Registry{Prefix: "ghcr.io/acme/notes"},
-		Signing: &spec.Provider{Name: "cosign-key", Config: map[string]any{"key": "env://K", "public_keys": []any{"keys/old.pub", "keys/new.pub", "keys/p521.pub"}}}}}
+		Signing: &spec.Provider{Name: "cosign-key", Config: map[string]any{"keys": []any{"env://K"}, "public_keys": []any{"keys/old.pub", "keys/new.pub", "keys/p521.pub"}}}}}
 	r := &publish.Ref{Manifest: &release.Manifest{Name: "notes", Artifacts: release.Artifacts{Installer: "sha256:abc"}}}
 	o.printBootstrap(p, r)
 	const pinned = "ghcr.io/acme/notes/notes-installer@sha256:abc"
@@ -249,7 +249,7 @@ func TestReleasesNeedsNoSigner(t *testing.T) {
 	}
 	// Signing on, with no public key on disk, no cosign and no cache directory for its config:
 	// listing still works, checking does not.
-	testutil.Edit(t, root, "stowage.yaml", "images:", "signing: { provider: cosign-key, key: env://K, public_keys: [keys/gone.pub] }\nimages:")
+	testutil.Edit(t, root, "stowage.yaml", "images:", "signing: { provider: cosign-key, keys: [env://K], public_keys: [keys/gone.pub] }\nimages:")
 	t.Setenv("HOME", "")
 	t.Setenv("XDG_CACHE_HOME", "")
 	if out, _, err := run(t, b, map[string]string{"STOWAGE_COSIGN": "/nonexistent/cosign"}, "-C", root, "releases"); err != nil || !strings.Contains(out, "beta-1.0.0") {
@@ -336,7 +336,7 @@ func TestCloudEnvHidesStowagesSecrets(t *testing.T) {
 	}
 	p := &project.Project{Spec: &spec.Spec{
 		Registry: spec.Registry{Push: token("REG_PUSH"), Pull: token("REG_PULL")},
-		Signing:  &spec.Provider{Name: "cosign-key", Config: map[string]any{"key": "env://SIGN_KEY", "public_keys": []string{"k.pub"}}},
+		Signing:  &spec.Provider{Name: "cosign-key", Config: map[string]any{"keys": []any{"env://SIGN_KEY"}, "public_keys": []string{"k.pub"}}},
 	}}
 	got := map[string]bool{}
 	for _, kv := range cloudEnv(p) {
@@ -347,7 +347,8 @@ func TestCloudEnvHidesStowagesSecrets(t *testing.T) {
 	if !got["VAULT_TOKEN"] {
 		t.Error("VAULT_TOKEN hidden with an env:// key")
 	}
-	p.Spec.Signing.Config["key"] = "hashivault://release"
+	// Any of the keys: the second one here.
+	p.Spec.Signing.Config["keys"] = []any{"env://SIGN_KEY", "hashivault://release"}
 	for _, kv := range cloudEnv(p) {
 		if strings.HasPrefix(kv, "VAULT_TOKEN=") {
 			t.Error("VAULT_TOKEN given to OpenTofu with a hashivault:// key")
@@ -431,7 +432,7 @@ func TestShipRefusesAVersionOutOfItsMonth(t *testing.T) {
 func runAt(t *testing.T, b *randomBuilder, env map[string]string, now time.Time, args ...string) (string, string, error) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	o := &options{buildVersion: "0.1.0", getenv: func(k string) string { return env[k] }, builder: b, installers: testInstallers,
+	o := &options{buildVersion: "0.1.0", getenv: func(k string) string { return env[k] }, builder: b, installers: testInstallers, cacheDir: t.TempDir(),
 		now: func() time.Time { return now }, out: &out, err: &errOut}
 	cmd := newRoot(o)
 	cmd.SetArgs(args)

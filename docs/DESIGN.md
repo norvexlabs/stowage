@@ -577,9 +577,10 @@ yanked release and warn when *running* one.
 
 ### 5.1 Signing — a dedicated release key
 
-Off until the project configures a key (`signing: { provider: cosign-key, key: … }`); then mandatory.
+Off until the project configures a key (`signing: { provider: cosign-key, keys: […] }`); then mandatory.
 
-- **Key**: one dedicated signing key per project. The private key is a publisher secret (a file, an
+- **Key**: dedicated signing keys per project, usually one; two while one replaces the other, each
+  signing every artifact. The private key is a publisher secret (a file, an
   env var, or a KMS/Vault URI — cosign accepts the same `--key` forms, so moving the key into Vault
   later changes one value, not the design). The public key is baked into the installer image, the VM
   (`/etc/<name>/signing.pub`) and the chart values.
@@ -600,7 +601,11 @@ Off until the project configures a key (`signing: { provider: cosign-key, key: �
   to plain HTTP (a private IP or `*.localhost` registry other than loopback).
 - **Order**: an image is signed by digest before its tag moves; the release manifest is pushed by
   digest, signed, then tagged — so no tag of a signed project ever holds an unsigned artifact. A
-  signature already made by a trusted key is not made again, which keeps `ship` idempotent.
+  key whose signature (or SBOM attestation) a digest carries does not make it again, which keeps
+  `ship` idempotent; a digest lacking one key's gets it, so every artifact an install checks by
+  itself (the release manifest, a disk set's record, an SBOM `audit` reads) carries each key's,
+  a re-run after a failure between two keys included. The signer itself refuses a key that is
+  none of `public_keys`, so a signature found by each key is a trusted one.
   Within one ship, a digest found signed, or its SBOM found attested, by a trusted key is not
   checked again — not by the release's verification nor by the audit gate, which reads that
   attestation as it was checked; a negative answer or a failure is never kept, and every other
@@ -641,19 +646,25 @@ Off until the project configures a key (`signing: { provider: cosign-key, key: �
 - **No silent downgrade**: the keys are carried by the installed release itself, so an install
   that accepted a signed release refuses an unsigned or wrongly signed one from then on, with no
   extra state; an install of a project that never signed checks nothing.
-- **Rotation**: the baked file holds a key *list*. A release first ships with old + new public keys,
-  is signed with the old one (the overlap); the next release is signed with the new one, and a later
-  one drops the old. Keys are added, never swapped: a P-256 key still verifies (lint warns of it,
-  naming the move, and refuses a key on no curve of `sigverify.KeyCurves`), nothing published
-  is signed again, and the overlap is the bridge every install crosses — the release manifest
-  records no key (an older installer would read a new field as a foreign manifest and stop), so an
-  install that skipped the overlap is refused the new key's release with the overlap named (the
+- **Rotation**: the baked file holds a key *list*, and `signing.keys` signs with a list. A release
+  first ships with old + new in both, signed by both (the overlap); releases stay signed by both
+  while an install may run one before the overlap, so it crosses any of them, and a later one
+  drops the old from both. Signing with both is what spares a lagging install a hop: an install
+  trusting the old key alone reads a signature it trusts on every release of the window. Each key
+  must be listed in `public_keys` (derived with `cosign public-key` before a writing command
+  touches the registry): a key whose signatures no install trusts is a mistake, refused at once
+  rather than found by a refused upgrade. Keys are added, never swapped: a P-256 key still
+  verifies (lint warns of it, naming the move, and refuses a key on no curve of
+  `sigverify.KeyCurves`), an artifact a release reuses gets the signature of each key it lacks, and the
+  release manifest records no key (an older installer would read a new field as a foreign
+  manifest and stop), so an install that still runs a release before the overlap once the old key
+  is dropped is refused the new key's release with the latest release it can take named (the
   latest release after the one it runs, before the one asked, that a key it trusts signs and its
   shape takes, among the 32 latest versions from the one it runs, each judged as `upgrade --version` would pick its revision): a refusal naming its fix, never an automatic hop.
   On Kubernetes the installer run must also carry every key the release lists (its trust is the
-  intersection), so the overlap's own installer runs the next upgrade. The overlap stays published,
-  not yanked or pruned, and in every mirror, while an install may still run an earlier release: a
-  VM has no other way across. cosign signs with the hash of the key's curve (SHA-384 for P-384)
+  intersection), so the overlap's own installer runs the next upgrade. The releases of the window
+  stay published, not yanked or pruned, and in every mirror, while an install may still run an
+  earlier release: a VM has no other way across. cosign signs with the hash of the key's curve (SHA-384 for P-384)
   but its `verify` assumes SHA-256, so every hand check Stowage prints names
   `--signature-digest-algorithm`; the in-process verifier takes the curve's hash itself.
 - **SBOMs**: a signing release attests an SBOM (SPDX JSON, syft) of each image, the installer,

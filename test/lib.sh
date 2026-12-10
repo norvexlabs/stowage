@@ -442,7 +442,7 @@ assert len(lines) == len(s.splitlines()) - 1
 i = lines.index("images:")
 lines.insert(i + 1, f'  postgres: {{ ref: "{pinned}" }}')
 if kairos == "1":
-    lines.insert(i, "signing: { provider: cosign-key, key: keys/release.key, public_keys: [keys/release.pub] }")
+    lines.insert(i, "signing: { provider: cosign-key, keys: [keys/release.key], public_keys: [keys/release.pub] }")
 open(path, "w").write("\n".join(lines) + "\n")
 PY
 }

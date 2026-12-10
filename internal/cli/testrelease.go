@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -14,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
-	"github.com/sigstore/sigstore/pkg/cryptoutils"
 
 	"github.com/norvexlabs/stowage/internal/lint"
 	"github.com/norvexlabs/stowage/internal/project"
@@ -209,7 +207,7 @@ func (t testRelease) signing(p *project.Project) error {
 	if err != nil {
 		return fmt.Errorf("--test-public-key: %w", err)
 	}
-	der, err := publicKeyDER(pub)
+	der, err := publish.PublicKeyDER(pub)
 	if err != nil {
 		return fmt.Errorf("--test-public-key %s: %w", t.Public, err)
 	}
@@ -224,12 +222,13 @@ func (t testRelease) signing(p *project.Project) error {
 		if err != nil {
 			return fmt.Errorf("signing: %w", err)
 		}
-		own := c.Key
-		if !publish.KeyIsURI(own) && !filepath.IsAbs(own) {
-			own = filepath.Join(p.Root, own)
-		}
-		if key == own || sameFile(key, own) {
-			return fmt.Errorf("--test-key %s is the project's signing key", t.Key)
+		for _, own := range c.Keys {
+			if !publish.KeyIsURI(own) && !filepath.IsAbs(own) {
+				own = filepath.Join(p.Root, own)
+			}
+			if key == own || sameFile(key, own) {
+				return fmt.Errorf("--test-key %s is the project's signing key", t.Key)
+			}
 		}
 		// Compared as keys, so another encoding of the project's key is it too; a key of the
 		// project's that cannot be read refuses, as it could be the one given.
@@ -242,7 +241,7 @@ func (t testRelease) signing(p *project.Project) error {
 			if err != nil {
 				return fmt.Errorf("signing.public_keys: %w: a test release's key is checked against the project's", err)
 			}
-			own, err := publicKeyDER(raw)
+			own, err := publish.PublicKeyDER(raw)
 			if err != nil {
 				return fmt.Errorf("signing.public_keys %s: %w: a test release's key is checked against the project's", k, err)
 			}
@@ -251,48 +250,22 @@ func (t testRelease) signing(p *project.Project) error {
 			}
 		}
 	}
-	s.Signing = &spec.Provider{Name: "cosign-key", Config: map[string]any{"key": key, "public_keys": []any{t.Public}}}
+	s.Signing = &spec.Provider{Name: "cosign-key", Config: map[string]any{"keys": []any{key}, "public_keys": []any{t.Public}}}
 	return nil
 }
 
-// sameKey refuses the run's private key unless it is the pair of its public key, trusted (the
-// release's one key): checked before anything is signed.
-func (t testRelease) sameKey(ctx context.Context, s *publish.CosignSigner, trusted []string) error {
-	derived, err := s.PublicKey(ctx)
+// keysListed refuses a signer unless each of its keys is the pair of one of its public keys:
+// refuse(i) is the error for its key i; keysWhat names where the keys were given. Checked before
+// anything is signed.
+func keysListed(ctx context.Context, s *publish.CosignSigner, keysWhat string, refuse func(i int) error) error {
+	i, err := s.Unlisted(ctx)
 	if err != nil {
-		return fmt.Errorf("--test-key: %w", err)
+		return fmt.Errorf("%s: %w", keysWhat, err)
 	}
-	der, err := publicKeyDER(derived)
-	if err != nil {
-		return fmt.Errorf("--test-key: its public key: %w", err)
+	if i >= 0 {
+		return refuse(i)
 	}
-	for _, f := range trusted {
-		raw, err := os.ReadFile(f)
-		if err != nil {
-			return fmt.Errorf("--test-public-key: %w", err)
-		}
-		want, err := publicKeyDER(raw)
-		if err != nil {
-			return fmt.Errorf("--test-public-key %s: %w", f, err)
-		}
-		if bytes.Equal(want, der) {
-			return nil
-		}
-	}
-	return fmt.Errorf("--test-key %s is not the key of --test-public-key %s: not signed", t.Key, t.Public)
-}
-
-// publicKeyDER is a PEM public key's key, as DER: every form installs trust (PKIX or PKCS#1).
-func publicKeyDER(raw []byte) ([]byte, error) {
-	k, err := cryptoutils.UnmarshalPEMToPublicKey(raw)
-	if err != nil {
-		return nil, fmt.Errorf("not a PEM public key: %w", err)
-	}
-	der, err := x509.MarshalPKIXPublicKey(k)
-	if err != nil {
-		return nil, fmt.Errorf("a key of a type cosign does not sign with: %w", err)
-	}
-	return der, nil
+	return nil
 }
 
 // describe is the line every command of a test run prints first.

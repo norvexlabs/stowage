@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -31,7 +32,7 @@ func trProject(t *testing.T, signs, tokens bool) *project.Project {
 	testutil.Write(t, root, "keys/release.key", "the project's private key\n")
 	testutil.Write(t, root, "copy-of-release.key", "the project's private key\n")
 	if signs {
-		testutil.Edit(t, root, "stowage.yaml", "images:", "signing: { provider: cosign-key, key: keys/release.key, public_keys: [keys/release.pub] }\nimages:")
+		testutil.Edit(t, root, "stowage.yaml", "images:", "signing: { provider: cosign-key, keys: [keys/release.key], public_keys: [keys/release.pub] }\nimages:")
 	}
 	if tokens {
 		testutil.Edit(t, root, "stowage.yaml", "pull: { provider: none }", "pull: { provider: token, user: notes-pull, token_env: NOTES_PULL_TOKEN }")
@@ -124,7 +125,7 @@ func TestTestReleaseApply(t *testing.T) {
 	}
 	s := p.Spec
 	abs, _ := filepath.Abs("k.key")
-	if s.Registry.Prefix != "localhost:5000/notes" || s.Signing.Config["key"] != abs || s.Registry.Delete.Name != "" {
+	if s.Registry.Prefix != "localhost:5000/notes" || !reflect.DeepEqual(s.Signing.Config["keys"], []any{abs}) || s.Registry.Delete.Name != "" {
 		t.Fatalf("applied: %+v %+v", s.Registry, s.Signing)
 	}
 	if keys := s.Signing.Config["public_keys"].([]any); len(keys) != 1 || keys[0] != "keys/test.pub" {
@@ -143,7 +144,7 @@ func TestTestReleaseApply(t *testing.T) {
 	// host-scoped credentials needs neither key nor account.
 	p = trProject(t, false, false)
 	if err := (testRelease{Registry: "localhost:5000/notes", Key: "env://RUN_KEY", Public: "keys/test.pub", Shapes: []string{"docker", "kubernetes"}, Pull: "none"}).apply(p); err != nil ||
-		p.Spec.Signing.Config["key"] != "env://RUN_KEY" || p.Spec.Shapes.Kairos != nil || p.Spec.Shapes.Docker == nil || p.Spec.Registry.Pull.Name != "none" || p.Spec.Registry.Push.Name != "docker-config" {
+		!reflect.DeepEqual(p.Spec.Signing.Config["keys"], []any{"env://RUN_KEY"}) || p.Spec.Shapes.Kairos != nil || p.Spec.Shapes.Docker == nil || p.Spec.Registry.Pull.Name != "none" || p.Spec.Registry.Push.Name != "docker-config" {
 		t.Fatalf("env:// key: %v %+v", err, p.Spec.Registry)
 	}
 	p = trProject(t, false, false)
@@ -196,9 +197,11 @@ func TestTestReleaseKeyIsItsPublicKeysPair(t *testing.T) {
 	own, theRun := testutil.NewKeySigner(t), testutil.NewKeySigner(t)
 	testutil.Write(t, root, "keys/release.pub", string(own.PEM))
 	testutil.Write(t, root, "keys/test.pub", string(theRun.PEM))
-	testutil.Edit(t, root, "stowage.yaml", "images:", "signing: { provider: cosign-key, key: env://PROJECT_KEY, public_keys: [keys/release.pub] }\nimages:")
+	testutil.Edit(t, root, "stowage.yaml", "images:", "signing: { provider: cosign-key, keys: [env://PROJECT_KEY], public_keys: [keys/release.pub] }\nimages:")
 	cosign := filepath.Join(t.TempDir(), "cosign")
-	if err := testutil.WriteExecutable(cosign, []byte("#!/bin/sh\n[ \"$1\" = public-key ] && cat \"$FAKE_PUB\"\nexit 0\n")); err != nil {
+	// It derives the public key FAKE_PUB names and signs nothing: the run past the key check
+	// stops at its first signature, not after the minute a signature is waited for.
+	if err := testutil.WriteExecutable(cosign, []byte("#!/bin/sh\n[ \"$1\" = public-key ] && exec cat \"$FAKE_PUB\"\nexit 1\n")); err != nil {
 		t.Fatal(err)
 	}
 	b := &randomBuilder{}
@@ -222,8 +225,43 @@ func TestTestReleaseKeyIsItsPublicKeysPair(t *testing.T) {
 		t.Fatalf("the project's key: %v (%d builds)", err, b.n)
 	}
 	t.Setenv("FAKE_PUB", filepath.Join(root, "keys/test.pub"))
-	if _, _, err := run(t, b, env, test...); err != nil && strings.Contains(err.Error(), "--test-key") || b.n == 0 {
+	if _, _, err := run(t, b, env, test...); err == nil || !strings.Contains(err.Error(), "cosign sign") || b.n == 0 {
 		t.Fatalf("the run's key: %v, %d builds", err, b.n)
+	}
+}
+
+// Each of the project's keys must be the pair of a key its installs trust: a key whose
+// signatures they would not trust is refused before anything is read or written.
+func TestEachSigningKeyIsListed(t *testing.T) {
+	t.Parallel()
+	root := registryProject(t)
+	one, two := testutil.NewKeySigner(t), testutil.NewKeySigner(t)
+	testutil.Write(t, root, "keys/one.pub", string(one.PEM))
+	testutil.Write(t, root, "keys/two.pub", string(two.PEM))
+	testutil.Edit(t, root, "stowage.yaml", "images:", "signing: { provider: cosign-key, keys: [env://ONE, keys/two.key], public_keys: [keys/one.pub] }\nimages:")
+	testutil.Write(t, root, "keys/two.key", "the second key")
+	cosign := filepath.Join(t.TempDir(), "cosign")
+	// env://ONE derives keys/one.pub, the key file keys/two.pub (cosign is given a copy of it); it
+	// signs nothing.
+	script := "#!/bin/sh\n[ \"$1\" = public-key ] || exit 1\ncase $3 in env://ONE) exec cat " + filepath.Join(root, "keys/one.pub") + ";; *) exec cat " + filepath.Join(root, "keys/two.pub") + ";; esac\n"
+	if err := testutil.WriteExecutable(cosign, []byte(script)); err != nil {
+		t.Fatal(err)
+	}
+	b := &randomBuilder{}
+	env := map[string]string{"NOTES_PUSH_TOKEN": "t0ken", "STOWAGE_COSIGN": cosign}
+	for _, cmd := range [][]string{{"ship"}, {"yank", "1.0.0", "--reason", "x"}, {"promote", "1.0.0", "--from", "beta", "--to", "stable"}} {
+		if _, _, err := run(t, b, env, append([]string{"-C", root}, cmd...)...); err == nil ||
+			!strings.Contains(err.Error(), "signing.keys: keys/two.key is not the private key of any of signing.public_keys, so installs would not trust what it signs: list its public key there (cosign public-key --key "+filepath.Join(root, "keys/two.key")+")") {
+			t.Errorf("%s with a key not listed: %v", cmd[0], err)
+		}
+	}
+	if b.n != 0 {
+		t.Fatalf("%d builds before the refusal", b.n)
+	}
+	// Listed, both pass the check: the ship goes on to its first signature.
+	testutil.Edit(t, root, "stowage.yaml", "public_keys: [keys/one.pub]", "public_keys: [keys/one.pub, keys/two.pub]")
+	if _, _, err := run(t, b, env, "-C", root, "ship"); err == nil || !strings.Contains(err.Error(), "cosign sign") || b.n == 0 {
+		t.Fatalf("both keys listed: %v, %d builds", err, b.n)
 	}
 }
 

@@ -12,10 +12,24 @@ follow [SemVer](https://semver.org/).
   recipients, and in the log of every backup encrypted to it (a scheduled one's journal too).
   What it encrypts can be kept today and opened by a quantum computer later; make post-quantum
   keys with `age-keygen -pq` and give those (`age1pq1…`).
-- `lint` warns of a P-256 key in `signing.public_keys`, naming the move to a P-384 key (or, with
-  one listed beside it, to sign with it); it still verifies. A key that is not ECDSA on P-384,
+- `lint` warns of a P-256 key in `signing.public_keys`, naming the move to a P-384 key signing
+  beside it (or, with one listed beside it, to sign with that one too); it still verifies. A key that is not ECDSA on P-384,
   P-521 or P-256 is refused by `lint`, where it used to fail only at signing or verifying. The
   `full` example's release key is P-384.
+- A project signs with several keys: every key of `signing.keys` signs and attests every
+  artifact, so moving to a new key (a P-256 key to P-384) lists both in `keys` and
+  `public_keys` until every install runs a release that lists the new one, and an install that
+  lags behind crosses any release of that window, not one release alone. A command that writes
+  refuses, before it touches the registry, a key whose public key is not in `public_keys`. A ship
+  signs every artifact it publishes, one reused from an earlier release included, with each key
+  that has not signed it.
+
+### Changed
+
+- `signing.key` is now `signing.keys`, a list: replace `key: K` with `keys: [K]` in
+  `stowage.yaml` (`lint` and every command refuse the old form, naming the new one). A key whose
+  public key was missing from `public_keys` used to sign releases installs then refused; it is
+  now refused at the start of the command.
 
 ## [0.63.0] - 2026-12-10
 

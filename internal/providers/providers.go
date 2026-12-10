@@ -197,8 +197,9 @@ func RegistryDelete(p, push spec.Provider) error {
 
 // CosignKeyConfig is the cosign-key signing provider's configuration.
 type CosignKeyConfig struct {
-	// Key is the private key: a file (relative to the project root), env://VAR, or a KMS/Vault URI.
-	Key string `yaml:"key"`
+	// Keys are the private keys, each a file (relative to the project root), env://VAR, or a
+	// KMS/Vault URI: every one signs every artifact, so an install trusting any of them verifies.
+	Keys []string `yaml:"keys"`
 	// PublicKeys are project files; installs trust a signature by any of them.
 	PublicKeys []string `yaml:"public_keys"`
 }
@@ -206,11 +207,25 @@ type CosignKeyConfig struct {
 // CosignKey decodes and checks a cosign-key provider.
 func CosignKey(p *spec.Provider) (CosignKeyConfig, error) {
 	var c CosignKeyConfig
+	if k, ok := p.Config["key"].(string); ok {
+		return c, fmt.Errorf("cosign-key: key is now keys, a list (every key in it signs every artifact): keys: [%s]", k)
+	}
+	if k, ok := p.Config["keys"].(string); ok {
+		return c, fmt.Errorf("cosign-key: keys is a list: keys: [%s]", k)
+	}
 	if err := p.Decode(&c); err != nil {
 		return c, err
 	}
-	if c.Key == "" {
-		return c, errors.New("cosign-key: key is required (a file, env://VAR, hashivault://… or a KMS URI)")
+	if len(c.Keys) == 0 {
+		return c, errors.New("cosign-key: keys is required (each a file, env://VAR, hashivault://… or a KMS URI)")
+	}
+	for i, k := range c.Keys {
+		if k == "" {
+			return c, fmt.Errorf("cosign-key: keys[%d] is empty", i)
+		}
+		if slices.Index(c.Keys, k) != i {
+			return c, fmt.Errorf("cosign-key: keys lists %s twice", k)
+		}
 	}
 	if len(c.PublicKeys) == 0 {
 		return c, errors.New("cosign-key: public_keys is required (the keys installs trust; list old + new while rotating)")

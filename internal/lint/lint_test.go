@@ -375,7 +375,7 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"l4 tls alpn mark", []edit{{sp, "tls: { domain_input: ECHO_DOMAIN }", "tls: { domain_input: ECHO_DOMAIN, alpn: [stowage-no-alpn] }"}}, nil, `l4.routes[2].tls.alpn[0]: "stowage-no-alpn" is Stowage's own`},
 		{"l4 tls alpn twice", []edit{{sp, "tls: { domain_input: ECHO_DOMAIN }", "tls: { domain_input: ECHO_DOMAIN, alpn: [echo, echo] }"}}, nil, `l4.routes[2].tls.alpn[1]: "echo" is listed twice`},
 		{"absolute path", []edit{{sp, "compose: deploy/compose.yaml", "compose: /etc/compose.yaml"}}, nil, "must be relative to the project root"},
-		{"audit unsigned", []edit{{sp, "provider: cosign-key\n  key: env://ATLAS_SIGNING_KEY", "provider: none\n  key: env://ATLAS_SIGNING_KEY"}}, nil, "audit: a project that signs no release"},
+		{"audit unsigned", []edit{{sp, "provider: cosign-key\n  keys: [env://ATLAS_SIGNING_KEY]", "provider: none\n  keys: [env://ATLAS_SIGNING_KEY]"}}, nil, "audit: a project that signs no release"},
 		{"audit fail_on", []edit{{sp, "fail_on: critical", "fail_on: none"}}, nil, `audit.fail_on: "none": one of negligible`},
 		{"audit allow missing", []edit{{sp, "allow: audit-allow.yaml", "allow: no-such.yaml"}}, nil, "audit.allow: no-such.yaml:"},
 		{"audit allow reason", []edit{{"audit-allow.yaml", "  reason: a fixture", "  reasons: a fixture"}}, nil, "audit.allow: audit-allow.yaml: yaml: unmarshal errors"},
@@ -383,7 +383,7 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		// Stowage's images are the release's only when its graph builds them: no volume owned, no chown.
 		{"audit allow stowage image not built", []edit{{sp, "postgres: { uid: 70 }", "postgres: {}"}, {sp, "spool:    { uid: 65532 }", "spool:    {}"}, {"audit-allow.yaml", "artifact: os", "artifact: chown"}}, nil, `artifact "chown" is no artifact of the release: one of api, ingest, postgres, provision, ui, os, front, backup, audit, installer, or "*"`},
 		{"audit allow backup runner not built", []edit{{sp, "backup:\n  provider: pg-age-rclone\n", "backup:\n  provider: command\n  command: [./backup.sh]\n"}, {sp, "  default_profile: full\n  profiles:\n    full: all\n    config: [organisations, users, api_keys, settings]\n    lean: { exclude: [events, \"audit_*\"] }\n  volumes: [spool]", ""}, {"audit-allow.yaml", "artifact: os", "artifact: backup"}}, nil, `artifact "backup" is no artifact of the release`},
-		{"audit allow scanner not built", []edit{{sp, "signing:\n  provider: cosign-key\n  key: env://ATLAS_SIGNING_KEY\n  public_keys: [keys/release-2026.pub]\n", "signing: { provider: none }\n"}, {"audit-allow.yaml", "artifact: os", "artifact: audit"}}, nil, `artifact "audit" is no artifact of the release`},
+		{"audit allow scanner not built", []edit{{sp, "signing:\n  provider: cosign-key\n  keys: [env://ATLAS_SIGNING_KEY]\n  public_keys: [keys/release-2026.pub]\n", "signing: { provider: none }\n"}, {"audit-allow.yaml", "artifact: os", "artifact: audit"}}, nil, `artifact "audit" is no artifact of the release`},
 		{"audit allow artifact", []edit{{"audit-allow.yaml", "artifact: os", "artifact: osx"}}, nil, `audit.allow: audit-allow.yaml: allowance GO-0000-0001 in osx (package example.com/fixture) (path /usr/bin/fixture): artifact "osx" is no artifact of the release: one of api, ingest, postgres, provision, ui, os, front, backup, chown, audit, installer, or "*"`},
 		{"audit allow path", []edit{{"audit-allow.yaml", "path: /usr/bin/fixture", "path: usr/bin/fixture"}}, nil, `path "usr/bin/fixture": an absolute, clean path`},
 		{"audit allow forever", []edit{{"audit-allow.yaml", "expires: 2027-01-31", "expires: 2099-01-01"}}, nil, "expires 2099-01-01: more than a year ahead"},
@@ -3563,7 +3563,7 @@ func pubPEM(t *testing.T, k string) string {
 }
 
 // A release key's curve: P-384 and P-521 pass, a P-256 key is warned about (never refused: it still
-// verifies), naming a P-384 key to add, or, with a stronger key listed beside it, to sign with that;
+// verifies), naming a P-384 key to add, or, with a stronger key listed beside it, to sign with that too;
 // a key on no curve a release key may be on is refused, naming them.
 func TestAReleaseKeysCurve(t *testing.T) {
 	t.Parallel()
@@ -3574,9 +3574,9 @@ func TestAReleaseKeysCurve(t *testing.T) {
 	}{
 		{[]string{"P-384"}, "", ""},
 		{[]string{"P-521"}, "", ""},
-		{[]string{"P-256"}, "warning: signing.public_keys[0]: keys/k0.pub " + p256 + "add a P-384 one beside it and sign with that", ""},
-		{[]string{"P-384", "P-256"}, "warning: signing.public_keys[1]: keys/k1.pub " + p256 + "sign with the stronger key listed beside it", ""},
-		{[]string{"P-256", "P-521"}, "warning: signing.public_keys[0]: keys/k0.pub " + p256 + "sign with the stronger key listed beside it", ""},
+		{[]string{"P-256"}, "warning: signing.public_keys[0]: keys/k0.pub " + p256 + "add a P-384 key beside it, in signing.keys and signing.public_keys, so both sign", ""},
+		{[]string{"P-384", "P-256"}, "warning: signing.public_keys[1]: keys/k1.pub " + p256 + "sign with the stronger key listed beside it too (signing.keys)", ""},
+		{[]string{"P-256", "P-521"}, "warning: signing.public_keys[0]: keys/k0.pub " + p256 + "sign with the stronger key listed beside it too (signing.keys)", ""},
 		{[]string{"ed25519"}, "", "signing.public_keys[0]: keys/k0.pub is not an ECDSA key on P-384, P-521 or P-256"},
 	} {
 		root := testutil.CopyExample(t, "full")

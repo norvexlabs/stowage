@@ -65,7 +65,7 @@ registry:
   prefix: r.example/x
   pull: { provider: none }
   push: { provider: token, user: p, token_env: T }
-signing: { provider: cosign-key, key: env://SECRET, public_keys: [a.pub] }
+signing: { provider: cosign-key, keys: [env://SECRET], public_keys: [a.pub] }
 lint: { accept: lint-accept.yaml }
 `))
 	if err != nil {
@@ -78,14 +78,14 @@ lint: { accept: lint-accept.yaml }
 	if v.Registry.Prefix != "r.example/x" || v.Registry.Pull.Name != "none" {
 		t.Error("runtime registry fields dropped")
 	}
-	if _, ok := v.Signing.Config["key"]; ok {
+	if _, ok := v.Signing.Config["keys"]; ok {
 		t.Error("the signing key reached the runtime view")
 	}
 	if !reflect.DeepEqual(v.Signing.Config["public_keys"], []any{"a.pub"}) {
 		t.Errorf("public keys = %v", v.Signing.Config["public_keys"])
 	}
 	// The original is untouched.
-	if s.Signing.Config["key"] != "env://SECRET" || s.Channels == nil || s.Lint == nil || s.Lint.Accept != "lint-accept.yaml" {
+	if !reflect.DeepEqual(s.Signing.Config["keys"], []any{"env://SECRET"}) || s.Channels == nil || s.Lint == nil || s.Lint.Accept != "lint-accept.yaml" {
 		t.Error("RuntimeView mutated the spec")
 	}
 }

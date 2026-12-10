@@ -344,13 +344,29 @@ func TestHookInstall(t *testing.T) {
 func TestHookShipSigningKey(t *testing.T) {
 	t.Parallel()
 	root := testutil.CopyExample(t, "full")
-	testutil.Edit(t, root, "stowage.yaml", "key: env://ATLAS_SIGNING_KEY", "key: keys/release.key")
+	testutil.Edit(t, root, "stowage.yaml", "keys: [env://ATLAS_SIGNING_KEY]", "keys: [keys/release.key]")
 	p, err := project.Open(root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain := &options{getenv: func(string) string { return "" }}
-	at := plain.inCheckout("/git/stowage/tree/c0ffee", "proj", "proj/stowage.yaml", "/work/proj")
+	// The signer checks its key is listed: a cosign deriving the project's public key, and the
+	// key file in both places, so only the path read can tell them apart.
+	work := t.TempDir()
+	cosign := filepath.Join(t.TempDir(), "cosign")
+	if err := testutil.WriteExecutable(cosign, []byte("#!/bin/sh\ncat "+filepath.Join(root, "keys", "release-2026.pub")+"\n")); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{root, work} {
+		writeKey(t, filepath.Join(dir, "keys", "release.key"), []byte("a key"))
+	}
+	getenv := func(k string) string {
+		if k == "STOWAGE_COSIGN" {
+			return cosign
+		}
+		return ""
+	}
+	plain := &options{getenv: getenv, cacheDir: t.TempDir()}
+	at := plain.inCheckout("/git/stowage/tree/c0ffee", "proj", "proj/stowage.yaml", work)
 	if at.root != "/git/stowage/tree/c0ffee/proj" || at.specPath != "/git/stowage/tree/c0ffee/proj/stowage.yaml" || plain.root != "" {
 		t.Fatalf("in the checkout: root %s, spec %s (original root %q)", at.root, at.specPath, plain.root)
 	}
@@ -359,13 +375,13 @@ func TestHookShipSigningKey(t *testing.T) {
 		want string
 	}{
 		{plain, filepath.Join(root, "keys", "release.key")},
-		{at, "/work/proj/keys/release.key"},
+		{at, filepath.Join(work, "keys", "release.key")},
 	} {
 		s, err := c.o.signer(context.Background(), p, authn.NewMultiKeychain(), writeAccess, registry.New(authn.NewMultiKeychain()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if k := s.(*publish.CosignSigner).Key; k != c.want {
+		if k := s.(*publish.CosignSigner).Keys; len(k) != 1 || k[0] != c.want {
 			t.Errorf("keyRoot %q: key %s, want %s", c.o.keyRoot, k, c.want)
 		}
 	}

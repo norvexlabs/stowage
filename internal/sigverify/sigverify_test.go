@@ -236,13 +236,18 @@ func TestFailureToReadIsNotUnsigned(t *testing.T) {
 		"list":   {err: errors.New("503")},
 		"bundle": {},
 	} {
-		if err := v.Verify(context.Background(), r, d); err == nil || errors.Is(err, ErrUnsigned) || !strings.Contains(err.Error(), "cannot check signatures") {
+		err := v.Verify(context.Background(), r, d)
+		if err == nil || errors.Is(err, ErrUnsigned) || !strings.Contains(err.Error(), "cannot check signatures") {
 			t.Errorf("%s: %v", what, err)
+		}
+		// A referrer listed and not read is one not read; a listing that failed is no answer.
+		if errors.Is(err, ErrNotAllRead) != (what == "bundle") {
+			t.Errorf("%s: not all read: %v", what, err)
 		}
 	}
 	// Candidates left unread may hold the signature: past the bound, none verifying is a failure
 	// to check, never "unsigned"; at the bound, every one was read.
-	if err := v.Verify(context.Background(), fixed{bundle: []byte("{}"), n: maxBundles + 1}, d); err == nil || errors.Is(err, ErrUnsigned) || !strings.Contains(err.Error(), "cannot check signatures") {
+	if err := v.Verify(context.Background(), fixed{bundle: []byte("{}"), n: maxBundles + 1}, d); err == nil || errors.Is(err, ErrUnsigned) || !errors.Is(err, ErrNotAllRead) || !strings.Contains(err.Error(), "cannot check signatures") {
 		t.Errorf("past the bound: %v", err)
 	}
 	if err := v.Verify(context.Background(), fixed{bundle: []byte("{}"), n: maxBundles}, d); !errors.Is(err, ErrUnsigned) {
@@ -511,7 +516,7 @@ func TestAnAttestationReadPastTheBoundFailsClosed(t *testing.T) {
 		t.Fatalf("the newest of %d: %v", maxBundles+1, err)
 	}
 	_, err := v.Attestation(ctx, l.with(maxBundles, k.Predicate, now.Add(time.Minute), true), d, k.Predicate)
-	if err == nil || errors.Is(err, ErrNoAttestation) || !strings.Contains(err.Error(), "cannot read its attestations") {
+	if err == nil || errors.Is(err, ErrNoAttestation) || !errors.Is(err, ErrNotAllRead) || !strings.Contains(err.Error(), "cannot read its attestations") {
 		t.Fatalf("pushed out of those read: %v", err)
 	}
 }

@@ -528,8 +528,8 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   import, before OpenTofu recorded it, leaves such a snapshot — and an image not ready is deleted
   with the snapshot of its name.
   OpenTofu runs with the publisher's environment less every `STOWAGE_`, `COSIGN_` and `TF_`
-  variable, the registry accounts' token variables, an `env://` signing key's and, for a
-  `hashivault://` key, every `VAULT_` variable; plus `TF_IN_AUTOMATION=1`, `TF_INPUT=0`,
+  variable, the registry accounts' token variables, the variable of each `env://` signing key and,
+  when one of the keys is a `hashivault://` one, every `VAULT_` variable; plus `TF_IN_AUTOMATION=1`, `TF_INPUT=0`,
   `TF_PLUGIN_CACHE_DIR` and `TF_CLI_CONFIG_FILE` naming an empty `$XDG_CACHE_HOME/stowage/cloud/tofurc`
   (the publisher's `~/.tofurc` is not read). Its output goes to `ship`'s standard error. A cloud
   listed without any setting is skipped (`cloud <cloud>: not uploaded (set …)`); a failed
@@ -617,7 +617,8 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
 - **The front** routes by hostname, then by path: each route maps a `domain_input` (and, for
   routes sharing one, a `path` prefix) to `<service>:<port>`; `front.portal` names the route whose
   URL the installer prints at the end.
-- **Signing** (`cosign-key`): `key` and `public_keys` are required; each public key is a project
+- **Signing** (`cosign-key`): `keys` (a list; every key signs every artifact) and `public_keys`
+  are required (the one-key `key:` is refused, naming `keys: [K]`); each public key is a project
   file holding a PEM `PUBLIC KEY` block (as `cosign import-key-pair` writes it for a P-384 key, or
   `cosign generate-key-pair` for a P-256 one; see "Signing keys" in the [publisher](publisher.md)).
   A key is ECDSA on P-384, P-521 or P-256; any other is refused (`FILE is not an ECDSA key on

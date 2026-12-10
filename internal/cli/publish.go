@@ -76,7 +76,7 @@ func (o *options) publisher(ctx context.Context, p *project.Project, a access) (
 	var cloudErr error
 	if a == writeAccess && (builder == nil || kairosShape) {
 		// Builds land in the user's cache, on disk: an OS bundle and its disks are gigabytes.
-		cache, err := os.UserCacheDir()
+		cache, err := o.userCacheDir()
 		if err != nil {
 			return nil, err
 		}
@@ -240,7 +240,7 @@ func (o *options) sbomMaker(p *project.Project, kc authn.Keychain) (publish.SBOM
 	if err != nil {
 		return nil, err
 	}
-	cache, err := os.UserCacheDir()
+	cache, err := o.userCacheDir()
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +266,7 @@ func (o *options) signer(ctx context.Context, p *project.Project, kc authn.Keych
 	if err != nil {
 		return nil, err
 	}
-	cache, err := os.UserCacheDir()
+	cache, err := o.userCacheDir()
 	if err != nil {
 		return nil, err
 	}
@@ -280,24 +280,36 @@ func (o *options) signer(ctx context.Context, p *project.Project, kc authn.Keych
 		s.PublicKeys = append(s.PublicKeys, path)
 	}
 	if a == writeAccess {
-		s.Key = c.Key
-		if !publish.KeyIsURI(c.Key) && !filepath.IsAbs(c.Key) {
-			base := p.Root
-			if o.keyRoot != "" {
-				base = o.keyRoot
+		for _, k := range c.Keys {
+			if !publish.KeyIsURI(k) && !filepath.IsAbs(k) {
+				base := p.Root
+				if o.keyRoot != "" {
+					base = o.keyRoot
+				}
+				k = filepath.Join(base, k)
 			}
-			s.Key = filepath.Join(base, c.Key)
+			s.Keys = append(s.Keys, k)
 		}
 	}
 	signer, err := publish.NewCosignSigner(s)
-	if err != nil || a != writeAccess || o.test.Key == "" {
+	if err != nil || a != writeAccess {
 		return signer, err
 	}
-	// A test release is signed with the run's key alone: the key given must be the one its public
-	// key names, so no form of the project's key (env://, a copy re-encrypted) signs it. Checked
-	// once, before the command writes anything: the signer signs with the key as it read it when
-	// made (a file's private copy; env:// and KMS keys do not change under a run), the key checked.
-	if err := o.test.sameKey(ctx, signer, s.PublicKeys); err != nil {
+	// Each key's signatures must verify with a key installs trust: checked once, before the
+	// command writes anything. The signer signs with each key as it read it when made (a file's
+	// private copy; env:// and KMS keys do not change under a run), the key checked. A test
+	// release is signed with the run's key alone, which must be the one its public key names, so
+	// no form of the project's key (env://, a copy re-encrypted) signs it.
+	if o.test.Key != "" {
+		err = keysListed(ctx, signer, "--test-key", func(int) error {
+			return fmt.Errorf("--test-key %s is not the key of --test-public-key %s: not signed", o.test.Key, o.test.Public)
+		})
+	} else {
+		err = keysListed(ctx, signer, "signing.keys", func(i int) error {
+			return fmt.Errorf("signing.keys: %s is not the private key of any of signing.public_keys, so installs would not trust what it signs: list its public key there (cosign public-key --key %s)", c.Keys[i], signer.Keys[i])
+		})
+	}
+	if err != nil {
 		return nil, err
 	}
 	return signer, nil

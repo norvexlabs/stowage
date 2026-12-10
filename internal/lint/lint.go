@@ -356,11 +356,11 @@ func (l *linter) registry() {
 			if !curves[i].Warned {
 				continue
 			}
-			hint := "add a " + sigverify.KeyCurves[0].Name + " one beside it and sign with that"
+			hint := "add a " + sigverify.KeyCurves[0].Name + " key beside it, in signing.keys and signing.public_keys, so both sign"
 			if strong {
-				hint = "sign with the stronger key listed beside it"
+				hint = "sign with the stronger key listed beside it too (signing.keys)"
 			}
-			l.warnf(fmt.Sprintf("signing.public_keys[%d]", i), "%s is a %s key: %s, then drop this one once every install has crossed a release signed by the new key (\"Signing keys\" in docs/publisher.md)", k, curves[i].Name, hint)
+			l.warnf(fmt.Sprintf("signing.public_keys[%d]", i), "%s is a %s key: %s, then drop this one from both once every install runs a release listing the new key (\"Signing keys\" in docs/publisher.md)", k, curves[i].Name, hint)
 		}
 	}
 }

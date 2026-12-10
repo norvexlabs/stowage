@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -20,6 +22,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 
+	"github.com/sigstore/sigstore/pkg/cryptoutils"
+
 	"github.com/norvexlabs/stowage/internal/registry"
 	"github.com/norvexlabs/stowage/internal/sbom"
 	"github.com/norvexlabs/stowage/internal/sigverify"
@@ -27,13 +31,23 @@ import (
 
 // Signer signs artifacts and checks their signatures, always by digest.
 type Signer interface {
-	Sign(ctx context.Context, d name.Digest) error
+	// Sign signs d with the signing keys at the indices keys (SignedByEach's answer).
+	Sign(ctx context.Context, d name.Digest, keys []int) error
+	// SignedByEach is the indices of the signing keys whose signature d does not carry (none: d
+	// is signed by each), or an error when it could not tell.
+	SignedByEach(ctx context.Context, d name.Digest) ([]int, error)
 	// Verify returns nil when d carries a signature made by one of the trusted keys, an error
 	// wrapping ErrUnsigned when it carries none, and any other error when it could not tell (the
 	// registry, the key store or the signing tool failed).
 	Verify(ctx context.Context, d name.Digest) error
-	// Attest attaches doc, d's SBOM (SPDX JSON), as an attestation signed by the key.
-	Attest(ctx context.Context, d name.Digest, doc []byte) error
+	// Attest attaches doc, d's SBOM (SPDX JSON), as an attestation by the signing keys at the
+	// indices keys (AttestedByEach's answer).
+	Attest(ctx context.Context, d name.Digest, doc []byte, keys []int) error
+	// AttestedByEach is the SBOM the first signing key that attested d attested, else one a
+	// trusted key attested (nil when none did: a digest carries one SBOM, which a key that has not
+	// attests too), and the indices of the signing keys that did not, or an error when it could
+	// not tell.
+	AttestedByEach(ctx context.Context, d name.Digest) (doc []byte, lacking []int, err error)
 	// Attestation is d's SBOM attested by a trusted key; an error wrapping ErrNoAttestation when
 	// it carries none, any other when it could not tell.
 	Attestation(ctx context.Context, d name.Digest) ([]byte, error)
@@ -60,24 +74,31 @@ var (
 // installs check them.
 type CosignSigner struct {
 	Cosign string // the cosign CLI; "cosign" when empty
-	// Key is the private key: a file, env://VAR, or a KMS/Vault URI. Empty for a verify-only signer.
-	Key        string
+	// Keys are the private keys, each a file, env://VAR, or a KMS/Vault URI: each signs every
+	// artifact, in order. None for a verify-only signer.
+	Keys       []string
 	PublicKeys []string // files; a signature by any of them verifies
 	Registry   name.Registry
 	Auth       authn.Authenticator
 	WorkDir    string             // holds the per-call Docker config; on disk, private to the user
 	Reader     sigverify.Registry // reads the signatures
 	verifier   *sigverify.Verifier
-	// keyData is a file key's content, read once, by the signer's first cosign call: each call
-	// gets a 0600 copy of it in its own private directory (where its Docker config is, which a
+	// keyData holds each file key's content, read once, by the signer's first cosign call: each call
+	// gets a 0600 copy of its key in its own private directory (where its Docker config is, which a
 	// cosign run in a container is given too), removed when the call ends, so a file changed
-	// during the run signs nothing and the key a check derived (PublicKey) is the key that signs.
+	// during the run signs nothing and the key a check derived (SigningKeys) is the key that signs.
 	// A run killed during a call leaves that directory, private to the user, as it leaves the
 	// call's Docker config. An env:// or KMS/Vault key is no file: the environment is the process's
 	// own, a KMS key is held by its service.
-	keyData []byte
-	keyErr  error
-	keyOnce *sync.Once
+	// Kept once read: a failure is tried again by the next call.
+	keyData map[string][]byte
+	keyMu   *sync.Mutex
+	// pems are the public keys cosign derives from Keys, in order, and own a verifier trusting
+	// each alone, once each is one of PublicKeys; kept once derived (a failure is tried again).
+	mu      *sync.Mutex
+	pems    [][]byte
+	own     []*sigverify.Verifier
+	trusted [][]byte // PublicKeys, as DER
 }
 
 // keyURI matches the key forms cosign reads other than a file: env://, KMS and Vault URIs, pkcs11:.
@@ -92,7 +113,7 @@ func KeyIsURI(key string) bool { return keyURI.MatchString(key) }
 // HTTPS fails, which would send the publisher's credentials in clear; only a loopback registry may
 // use HTTP. A verify-only signer carries the pull account, which installs hold anyway.
 func NewCosignSigner(s CosignSigner) (*CosignSigner, error) {
-	if s.Key != "" && s.Registry.Scheme() == "http" && !registry.Loopback(hostname(s.Registry.RegistryStr())) {
+	if len(s.Keys) > 0 && s.Registry.Scheme() == "http" && !registry.Loopback(hostname(s.Registry.RegistryStr())) {
 		return nil, fmt.Errorf("signing: cosign could fall back to plain HTTP for %s and send the registry credentials in clear; reach the registry by a DNS name over HTTPS", s.Registry.RegistryStr())
 	}
 	if len(s.PublicKeys) == 0 {
@@ -108,13 +129,18 @@ func NewCosignSigner(s CosignSigner) (*CosignSigner, error) {
 			return nil, fmt.Errorf("signing.public_keys: %w", err)
 		}
 		pems[k] = b
+		der, err := PublicKeyDER(b)
+		if err != nil {
+			return nil, fmt.Errorf("signing.public_keys: %s: %w", k, err)
+		}
+		s.trusted = append(s.trusted, der)
 	}
 	v, err := sigverify.New(pems)
 	if err != nil {
 		return nil, fmt.Errorf("signing.public_keys: %w", err)
 	}
 	s.verifier = v
-	s.keyOnce = new(sync.Once)
+	s.keyMu, s.mu = new(sync.Mutex), new(sync.Mutex)
 	return &s, nil
 }
 
@@ -126,28 +152,191 @@ func hostname(hostport string) string {
 }
 
 // Sign implements Signer.
-func (s *CosignSigner) Sign(ctx context.Context, d name.Digest) error {
-	if s.Key == "" {
+func (s *CosignSigner) Sign(ctx context.Context, d name.Digest, keys []int) error {
+	if len(s.Keys) == 0 {
 		return errors.New("signing: no private key (a read-only command cannot sign)")
 	}
-	args := []string{"--key", s.Key, "--tlog-upload=false", "--use-signing-config=false", "--yes", d.String()}
-	if registry.Loopback(hostname(s.Registry.RegistryStr())) {
-		args = append([]string{"--allow-http-registry"}, args...)
+	if _, err := s.ownVerifiers(ctx); err != nil {
+		return err
 	}
-	return s.run(ctx, nil, true, "sign", args...)
+	for _, i := range keys {
+		args := []string{"--key", s.Keys[i], "--tlog-upload=false", "--use-signing-config=false", "--yes", d.String()}
+		if registry.Loopback(hostname(s.Registry.RegistryStr())) {
+			args = append([]string{"--allow-http-registry"}, args...)
+		}
+		if err := s.run(ctx, nil, true, "sign", args...); err != nil {
+			return s.keyErr(s.Keys[i], err)
+		}
+	}
+	return nil
 }
 
-// PublicKey is the PEM public key of the private key s.Key, as cosign derives it: what its
-// signatures verify against, whatever form the key is given in.
-func (s *CosignSigner) PublicKey(ctx context.Context) ([]byte, error) {
-	if s.Key == "" {
-		return nil, errors.New("signing: no private key")
-	}
-	var out bytes.Buffer
-	if err := s.run(ctx, &out, false, "public-key", "--key", s.Key); err != nil {
+// SignedByEach implements Signer. A key whose signature is not among the referrers read
+// (sigverify.ErrNotAllRead) lacks one: its new signature is the newest, which a read takes first.
+func (s *CosignSigner) SignedByEach(ctx context.Context, d name.Digest) ([]int, error) {
+	own, err := s.ownVerifiers(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return out.Bytes(), nil
+	var lacking []int
+	for i, v := range own {
+		if err := v.Verify(ctx, s.Reader, d); errors.Is(err, ErrUnsigned) || errors.Is(err, sigverify.ErrNotAllRead) {
+			lacking = append(lacking, i)
+		} else if err != nil {
+			return nil, s.keyErr(s.Keys[i], err)
+		}
+	}
+	return lacking, nil
+}
+
+// AttestedByEach implements Signer, as SignedByEach.
+func (s *CosignSigner) AttestedByEach(ctx context.Context, d name.Digest) ([]byte, []int, error) {
+	r, ok := s.Reader.(sigverify.AttestationRegistry)
+	if !ok {
+		return nil, nil, errors.New("signing: the registry reader cannot read attestations")
+	}
+	own, err := s.ownVerifiers(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var lacking []int
+	var doc []byte
+	for i, v := range own {
+		got, err := v.Attestation(ctx, r, d, sbom.PredicateType)
+		switch {
+		case errors.Is(err, ErrNoAttestation) || errors.Is(err, sigverify.ErrNotAllRead):
+			lacking = append(lacking, i)
+		case err != nil:
+			return nil, nil, s.keyErr(s.Keys[i], err)
+		case doc == nil:
+			doc = got
+		}
+	}
+	// A key public_keys lists and that signs no more may have attested it.
+	if doc == nil && len(s.trusted) > len(s.Keys) {
+		got, err := s.verifier.Attestation(ctx, r, d, sbom.PredicateType)
+		switch {
+		case err == nil:
+			doc = got
+		case !errors.Is(err, ErrNoAttestation) && !errors.Is(err, sigverify.ErrNotAllRead):
+			return nil, nil, err
+		}
+	}
+	return doc, lacking, nil
+}
+
+// keyErr names the key a call failed with when there are several; a key file that could not be
+// read names itself.
+func (s *CosignSigner) keyErr(k string, err error) error {
+	var pe *fs.PathError
+	if len(s.Keys) < 2 || errors.As(err, &pe) {
+		return err
+	}
+	return fmt.Errorf("signing key %s: %w", k, err)
+}
+
+// keyFiles is each file key's content, read by the first call that reads them all.
+func (s *CosignSigner) keyFiles() (map[string][]byte, error) {
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	if s.keyData != nil {
+		return s.keyData, nil
+	}
+	data := map[string][]byte{}
+	for _, k := range s.Keys {
+		if KeyIsURI(k) {
+			continue
+		}
+		b, err := os.ReadFile(k)
+		if err != nil {
+			return nil, err
+		}
+		data[k] = b
+	}
+	s.keyData = data
+	return data, nil
+}
+
+// SigningKeys is the PEM public key of each private key, in the order of Keys, as cosign derives
+// it: what its signatures verify against, whatever form the key is given in. Kept once derived.
+func (s *CosignSigner) SigningKeys(ctx context.Context) ([][]byte, error) {
+	if len(s.Keys) == 0 {
+		return nil, errors.New("signing: no private key")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pems != nil {
+		return s.pems, nil
+	}
+	var pems [][]byte
+	for _, k := range s.Keys {
+		var out bytes.Buffer
+		if err := s.run(ctx, &out, false, "public-key", "--key", k); err != nil {
+			return nil, s.keyErr(k, err)
+		}
+		pems = append(pems, out.Bytes())
+	}
+	s.pems = pems
+	return pems, nil
+}
+
+// Unlisted is the index of the first signing key that is the pair of none of PublicKeys, -1 when
+// each is one of them.
+func (s *CosignSigner) Unlisted(ctx context.Context) (int, error) {
+	pems, err := s.SigningKeys(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for i, k := range s.Keys {
+		der, err := PublicKeyDER(pems[i])
+		if err != nil {
+			return 0, s.keyErr(k, fmt.Errorf("its public key: %w", err))
+		}
+		if !slices.ContainsFunc(s.trusted, func(t []byte) bool { return bytes.Equal(t, der) }) {
+			return i, nil
+		}
+	}
+	return -1, nil
+}
+
+// ownVerifiers is a verifier trusting each signing key alone, in the order of Keys: each key
+// must be one of PublicKeys, so what it signs is what installs trust.
+func (s *CosignSigner) ownVerifiers(ctx context.Context) ([]*sigverify.Verifier, error) {
+	i, err := s.Unlisted(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if i >= 0 {
+		return nil, fmt.Errorf("signing.keys: %s is not the private key of any of signing.public_keys, so installs would not trust what it signs: list its public key there (cosign public-key --key %s)", s.Keys[i], s.Keys[i])
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.own != nil {
+		return s.own, nil
+	}
+	var own []*sigverify.Verifier
+	for i, k := range s.Keys {
+		v, err := sigverify.New(map[string][]byte{k: s.pems[i]})
+		if err != nil {
+			return nil, s.keyErr(k, fmt.Errorf("its public key: %w", err))
+		}
+		own = append(own, v)
+	}
+	s.own = own
+	return own, nil
+}
+
+// PublicKeyDER is a PEM public key's key, as DER: every form installs trust (PKIX or PKCS#1).
+func PublicKeyDER(raw []byte) ([]byte, error) {
+	k, err := cryptoutils.UnmarshalPEMToPublicKey(raw)
+	if err != nil {
+		return nil, fmt.Errorf("not a PEM public key: %w", err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(k)
+	if err != nil {
+		return nil, fmt.Errorf("a key of a type cosign does not sign with: %w", err)
+	}
+	return der, nil
 }
 
 // Verify implements Signer, in-process.
@@ -155,9 +344,10 @@ func (s *CosignSigner) Verify(ctx context.Context, d name.Digest) error {
 	return s.verifier.Verify(ctx, s.Reader, d)
 }
 
-// Attest implements Signer: `cosign attest`, the document in a private file of the call's.
-func (s *CosignSigner) Attest(ctx context.Context, d name.Digest, doc []byte) error {
-	if s.Key == "" {
+// Attest implements Signer: `cosign attest` by each key, the document in a private file of the
+// call's.
+func (s *CosignSigner) Attest(ctx context.Context, d name.Digest, doc []byte, keys []int) error {
+	if len(s.Keys) == 0 {
 		return errors.New("signing: no private key (a read-only command cannot attest)")
 	}
 	if err := os.MkdirAll(s.WorkDir, 0o700); err != nil {
@@ -172,11 +362,20 @@ func (s *CosignSigner) Attest(ctx context.Context, d name.Digest, doc []byte) er
 	if err := os.WriteFile(pred, doc, 0o600); err != nil {
 		return err
 	}
-	args := []string{"--key", s.Key, "--type", sbom.CosignType, "--predicate", pred, "--tlog-upload=false", "--use-signing-config=false", "--yes", d.String()}
-	if registry.Loopback(hostname(s.Registry.RegistryStr())) {
-		args = append([]string{"--allow-http-registry"}, args...)
+	if _, err := s.ownVerifiers(ctx); err != nil {
+		return err
 	}
-	return s.run(ctx, nil, true, "attest", args...)
+	for _, i := range keys {
+		k := s.Keys[i]
+		args := []string{"--key", k, "--type", sbom.CosignType, "--predicate", pred, "--tlog-upload=false", "--use-signing-config=false", "--yes", d.String()}
+		if registry.Loopback(hostname(s.Registry.RegistryStr())) {
+			args = append([]string{"--allow-http-registry"}, args...)
+		}
+		if err := s.run(ctx, nil, true, "attest", args...); err != nil {
+			return s.keyErr(k, err)
+		}
+	}
+	return nil
 }
 
 // Attestation implements Signer, in-process.
@@ -235,23 +434,19 @@ func (s *CosignSigner) run(ctx context.Context, stdout io.Writer, auth bool, ver
 			return err
 		}
 	}
-	if s.Key != "" && !KeyIsURI(s.Key) {
-		s.keyOnce.Do(func() {
-			if s.keyData, s.keyErr = os.ReadFile(s.Key); s.keyErr != nil {
-				s.keyErr = fmt.Errorf("signing.key: %w", s.keyErr)
-			}
-		})
-		if s.keyErr != nil {
-			return s.keyErr
-		}
-		// The key as the first call read it, in this call's directory.
-		key := filepath.Join(dir, "cosign.key")
-		if err := os.WriteFile(key, s.keyData, 0o600); err != nil {
+	if len(s.Keys) > 0 {
+		keyData, err := s.keyFiles()
+		if err != nil {
 			return err
 		}
+		// A file key as the first call read it, in this call's directory.
 		args = slices.Clone(args)
 		for i := 0; i+1 < len(args); i++ {
-			if args[i] == "--key" {
+			if data, ok := keyData[args[i+1]]; ok && args[i] == "--key" {
+				key := filepath.Join(dir, "cosign.key")
+				if err := os.WriteFile(key, data, 0o600); err != nil {
+					return err
+				}
 				args[i+1] = key
 			}
 		}

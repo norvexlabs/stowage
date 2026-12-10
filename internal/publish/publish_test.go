@@ -287,6 +287,9 @@ type fakeSigner struct {
 	// downAfterSign fails each check after a signature is made.
 	downAfterSign bool
 	signed        map[string]bool
+	// secondKey is a second signing key's signatures: nil while there is one key, else the
+	// digests it signed (Sign signs with it too).
+	secondKey map[string]bool
 }
 
 // late reports whether a read of d, written, is one of the first n the registry answers as
@@ -339,15 +342,23 @@ func testInstallers(exe []byte) installerbin.Set {
 	return s
 }
 
-func (f *fakeSigner) Attest(_ context.Context, d name.Digest, doc []byte) error {
+// Attest attests with key 0, the fake's own, and 1, the second key.
+func (f *fakeSigner) Attest(_ context.Context, d name.Digest, doc []byte, keys []int) error {
 	if f.fail {
 		return errors.New("key unavailable")
 	}
 	if f.atts == nil {
 		f.atts = map[string][]byte{}
 	}
-	if !f.untrusted {
-		f.atts[d.String()] = doc
+	f.countMu.Lock()
+	defer f.countMu.Unlock()
+	for _, k := range keys {
+		switch {
+		case k == 0 && !f.untrusted:
+			f.atts[d.String()] = doc
+		case k == 1:
+			f.secondKey["attest "+d.String()] = true
+		}
 	}
 	f.attest++
 	return nil
@@ -365,7 +376,8 @@ func (f *fakeSigner) Attestation(_ context.Context, d name.Digest) ([]byte, erro
 	return doc, nil
 }
 
-func (f *fakeSigner) Sign(_ context.Context, d name.Digest) error {
+// Sign signs with key 0, the fake's own, and 1, the second key.
+func (f *fakeSigner) Sign(_ context.Context, d name.Digest, keys []int) error {
 	if f.fail {
 		return errors.New("key unavailable")
 	}
@@ -377,12 +389,50 @@ func (f *fakeSigner) Sign(_ context.Context, d name.Digest) error {
 		f.signed = map[string]bool{}
 	}
 	f.signed[d.String()] = true
-	f.countMu.Unlock()
-	if !f.untrusted {
-		f.sigs[d.String()] = true
+	for _, k := range keys {
+		switch {
+		case k == 0 && !f.untrusted:
+			f.sigs[d.String()] = true
+		case k == 1:
+			f.secondKey[d.String()] = true
+		}
 	}
+	f.countMu.Unlock()
 	f.signs++
 	return nil
+}
+
+// AttestedByEach is Attestation for key 0, and with a second key its attestation too.
+func (f *fakeSigner) AttestedByEach(ctx context.Context, d name.Digest) ([]byte, []int, error) {
+	doc, err := f.Attestation(ctx, d)
+	var lacking []int
+	if errors.Is(err, ErrNoAttestation) {
+		lacking = []int{0}
+	} else if err != nil {
+		return nil, nil, err
+	}
+	f.countMu.Lock()
+	defer f.countMu.Unlock()
+	if f.secondKey != nil && !f.secondKey["attest "+d.String()] {
+		lacking = append(lacking, 1)
+	}
+	return doc, lacking, nil
+}
+
+// SignedByEach is Verify for key 0, and with a second key its signature too.
+func (f *fakeSigner) SignedByEach(ctx context.Context, d name.Digest) ([]int, error) {
+	var lacking []int
+	if err := f.Verify(ctx, d); errors.Is(err, ErrUnsigned) {
+		lacking = []int{0}
+	} else if err != nil {
+		return nil, err
+	}
+	f.countMu.Lock()
+	defer f.countMu.Unlock()
+	if f.secondKey != nil && !f.secondKey[d.String()] {
+		lacking = append(lacking, 1)
+	}
+	return lacking, nil
 }
 
 func (f *fakeSigner) Verify(_ context.Context, d name.Digest) error {
@@ -431,7 +481,7 @@ func (e *env) sign() {
 	e.t.Helper()
 	testutil.Write(e.t, e.root, "keys/release.pub", readFile(e.t, "../../examples/full/keys/release-2026.pub"))
 	testutil.Write(e.t, e.root, "stowage.yaml", strings.Replace(readFile(e.t, e.root+"/stowage.yaml"), "images:",
-		"signing: { provider: cosign-key, key: env://SIGNING_KEY, public_keys: [keys/release.pub] }\nimages:", 1))
+		"signing: { provider: cosign-key, keys: [env://SIGNING_KEY], public_keys: [keys/release.pub] }\nimages:", 1))
 	e.signer = &fakeSigner{sigs: map[string]bool{}}
 }
 
@@ -1667,7 +1717,7 @@ func TestMayClear(t *testing.T) {
 }
 
 // A signature the registry serves only after some reads (read-after-write lag) is read again: the
-// ship goes on. One never served fails it naming both causes, the lag and the key.
+// ship goes on. One never served fails it naming the lag.
 func TestASignatureServedLateIsReadAgain(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -1685,7 +1735,7 @@ func TestASignatureServedLateIsReadAgain(t *testing.T) {
 	e2 := newEnv(t)
 	e2.sign()
 	e2.signer.lag = 3 // one read more than the waits allow
-	if _, err := e2.ship("stable", 1); err == nil || !strings.Contains(err.Error(), "the registry may not serve it yet (run the ship again), or the signing key's public half is not in signing.public_keys") {
+	if _, err := e2.ship("stable", 1); err == nil || !strings.Contains(err.Error(), "the registry still serves no signature by each signing key: the registry may not serve it yet (run the ship again)") {
 		t.Fatalf("got %v", err)
 	}
 	eq(t, "pointer", e2.digest("notes-release", "stable"), "")
@@ -1762,12 +1812,44 @@ func TestAYankedManifestIsSignedBeforeItsTagMoves(t *testing.T) {
 	eq(t, "1.0.0 untouched", e.digest("notes-release", "1.0.0"), before)
 }
 
+// A key added to signing.keys signs and attests what the next ship publishes, the artifacts it
+// reuses from an earlier release included: each carries a signature and an SBOM attestation by
+// each key, though one by a trusted key was there.
+func TestAnAddedKeySignsWhatAShipReuses(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.sign()
+	e.mustShip("stable", 1)
+	pg := e.digest("notes-postgres", "1.0.0")
+	e.signer.secondKey = map[string]bool{}
+	for d := range e.signer.platforms {
+		if strings.HasSuffix(d, "/notes-postgres@"+pg) {
+			delete(e.signer.platforms, d)
+		}
+	}
+	e.bump("1.1.0")
+	e.mustShip("stable", 1)
+	eq(t, "postgres reused", e.digest("notes-postgres", "1.1.0"), pg)
+	for d := range e.signer.platforms {
+		if strings.HasSuffix(d, "/notes-postgres@"+pg) {
+			t.Errorf("a second SBOM made of %s: the added key attests the one attested", d)
+		}
+	}
+	signed, attested := false, false
+	for d := range e.signer.secondKey {
+		signed = signed || !strings.HasPrefix(d, "attest ") && strings.HasSuffix(d, "/notes-postgres@"+pg)
+		attested = attested || strings.HasPrefix(d, "attest ") && strings.HasSuffix(d, "/notes-postgres@"+pg)
+	}
+	eq(t, "the reused postgres signed by the added key", signed, true)
+	eq(t, "the reused postgres attested by the added key", attested, true)
+}
+
 func TestAKeyOutsideThePublicKeysMovesNoTag(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.sign()
 	e.signer.untrusted = true
-	if _, err := e.ship("stable", 1); err == nil || !strings.Contains(err.Error(), "signing.public_keys") {
+	if _, err := e.ship("stable", 1); err == nil || !strings.Contains(err.Error(), "no signature by each signing key") {
 		t.Fatalf("got %v", err)
 	}
 	for _, repo := range []string{"notes-api", "notes-web", "notes-postgres", "notes-release"} {

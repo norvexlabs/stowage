@@ -151,7 +151,7 @@ func TestPublisherFieldsChangeNoDigest(t *testing.T) {
 	before := inputs(build(t, root))
 	testutil.Edit(t, root, "stowage.yaml", "user: publisher, token_env: STOWAGE_PUSH_TOKEN", "user: ci, token_env: CI_PUSH_TOKEN")
 	testutil.Edit(t, root, "stowage.yaml", `dev:    { tag: "v{v}-dev"`, `dev:    { tag: "v{v}-nightly"`)
-	testutil.Edit(t, root, "stowage.yaml", "key: env://ATLAS_SIGNING_KEY", "key: hashivault://atlas")
+	testutil.Edit(t, root, "stowage.yaml", "keys: [env://ATLAS_SIGNING_KEY]", "keys: [hashivault://atlas]")
 	testutil.Edit(t, root, "stowage.yaml", "disks: opt-in", "disks: always")
 	testutil.Edit(t, root, "stowage.yaml", "audit: { fail_on: critical, fixable_only: true, allow: audit-allow.yaml }", "audit: { fail_on: high }")
 	if c := changed(before, inputs(build(t, root))); len(c) > 0 {

@@ -60,7 +60,7 @@ func auditCmd(o *options) *cobra.Command {
 // scanner is the publisher's grype, which stowage audit and the audit gate run: its database kept
 // in the user's cache (~/.cache/stowage/grype), or imported from db.
 func (o *options) scanner(db string) (*sbom.Scanner, error) {
-	cache, err := os.UserCacheDir()
+	cache, err := o.userCacheDir()
 	if err != nil {
 		return nil, err
 	}

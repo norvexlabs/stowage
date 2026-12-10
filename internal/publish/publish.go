@@ -142,12 +142,15 @@ type Publisher struct {
 	// trusted is, by repo@digest, what the running ship found signed (verify) and the SBOM it
 	// found attested by a trusted key (attestation): a positive answer holds for the ship, so each
 	// artifact's signatures and attestation are read and checked once there — not again by the
-	// release's verification or the audit gate. A negative answer or a failure is never kept; nil
-	// maps (outside a ship) keep nothing, so every other command reads the registry each time.
+	// release's verification or the audit gate. each is, by "sign "/"attest " and repo@digest,
+	// what it found signed or attested by each signing key. A negative answer or a failure is
+	// never kept; nil maps (outside a ship) keep nothing, so every other command reads the
+	// registry each time.
 	trusted struct {
 		sync.Mutex
 		signed   map[string]bool
 		attested map[string][]byte
+		each     map[string]bool
 	}
 	Now func() time.Time
 	Log io.Writer
@@ -528,8 +531,11 @@ func (p *Publisher) attestation(ctx context.Context, d name.Digest) ([]byte, err
 	return doc, nil
 }
 
-// ensureSigned signs d unless a trusted key already has, so a re-ship adds no signature, then
-// checks the new signature verifies with a trusted key — before the caller moves any tag to d.
+// ensureSigned signs d with each signing key that has not, so a re-ship adds no signature, then
+// checks each key's signature reads back — before the caller moves any tag to d. Each key, not
+// any trusted one: an artifact an install checks by itself (the release manifest, a disk set's
+// record) carries a signature every install trusts, after a run that failed between two keys
+// too, and an artifact signed before a key was added gets that key's.
 func (p *Publisher) ensureSigned(ctx context.Context, d name.Digest) error {
 	if !p.signed() {
 		return nil
@@ -537,24 +543,61 @@ func (p *Publisher) ensureSigned(ctx context.Context, d name.Digest) error {
 	if p.Signer == nil {
 		return errors.New("signing is configured and no signer is set: refusing to publish an unsigned artifact")
 	}
-	err := p.verify(ctx, d)
-	if err == nil {
+	if p.eachDone("sign " + d.String()) {
 		return nil
 	}
-	if !errors.Is(err, ErrUnsigned) {
+	lacking, err := p.Signer.SignedByEach(ctx, d)
+	if err != nil {
 		return err
 	}
-	if err := p.Signer.Sign(ctx, d); err != nil {
-		return fmt.Errorf("sign %s: %w", d, err)
-	}
-	if waited, err := p.readBack(ctx, func() error { return p.verify(ctx, d) }); err != nil {
-		if errors.Is(err, ErrUnsigned) {
-			return fmt.Errorf("signed %s, and the registry still serves no signature by a trusted key%s: the registry may not serve it yet (run the ship again), or the signing key's public half is not in signing.public_keys: %w", d, after(waited), err)
+	if len(lacking) > 0 {
+		if err := p.Signer.Sign(ctx, d, lacking); err != nil {
+			return fmt.Errorf("sign %s: %w", d, err)
 		}
-		return fmt.Errorf("signed %s, and its signature could not be read back%s: %w", d, after(waited), err)
+		if waited, err := p.readBack(ctx, func() error { return p.signedByEach(ctx, d) }); err != nil {
+			if errors.Is(err, ErrUnsigned) {
+				return fmt.Errorf("signed %s, and the registry still serves no signature by each signing key%s: the registry may not serve it yet (run the ship again): %w", d, after(waited), err)
+			}
+			return fmt.Errorf("signed %s, and its signature could not be read back%s: %w", d, after(waited), err)
+		}
+		p.logf("signed %s", d)
 	}
-	p.logf("signed %s", d)
+	p.markEach("sign "+d.String(), d, nil)
 	return nil
+}
+
+// signedByEach is nil when d is signed by each signing key, an error wrapping ErrUnsigned when one
+// lacks its signature.
+func (p *Publisher) signedByEach(ctx context.Context, d name.Digest) error {
+	lacking, err := p.Signer.SignedByEach(ctx, d)
+	if err == nil && len(lacking) > 0 {
+		err = fmt.Errorf("%s: %d of the signing keys: %w", d, len(lacking), ErrUnsigned)
+	}
+	return err
+}
+
+// eachDone reports whether the running ship found what (sign or attest, and the digest) done by
+// each signing key.
+func (p *Publisher) eachDone(what string) bool {
+	p.trusted.Lock()
+	defer p.trusted.Unlock()
+	return p.trusted.each[what]
+}
+
+// markEach keeps, for the running ship, what done by each signing key: d signed by a trusted key
+// (the signer refuses a key that is none of public_keys), or its SBOM doc attested.
+func (p *Publisher) markEach(what string, d name.Digest, doc []byte) {
+	p.trusted.Lock()
+	defer p.trusted.Unlock()
+	if p.trusted.each == nil {
+		return
+	}
+	p.trusted.each[what] = true
+	if doc == nil {
+		p.trusted.signed[d.String()] = true
+	} else {
+		p.trusted.attested[d.String()] = doc
+	}
 }
 
 // readBack runs read, the read of a signature or an attestation just written, again after each
@@ -617,34 +660,57 @@ func (p *Publisher) readBackWaits() []time.Duration {
 // signedReadBack is the waits between reads of a signature just written: a minute in all.
 var signedReadBack = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second, 30 * time.Second}
 
-// ensureSBOMOf attests on d the SBOM attested on src (what names it), unless a trusted key already
-// has: d holds src's software — a disk its bundle's, an installer index its target image's —, so
-// its SBOM is src's, read back attested.
+// ensureSBOMOf attests on d the SBOM attested on src (what names it), by each signing key that
+// has not: d holds src's software — a disk its bundle's, an installer index its target image's —,
+// so its SBOM is src's (or the one some keys already attested on d), read back attested.
 func (p *Publisher) ensureSBOMOf(ctx context.Context, d, src name.Digest, what string) error {
 	if !p.signed() {
 		return nil
 	}
-	_, err := p.attestation(ctx, d)
-	if err == nil {
+	return p.ensureAttested(ctx, d, func() ([]byte, error) {
+		doc, err := p.attestation(ctx, src)
+		if err != nil {
+			return nil, fmt.Errorf("the SBOM of %s %s, for %s: %w", what, src, d, err)
+		}
+		return doc, nil
+	}, " ("+what+"'s)")
+}
+
+// ensureAttested attests d's SBOM by each signing key that has not: the document the others
+// attested when some did (a digest carries one SBOM), else fresh's; then reads each back.
+func (p *Publisher) ensureAttested(ctx context.Context, d name.Digest, fresh func() ([]byte, error), logSuffix string) error {
+	if p.eachDone("attest " + d.String()) {
 		return nil
 	}
-	if !errors.Is(err, ErrNoAttestation) {
+	doc, lacking, err := p.Signer.AttestedByEach(ctx, d)
+	if err != nil {
 		return err
 	}
-	doc, err := p.attestation(ctx, src)
-	if err != nil {
-		return fmt.Errorf("the SBOM of %s %s, for %s: %w", what, src, d, err)
-	}
-	if err := p.Signer.Attest(ctx, d, doc); err != nil {
-		return fmt.Errorf("attest the SBOM of %s: %w", d, err)
-	}
-	if waited, err := p.readBack(ctx, func() error { _, err := p.attestation(ctx, d); return err }); err != nil {
-		if errors.Is(err, ErrNoAttestation) {
-			return fmt.Errorf("attested the SBOM of %s, and the registry still serves no attestation by a trusted key%s: the registry may not serve it yet (run the ship again), or the signing key's public half is not in signing.public_keys: %w", d, after(waited), err)
+	if len(lacking) > 0 {
+		if doc == nil {
+			if doc, err = fresh(); err != nil {
+				return err
+			}
 		}
-		return fmt.Errorf("attested the SBOM of %s, and its attestation could not be read back%s: %w", d, after(waited), err)
+		if err := p.Signer.Attest(ctx, d, doc, lacking); err != nil {
+			return fmt.Errorf("attest the SBOM of %s: %w", d, err)
+		}
+		if waited, err := p.readBack(ctx, func() error {
+			var lacking []int
+			doc, lacking, err = p.Signer.AttestedByEach(ctx, d)
+			if err == nil && len(lacking) > 0 {
+				err = fmt.Errorf("%s: %d of the signing keys: %w", d, len(lacking), ErrNoAttestation)
+			}
+			return err
+		}); err != nil {
+			if errors.Is(err, ErrNoAttestation) {
+				return fmt.Errorf("attested the SBOM of %s, and the registry still serves no attestation by each signing key%s: the registry may not serve it yet (run the ship again): %w", d, after(waited), err)
+			}
+			return fmt.Errorf("attested the SBOM of %s, and its attestation could not be read back%s: %w", d, after(waited), err)
+		}
+		p.logf("attested the SBOM of %s%s", d, logSuffix)
 	}
-	p.logf("attested the SBOM of %s (%s's)", d, what)
+	p.markEach("attest "+d.String(), d, doc)
 	return nil
 }
 
@@ -654,10 +720,10 @@ type SBOMMaker interface {
 	SBOM(ctx context.Context, d name.Digest, platform string) ([]byte, error)
 }
 
-// ensureSBOM attests the SBOM of d (its image for platform) unless a trusted key already has, so a re-ship makes none, then
-// checks the attestation reads back with a trusted key. A signing project's images, installer
-// and OS bundle each carry one; the SBOM of a digest never changes, so a later syft makes no new
-// one.
+// ensureSBOM attests the SBOM of d (its image for platform) by each signing key that has not, so a
+// re-ship makes none, then checks each key's attestation reads back. A signing project's images,
+// installer and OS bundle each carry one; the SBOM of a digest never changes: a key added attests
+// the one the others did, and a later syft makes no new one.
 func (p *Publisher) ensureSBOM(ctx context.Context, d name.Digest, platform string) error {
 	if !p.signed() {
 		return nil
@@ -665,28 +731,13 @@ func (p *Publisher) ensureSBOM(ctx context.Context, d name.Digest, platform stri
 	if p.Signer == nil || p.SBOM == nil {
 		return errors.New("signing is configured and no signer or SBOM maker is set: refusing to publish an image without its SBOM")
 	}
-	_, err := p.attestation(ctx, d)
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, ErrNoAttestation) {
-		return err
-	}
-	doc, err := p.SBOM.SBOM(ctx, d, platform)
-	if err != nil {
-		return fmt.Errorf("the SBOM of %s: %w", d, err)
-	}
-	if err := p.Signer.Attest(ctx, d, doc); err != nil {
-		return fmt.Errorf("attest the SBOM of %s: %w", d, err)
-	}
-	if waited, err := p.readBack(ctx, func() error { _, err := p.attestation(ctx, d); return err }); err != nil {
-		if errors.Is(err, ErrNoAttestation) {
-			return fmt.Errorf("attested the SBOM of %s, and the registry still serves no attestation by a trusted key%s: the registry may not serve it yet (run the ship again), or the signing key's public half is not in signing.public_keys: %w", d, after(waited), err)
+	return p.ensureAttested(ctx, d, func() ([]byte, error) {
+		doc, err := p.SBOM.SBOM(ctx, d, platform)
+		if err != nil {
+			return nil, fmt.Errorf("the SBOM of %s: %w", d, err)
 		}
-		return fmt.Errorf("attested the SBOM of %s, and its attestation could not be read back%s: %w", d, after(waited), err)
-	}
-	p.logf("attested the SBOM of %s", d)
-	return nil
+		return doc, nil
+	}, "")
 }
 
 // pointer reads a channel's pointer; nil when the channel has none yet.
@@ -772,11 +823,11 @@ type imagePlan struct {
 func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 	s := p.Project.Spec
 	p.trusted.Lock()
-	p.trusted.signed, p.trusted.attested = map[string]bool{}, map[string][]byte{}
+	p.trusted.signed, p.trusted.attested, p.trusted.each = map[string]bool{}, map[string][]byte{}, map[string]bool{}
 	p.trusted.Unlock()
 	defer func() {
 		p.trusted.Lock()
-		p.trusted.signed, p.trusted.attested = nil, nil
+		p.trusted.signed, p.trusted.attested, p.trusted.each = nil, nil, nil
 		p.trusted.Unlock()
 	}()
 	if p.signed() && p.Signer == nil {
