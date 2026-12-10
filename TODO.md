@@ -97,9 +97,10 @@ Sources:
 - the NSA advisory PP-26-4956 and Executive Order 14412, which were not found publicly on
   2026-12-03: link them before citing them.
 
-**Rule.** Where Stowage is at both ends (the seed, the provider, the module), a new install uses
-P-384 by default. An existing install changes only when its operator opts in. Nothing a client
-connecting today offers is refused. Ruled out, each by a probe below:
+**Rule.** New installs use P-384 wherever Stowage is at both ends (the seed, the provider, the
+module). Old installs get no compatibility: an upgrade moves them, and the CHANGELOG says what the
+operator does. Nothing a client
+connecting today offers is refused.connecting today offers is refused. Ruled out, each by a probe below:
 - a P-384 leaf: a TLS 1.2 client offering only P-256 is refused, as its curve list also limits the
   certificate's curve;
 - TLS 1.3 only;
@@ -116,16 +117,17 @@ and WebView2 refuse a TLS server chain with a P-256 CA key from **2027-03-15**. 
 locally installed roots are exempt, so they are treated as affected. There is no grace period, and
 Chrome may move its date earlier. The leaf's own curve is not concerned.
 
-1. **Re-root a `--tls internal` install made before 0.57: an opt-in verb, released by
-   2027-01-15.** Such an install keeps a P-256 root, and Caddy's P-256 intermediate issues under
-   it. The verb adds a P-384 root beside it, and the operator re-trusts that root. The verb has to
-   ship early enough for operators to push the new root to every client **before 2027-02-23**.
-   `status` names the date while the P-256 root serves. The docs say what is known about locally
-   installed roots, with the source and the date checked.
+1. **A P-256 local root replaced at the upgrade, released by 2027-01-15.** An install whose
+   front serves a P-256 root it made (a `--tls internal` install from before 0.57) gets a new
+   P-384 root at the upgrade's start, which signs its leaves itself. There is no verb and no
+   opt-in. The run names the new root and its file. The CHANGELOG tells operators to push that
+   root to their clients **before 2027-02-23** (the command that prints it, and where it is in
+   the front). A root given by `--secrets` stays as given. New installs have been P-384 since
+   0.57; a test proves a new install's root and leaf chain carry no P-256 CA key.
 2. **A warning when the served chain holds a P-256 CA key.** The install check and `status` say
    so, naming the 2027 dates. A P-256 CA can come from a custom `acme_ca` (Google Trust Services'
    WE1 intermediate is P-256; Let's Encrypt's ECDSA chain, E-series or YE1 to ISRG Root X2, is
-   P-384), from a certificate brought with `--ca`, or from a local root kept by item 1. It is a
+   P-384), from a certificate brought with `--ca`, or from a P-256 root a `--secrets` file gave. It is a
    warning only, so a chain the operator cannot change still serves.
 3. **A warning on a P-256 client CA in the front's `client_auth`.** This is policy: no browser
    date applies, and Microsoft has not yet decided for its other products. The same check as
@@ -133,16 +135,16 @@ Chrome may move its date earlier. The leaf's own curve is not concerned.
 4. **SSH on P-384 by default.**
    - **Seed host key.** The seed's one-time host key is P-384, and `vm seed --json` gives its
      line. The provider pins P-384 by default once the VM reports `public_key_p384`, and keeps
-     ed25519 only for a VM that reports none, which it says. The provider and the module follow
-     in the same release (the provider's TODO 6).
+     nothing else: a VM that reports no P-384 key (made before 0.56) is refused, naming the
+     upgrade that adds it. The provider and the module follow in the same release (the provider's TODO 6).
    - **Operator key lookup.** The default looks for `~/.ssh/id_ecdsa.pub` first, but only when it
      is P-384. `ssh-keygen -t ecdsa` makes P-256 unless given `-b 384`, so most such files are
      P-256. Otherwise it takes `id_ed25519.pub`, then `id_rsa.pub`. A P-256 `id_ecdsa.pub` that is
      passed over is named, with the command that makes a P-384 key.
-   - **The VM's P-256 host key.** A VM that holds one stops serving it once its P-384 key exists.
-     Every pin (the provider's, a kit's) moves to P-384 in the same release, before the key goes.
-   - **Test:** a new VM is pinned to P-384 and re-read after a reboot. A VM that reports no P-384
-     key keeps the ed25519 pin, which is said. A P-256 `id_ecdsa.pub` is passed over, named.
+   - **The VM's P-256 host key.** A VM that holds one stops serving it at the upgrade (no
+     compatibility: the pins are P-384 by then).
+   - **Test:** a new VM is pinned to P-384 and re-read after a reboot. A VM that reports no P-384 key
+     is refused, named. A P-256 `id_ecdsa.pub` is passed over, named.
 5. **Publisher keys: `lint` warns on a P-256 key.** `signing: cosign-key` keeps accepting P-256
    to P-521. `lint` warns on a P-256 entry of `public_keys` and points to the overlap recipe that
    "Signing keys" in the publisher reference already gives (adding a P-384 key, never swapping).
