@@ -174,14 +174,13 @@ notes; each item's test turns the probe into a gate.
    they sign and verify it, add it beside today's signature, by the rule above: an ML-DSA (or hybrid)
    publisher key that `signing` accepts and the verifier checks, the release workflows signing with it
    too, every existing key and signature still accepted.
-7. **`vm vsphere power` back to the vSphere provider, and proven on a live vCenter**:
+7. **`vm vsphere power` removed once the provider's native power is proven on a live vCenter**:
    `vmware/vsphere` (2.18.0, checked 2026-12-08) keeps a VM on — `power_state` is read alone, its
    update powers the VM on (its issue #2709, power operations, open) — so the OpenTofu provider's
-   `stowage_vm_power` runs `vm vsphere power`. It goes once that provider powers a VM off and on in
-   place: drop the verb, `internal/vsphere` and the resource's use of it. Until a vCenter (7.0
-   Update 2 or later) is at hand, it is proven against a fake of the API's OpenAPI description
-   alone: a live run checks the privileges, a real guest's shutdown time, and DRS or HA powering
-   on a VM powered off.
+   `stowage_vm_power` powers it natively from provider 0.17.0, with no installer. The verb, its
+   capability `vsphere-power` and `internal/vsphere` go once a vCenter (7.0 Update 2 or later) is at
+   hand: both are proven against a fake of the API's OpenAPI description alone, and a live run
+   checks the privileges, a real guest's shutdown time, and DRS or HA powering on a VM powered off.
 
 ## Should
 
