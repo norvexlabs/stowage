@@ -3,10 +3,12 @@
 # Test machinery only: the suites apply and destroy it with tofu.
 #
 # truenas/truenas declares the VM, its devices, its power, its zvol and a staging dataset. What it
-# cannot declare — the disk's bytes into the zvol, the seed's file on the host, the VM stopped
-# before its devices are deleted — goes through Stowage's stopgap steps, `<short>-stow vm truenas
-# import-image|seed|stop`, run by local-exec; they read the API's endpoint and key from the
-# environment as the provider does, so no credential enters the state.
+# cannot declare — the disk's bytes into the zvol, the seed's file on the host — goes through
+# Stowage's stopgap steps, `<short>-stow vm truenas import-image|seed`, run by local-exec; the VM
+# stopped before its devices are deleted, through the stowage provider's stowage_truenas_vm_stop.
+# Both read the API's endpoint and key from the environment as truenas/truenas does, so no
+# credential enters the state; truenas/truenas checks the certificate as var.insecure says, the
+# steps and the stowage provider as TRUENAS_INSECURE_SKIP_VERIFY or TRUENAS_CA_CERT does.
 
 locals {
   base = "${var.pool}/${var.parent_dataset}/${lower(var.name)}"
@@ -35,8 +37,8 @@ resource "truenas_dataset" "staging" {
 }
 
 # The disk image's digest: a new image is a new disk. It replaces the zvol, the disk device and
-# terraform_data.stop, so the VM is stopped before the old device and zvol go, the image is written
-# into a fresh zvol, and the device made again after it.
+# stowage_truenas_vm_stop.vm, so the VM is stopped before the old device and zvol go, the image is
+# written into a fresh zvol, and the device made again after it.
 resource "terraform_data" "image_digest" {
   input = var.image_sha256
 }
@@ -135,25 +137,13 @@ resource "truenas_vm_device" "seed" {
   })
 }
 
-# Destroyed before the devices, which it depends on: TrueNAS refuses to delete a running VM's
-# device, and truenas_vm_power's delete leaves the VM running.
-resource "terraform_data" "stop" {
-  input = {
-    vm_id = tostring(truenas_vm.vm.id)
-    ctl   = var.ctl
-  }
+# Destroyed before the devices, which it depends on, stopping the VM: TrueNAS refuses to delete a
+# running VM's device, and truenas_vm_power's delete leaves the VM running.
+resource "stowage_truenas_vm_stop" "vm" {
+  vm_id      = truenas_vm.vm.id
   depends_on = [truenas_vm_device.disk, truenas_vm_device.nic, truenas_vm_device.seed]
   lifecycle {
     replace_triggered_by = [terraform_data.image_digest]
-  }
-
-  provisioner "local-exec" {
-    when    = destroy
-    command = "exec \"$CTL\" vm truenas stop"
-    environment = {
-      CTL   = self.input.ctl
-      VM_ID = self.input.vm_id
-    }
   }
 }
 
@@ -169,5 +159,5 @@ resource "truenas_vm_power" "vm" {
     nics  = jsonencode([for k, d in truenas_vm_device.nic : d.attributes])
     seed  = truenas_vm_device.seed.attributes
   }
-  depends_on = [terraform_data.stop]
+  depends_on = [stowage_truenas_vm_stop.vm]
 }

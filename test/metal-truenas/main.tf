@@ -7,10 +7,12 @@
 # A netbooted machine's CD-ROM is its iPXE: the installer it boots from the network reboots into
 # the installed system, which its disk boots from then on. Test machinery only.
 #
-# What truenas/truenas cannot declare — the files on the host, the machine stopped before its
-# devices are deleted — goes through Stowage's stopgap steps, `<short>-stow vm truenas seed|stop`,
-# run by local-exec; they read the API's endpoint and key from the environment as the provider
-# does, so no credential enters the state.
+# What truenas/truenas cannot declare — the files on the host — goes through Stowage's stopgap
+# step, `<short>-stow vm truenas seed`, run by local-exec; the machine stopped before its devices
+# are deleted, through the stowage provider's stowage_truenas_vm_stop. Both read the API's
+# endpoint and key from the environment as truenas/truenas does, so no credential enters the
+# state; truenas/truenas checks the certificate as var.insecure says, the step and the stowage
+# provider as TRUENAS_INSECURE_SKIP_VERIFY or TRUENAS_CA_CERT does.
 
 locals {
   base = "${var.pool}/${var.parent_dataset}/${lower(var.name)}"
@@ -102,28 +104,16 @@ resource "truenas_vm_device" "nic" {
   })
 }
 
-# Destroyed before the devices, which it depends on: TrueNAS refuses to delete a running VM's
-# device, and truenas_vm_power's delete leaves the VM running.
-resource "terraform_data" "stop" {
-  input = {
-    vm_id = tostring(truenas_vm.vm.id)
-    ctl   = var.ctl
-  }
+# Destroyed before the devices, which it depends on, stopping the machine: TrueNAS refuses to
+# delete a running VM's device, and truenas_vm_power's delete leaves the VM running.
+resource "stowage_truenas_vm_stop" "vm" {
+  vm_id      = truenas_vm.vm.id
   depends_on = [truenas_vm_device.disk, truenas_vm_device.installer, truenas_vm_device.nic]
-
-  provisioner "local-exec" {
-    when    = destroy
-    command = "exec \"$CTL\" vm truenas stop"
-    environment = {
-      CTL   = self.input.ctl
-      VM_ID = self.input.vm_id
-    }
-  }
 }
 
 # The power button: running, read back from the machine, so an apply starts it whenever it is off.
 resource "truenas_vm_power" "vm" {
   vm_id      = truenas_vm.vm.id
   running    = true
-  depends_on = [terraform_data.stop]
+  depends_on = [stowage_truenas_vm_stop.vm]
 }

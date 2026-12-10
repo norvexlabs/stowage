@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -20,19 +19,12 @@ import (
 func truenasCommand(getenv func(string) string) *cobra.Command {
 	t := &cobra.Command{
 		Use: "truenas",
-		Short: fmt.Sprintf("The TrueNAS steps an OpenTofu root runs where its provider has none: write a disk image into a zvol, upload a seed ISO, stop a VM before its devices go (%s or %s, %s; %s or %s)",
+		Short: fmt.Sprintf("The TrueNAS steps an OpenTofu root runs where its provider has none: write a disk image into a zvol, upload a seed ISO (%s or %s, %s; %s or %s)",
 			truenas.EndpointVar, truenas.URLVar, truenas.KeyVar, truenas.CACertVar, truenas.InsecureVar),
 		Args: cobra.NoArgs,
 	}
-	vmID := func() (int64, error) {
-		id, err := strconv.ParseInt(getenv("VM_ID"), 10, 64)
-		if err != nil || id <= 0 {
-			return 0, fmt.Errorf("VM_ID %q: the VM's id on TrueNAS, a number", getenv("VM_ID"))
-		}
-		return id, nil
-	}
-	// step checks its environment (keys, then check) before it dials the host.
-	step := func(use, short string, keys []string, check func() error, timeout time.Duration, f func(ctx context.Context, c *truenas.Client, log io.Writer) error) *cobra.Command {
+	// step checks its environment before it dials the host.
+	step := func(use, short string, keys []string, timeout time.Duration, f func(ctx context.Context, c *truenas.Client, log io.Writer) error) *cobra.Command {
 		var wait time.Duration
 		c := &cobra.Command{
 			Use: use, Short: short, Args: cobra.NoArgs,
@@ -40,11 +32,6 @@ func truenasCommand(getenv func(string) string) *cobra.Command {
 				for _, k := range keys {
 					if getenv(k) == "" {
 						return fmt.Errorf("%s is not set", k)
-					}
-				}
-				if check != nil {
-					if err := check(); err != nil {
-						return err
 					}
 				}
 				if wait <= 0 {
@@ -71,24 +58,16 @@ func truenasCommand(getenv func(string) string) *cobra.Command {
 	}
 	t.AddCommand(
 		step("import-image", "Write the disk image IMAGE, checked against IMAGE_SHA256, into the zvol ZVOL through STAGING_DIR (a dataset's mount point): a zvol already holding it is left as it is; one holding other data, or a VM's disk, is refused",
-			[]string{"IMAGE", "IMAGE_SHA256", "STAGING_DIR", "ZVOL"}, nil, time.Hour, func(ctx context.Context, c *truenas.Client, log io.Writer) error {
+			[]string{"IMAGE", "IMAGE_SHA256", "STAGING_DIR", "ZVOL"}, time.Hour, func(ctx context.Context, c *truenas.Client, log io.Writer) error {
 				held, err := c.ImportImage(ctx, getenv("IMAGE"), getenv("IMAGE_SHA256"), getenv("STAGING_DIR"), getenv("ZVOL"), log)
 				if err == nil && held {
 					fmt.Fprintf(log, "the zvol %s holds the image sha256:%s already: left as it is\n", getenv("ZVOL"), getenv("IMAGE_SHA256"))
 				}
 				return err
 			}),
-		step("seed", "Upload the seed ISO SEED to SEED_PATH on the host, replacing the file there", []string{"SEED", "SEED_PATH"}, nil, 10*time.Minute,
+		step("seed", "Upload the seed ISO SEED to SEED_PATH on the host, replacing the file there", []string{"SEED", "SEED_PATH"}, 10*time.Minute,
 			func(ctx context.Context, c *truenas.Client, _ io.Writer) error {
 				return c.Upload(ctx, getenv("SEED"), getenv("SEED_PATH"))
-			}),
-		step("stop", "Power the VM VM_ID off in any state but STOPPED, its devices then deletable: a running VM by a clean shutdown forced after its timeout, a suspended one at once; one stopped or gone already is left", []string{"VM_ID"}, func() error { _, err := vmID(); return err }, 10*time.Minute,
-			func(ctx context.Context, c *truenas.Client, _ io.Writer) error {
-				id, err := vmID()
-				if err != nil {
-					return err
-				}
-				return c.Stop(ctx, id)
 			}),
 	)
 	return t

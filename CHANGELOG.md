@@ -3,6 +3,19 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.63.0]
+
+### Removed
+
+- `vm truenas stop`: the OpenTofu provider's `stowage_truenas_vm_stop` (from its 0.17.0) stops a
+  TrueNAS VM before its devices are deleted, with no installer; terraform-stowage-vm uses it from
+  its 0.4.0. A root on module 0.3.0 or earlier runs the verb at destroy from the installer its
+  seed named at its last apply: move it to module 0.4.0 (an apply of its own) before its seed
+  names a release built by this Stowage, or its next destroy fails on the unknown verb with the
+  VM left running. From module 0.4.0 the stop checks the host's certificate as
+  `TRUENAS_INSECURE_SKIP_VERIFY` or `TRUENAS_CA_CERT` says, in the environment of the destroy: the
+  module's `insecure` does not reach it.
+
 ## [0.62.1] - 2026-12-10
 
 ### Fixed

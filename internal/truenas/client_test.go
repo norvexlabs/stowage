@@ -472,7 +472,7 @@ func TestCallSkipsNotificationsAndReportsErrors(t *testing.T) {
 	}
 }
 
-func TestJob(t *testing.T) {
+func TestWait(t *testing.T) {
 	t.Parallel()
 	f, s := newFake(t)
 	f.job("ok.job", "SUCCESS")
@@ -483,13 +483,21 @@ func TestJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := c.Job(ctx, "ok.job"); err != nil {
+	// job calls method, a job's, and waits for it to end.
+	job := func(ctx context.Context, method string) error {
+		var id int64
+		if err := c.Call(ctx, method, &id); err != nil {
+			return err
+		}
+		return c.Wait(ctx, id, method)
+	}
+	if err := job(ctx, "ok.job"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Job(ctx, "bad.job"); err == nil || !strings.Contains(err.Error(), "FAILED: boom") {
+	if err := job(ctx, "bad.job"); err == nil || !strings.Contains(err.Error(), "FAILED: boom") {
 		t.Fatalf("a failed job: %v", err)
 	}
-	if err := c.Job(ctx, "gone.job"); err == nil || !strings.Contains(err.Error(), "vanished") {
+	if err := job(ctx, "gone.job"); err == nil || !strings.Contains(err.Error(), "vanished") {
 		t.Fatalf("a vanished job: %v", err)
 	}
 	f.methods["run.job"] = func([]json.RawMessage) (any, *rpcErr) {
@@ -499,7 +507,7 @@ func TestJob(t *testing.T) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancel()
-	if err := c.Job(cctx, "run.job"); err == nil {
+	if err := job(cctx, "run.job"); err == nil {
 		t.Fatal("a running job waited out a cancelled context")
 	}
 }
@@ -2157,97 +2165,5 @@ func TestUploadCutShort(t *testing.T) {
 	local, _ := image(t, strings.Repeat("x", 32<<20))
 	if err := c.Upload(context.Background(), local, "/mnt/x"); err == nil || !strings.Contains(err.Error(), "upload of notes-1.0.0.qcow2") {
 		t.Fatalf("got %v", err)
-	}
-}
-
-func TestStop(t *testing.T) {
-	t.Parallel()
-	f, s := newFake(t)
-	state := map[int64]string{1: "RUNNING", 2: "STOPPED", 4: "SUSPENDED", 5: "RUNNING", 6: "SUSPENDED", 7: "RUNNING", 8: "SUSPENDED", 9: "RUNNING", 10: "PAUSED"}
-	f.methods["vm.query"] = func(p []json.RawMessage) (any, *rpcErr) {
-		var filter [][]any
-		_ = json.Unmarshal(p[0], &filter)
-		st, ok := state[int64(filter[0][2].(float64))]
-		if !ok {
-			return []any{}, nil
-		}
-		return []map[string]any{{"status": map[string]any{"state": st}}}, nil
-	}
-	// As on TrueNAS: vm.stop shuts down a RUNNING VM alone (but VM 5, which stays RUNNING), its
-	// job failing otherwise; vm.poweroff stops a RUNNING or SUSPENDED one (but VM 6).
-	f.methods["vm.stop"] = func(p []json.RawMessage) (any, *rpcErr) {
-		var id int64
-		_ = json.Unmarshal(p[0], &id)
-		f.next++
-		f.jobs[f.next] = "SUCCESS"
-		switch {
-		case state[id] != "RUNNING":
-			f.jobs[f.next] = "FAILED"
-		case id == 7: // it shut down on its own as the call came: the job fails
-			state[id] = "STOPPED"
-			f.jobs[f.next] = "FAILED"
-		case id == 9: // the job fails, the VM still running
-			f.jobs[f.next] = "FAILED"
-		case id != 5:
-			state[id] = "STOPPED"
-		}
-		return f.next, nil
-	}
-	f.methods["vm.poweroff"] = func(p []json.RawMessage) (any, *rpcErr) {
-		var id int64
-		_ = json.Unmarshal(p[0], &id)
-		if id == 8 { // deleted as the call came
-			delete(state, id)
-			return nil, &rpcErr{Code: 2, Message: "no such VM"}
-		}
-		if st := state[id]; st != "RUNNING" && st != "SUSPENDED" {
-			return nil, &rpcErr{Code: 22, Message: "not active"}
-		}
-		if id != 6 {
-			state[id] = "STOPPED"
-		}
-		return nil, nil
-	}
-	c, err := dial(t, s, "k3y")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	// Running, stopped, gone, suspended: each succeeds, and again.
-	for range 2 {
-		for _, id := range []int64{1, 2, 3, 4} {
-			if err := c.Stop(ctx, id); err != nil {
-				t.Fatalf("VM %d: %v", id, err)
-			}
-		}
-	}
-	var stops []string
-	for _, l := range f.called() {
-		if strings.HasPrefix(l, "vm.stop") || strings.HasPrefix(l, "vm.poweroff") {
-			stops = append(stops, l)
-		}
-	}
-	if want := []string{`vm.stop 1 {"force_after_timeout":true}`, `vm.poweroff 4`}; !slices.Equal(stops, want) {
-		t.Errorf("stops %q, want %q: the VMs not stopped, once, the running one forced after its timeout, the suspended one powered off", stops, want)
-	}
-	// Not stopped after the stop: refused, naming the state and the call.
-	if err := c.Stop(ctx, 5); err == nil || !strings.Contains(err.Error(), "VM 5 is RUNNING after vm.stop, not STOPPED") {
-		t.Errorf("a VM the stop left running: %v", err)
-	}
-	if err := c.Stop(ctx, 6); err == nil || !strings.Contains(err.Error(), "VM 6 is SUSPENDED after vm.poweroff, not STOPPED") {
-		t.Errorf("a VM the poweroff left suspended: %v", err)
-	}
-	// A call failing as the VM stops or goes meanwhile: stopped all the same.
-	for _, id := range []int64{7, 8} {
-		if err := c.Stop(ctx, id); err != nil {
-			t.Errorf("VM %d stopped or gone as the call failed: %v", id, err)
-		}
-	}
-	// A call failing, the VM not stopped: refused, naming its state and the call's error.
-	if err := c.Stop(ctx, 9); err == nil || !strings.Contains(err.Error(), "VM 9 is RUNNING after vm.stop failed (vm.stop: job") {
-		t.Errorf("a failed stop: %v", err)
-	}
-	if err := c.Stop(ctx, 10); err == nil || !strings.Contains(err.Error(), "VM 10 is PAUSED after vm.poweroff failed (") || !strings.Contains(err.Error(), "not active") {
-		t.Errorf("a failed poweroff: %v", err)
 	}
 }

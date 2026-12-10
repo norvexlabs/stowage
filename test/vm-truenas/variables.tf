@@ -76,6 +76,6 @@ variable "nics" {
 }
 
 variable "ctl" {
-  description = "The program running Stowage's TrueNAS steps (`<short>-stow vm truenas import-image|seed|stop`): the release's installer."
+  description = "The program running Stowage's TrueNAS steps (`<short>-stow vm truenas import-image|seed`): the release's installer."
   type        = string
 }

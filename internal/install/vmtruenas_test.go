@@ -17,7 +17,7 @@ import (
 func TestTheTrueNASStepsCheckTheirEnvironment(t *testing.T) {
 	t.Parallel()
 	full := map[string]string{"IMAGE": "/d/notes.qcow2", "IMAGE_SHA256": strings.Repeat("a", 64), "STAGING_DIR": "/mnt/tank/s", "ZVOL": "tank/vms/x",
-		"SEED": "/d/seed.iso", "SEED_PATH": "/mnt/tank/s/seed.iso", "VM_ID": "7"}
+		"SEED": "/d/seed.iso", "SEED_PATH": "/mnt/tank/s/seed.iso"}
 	run := func(env map[string]string, args ...string) error {
 		c := truenasCommand(func(k string) string { return env[k] })
 		c.SetArgs(args)
@@ -33,10 +33,10 @@ func TestTheTrueNASStepsCheckTheirEnvironment(t *testing.T) {
 			t.Errorf("%s is hidden", s.Name())
 		}
 	}
-	if c.Hidden || !slices.Equal(steps, []string{"import-image", "seed", "stop"}) {
+	if c.Hidden || !slices.Equal(steps, []string{"import-image", "seed"}) {
 		t.Errorf("steps %v", steps)
 	}
-	for step, keys := range map[string][]string{"import-image": {"IMAGE", "IMAGE_SHA256", "STAGING_DIR", "ZVOL"}, "seed": {"SEED", "SEED_PATH"}, "stop": {"VM_ID"}} {
+	for step, keys := range map[string][]string{"import-image": {"IMAGE", "IMAGE_SHA256", "STAGING_DIR", "ZVOL"}, "seed": {"SEED", "SEED_PATH"}} {
 		for _, k := range keys {
 			env := map[string]string{}
 			for k, v := range full {
@@ -53,12 +53,6 @@ func TestTheTrueNASStepsCheckTheirEnvironment(t *testing.T) {
 		}
 		if err := run(full, step, "--timeout", "0s"); err == nil || !strings.Contains(err.Error(), "--timeout 0s") {
 			t.Errorf("%s --timeout 0s: %v", step, err)
-		}
-	}
-	for _, id := range []string{"x", "0", "-3", "7.5"} {
-		env := map[string]string{"VM_ID": id, "TRUENAS_URL": "https://nas.example.org", "TRUENAS_API_KEY": "k"}
-		if err := run(env, "stop"); err == nil || !strings.Contains(err.Error(), "VM_ID \""+id+"\": the VM's id on TrueNAS") {
-			t.Errorf("VM_ID %s: %v", id, err)
 		}
 	}
 }

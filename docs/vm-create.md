@@ -27,7 +27,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
                                                    # a VM's first-boot material as JSON, the VM made by your own means
 <short>-stow vm host-key HOSTNAME --json --known-hosts-line LINE [--user U] [--ssh-key FILE] [--host H]   # the VM's own SSH host key; the seed's one-time key retired
 <short>-stow vm kit create|check|take HOSTNAME … --known-hosts-line LINE   # a handoff kit issued on the VM or taken by it, over SSH (see [kits](kits.md))
-<short>-stow vm truenas import-image|seed|stop [--timeout DURATION]   # TrueNAS steps an OpenTofu root runs (see "The TrueNAS steps")
+<short>-stow vm truenas import-image|seed [--timeout DURATION]   # TrueNAS steps an OpenTofu root runs (see "The TrueNAS steps")
 <short>-stow vm vsphere power [on|off] --vm MOID --uuid UUID [--shutdown-timeout D] [--force=false] [--timeout D] [--json]   # a vSphere VM's power, read or changed (see "The vSphere step")
 ```
 
@@ -853,15 +853,16 @@ networking's virtual function, of its NIC's MAC).
 
 ## The TrueNAS steps (`vm truenas`)
 
-TrueNAS's provider (`truenas/truenas`) puts no file on the host, writes no disk image into a zvol
-and does not stop a VM before deleting its devices. Until it does, the TrueNAS example runs
-these steps from `terraform_data` resources' `local-exec` provisioners, with the release's
-installer, `<short>-stow` (the program `stowage_vm_seed.ctl_path` names):
+TrueNAS's provider (`truenas/truenas`) puts no file on the host and writes no disk image into a
+zvol. Until it does, the TrueNAS example runs these steps at the create, from `terraform_data`
+resources' `local-exec` provisioners, with the creating release's installer, `<short>-stow` (the
+program `stowage_vm_seed.ctl_path` names). Nor does it stop a VM before deleting its devices: that
+is no step of Stowage's but the OpenTofu provider's `stowage_truenas_vm_stop` (from its 0.17.0,
+which terraform-stowage-vm uses from its 0.4.0), a hypervisor operation that needs no installer.
 
 ```bash
 <short>-stow vm truenas import-image [--timeout DURATION]   # IMAGE, IMAGE_SHA256, STAGING_DIR, ZVOL; default 1h
 <short>-stow vm truenas seed [--timeout DURATION]           # SEED, SEED_PATH; default 10m
-<short>-stow vm truenas stop [--timeout DURATION]           # VM_ID; default 10m
 ```
 
 - **The API.** Each reads the TrueNAS host from `TRUENAS_ENDPOINT` — the WebSocket URL the
@@ -1039,17 +1040,8 @@ installer, `<short>-stow` (the program `stowage_vm_seed.ctl_path` names):
 - **`seed`** uploads the seed ISO file `SEED` to the path `SEED_PATH` on the host (under a
   dataset's mount point), mode 0600 (it holds the one-time SSH host key), replacing the file
   there: run again, the same ISO is written again.
-- **`stop`** powers the VM `VM_ID` (TrueNAS's id, a positive number) off in any state but
-  `STOPPED`, so TrueNAS lets its devices be deleted: a `RUNNING` VM by a clean shutdown
-  (`vm.stop`), forced after the VM's own shutdown timeout; any other (`SUSPENDED`, …) by
-  `vm.poweroff`, as TrueNAS shuts down only a running VM. The TrueNAS example runs it at destroy,
-  before its devices go. Its state is read again after, whether the call failed or not: one
-  `STOPPED` or gone succeeds (a VM that stopped or went meanwhile fails the call), any other fails
-  (exit 1, `VM <id> is <state> after vm.stop|vm.poweroff, not STOPPED: …`, or `VM <id> is <state>
-  after vm.stop|vm.poweroff failed (<the API's error>): …`). A VM stopped already, or gone, is left
-  (exit 0).
-- Each needs its own variables (`<VAR> is not set`, exit 1, before anything is dialled), as `VM_ID`
-  a number; `--timeout` bounds the whole step, the API's answers and its jobs included (past it:
+- Each needs its own variables (`<VAR> is not set`, exit 1, before anything is dialled);
+  `--timeout` bounds the whole step, the API's answers and its jobs included (past it:
   `--timeout <d> ran out: the step starts over: run it again with a longer --timeout` — nothing
   a run cut off did resumes: a run again uploads and converts the image again, except that a zvol
   marked holding the image is left as it is —, after the fix a lock not deleted names, which its

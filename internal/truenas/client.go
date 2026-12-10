@@ -292,15 +292,6 @@ func (c *Client) Call(ctx context.Context, method string, out any, params ...any
 	}
 }
 
-// Job calls a method that runs as a job, and waits for the job to end.
-func (c *Client) Job(ctx context.Context, method string, params ...any) error {
-	var id int64
-	if err := c.Call(ctx, method, &id, params...); err != nil {
-		return err
-	}
-	return c.Wait(ctx, id, method)
-}
-
 // Wait waits for job id to succeed; a job that fails, is aborted or vanishes, or a wait ctx cuts
 // off, is an error naming what and the job.
 func (c *Client) Wait(ctx context.Context, id int64, what string) error {
@@ -1340,51 +1331,4 @@ func (c *Client) running(ctx context.Context, zvol, prefix string) (string, erro
 // setMark records value as the zvol's ImageProperty.
 func (c *Client) setMark(ctx context.Context, zvol, value string) error {
 	return c.Call(ctx, "pool.dataset.update", nil, zvol, map[string]any{"user_properties_update": []map[string]any{{"key": ImageProperty, "value": value}}})
-}
-
-// state is the VM's state (RUNNING, STOPPED, …), or "" when there is no such VM.
-func (c *Client) state(ctx context.Context, id int64) (string, error) {
-	var vms []struct {
-		Status struct {
-			State string `json:"state"`
-		} `json:"status"`
-	}
-	if err := c.Call(ctx, "vm.query", &vms, [][]any{{"id", "=", id}}); err != nil {
-		return "", err
-	}
-	if len(vms) == 0 {
-		return "", nil
-	}
-	return vms[0].Status.State, nil
-}
-
-// Stop powers the VM off in any state but STOPPED, as TrueNAS refuses to delete a running VM's
-// device: a RUNNING VM by vm.stop (a clean shutdown, forced after the VM's timeout), any other
-// (SUSPENDED, …) by vm.poweroff, as vm.stop shuts down only a RUNNING VM. It then checks the VM is
-// STOPPED or gone, failing naming the state it is in otherwise, whether the call failed or not (a VM
-// that stopped or went meanwhile fails the call, and is no failure). A VM stopped or gone is left
-// as it is.
-func (c *Client) Stop(ctx context.Context, id int64) error {
-	s, err := c.state(ctx, id)
-	if err != nil || s == "" || s == "STOPPED" {
-		return err
-	}
-	method := "vm.poweroff"
-	if s == "RUNNING" {
-		method = "vm.stop"
-		err = c.Job(ctx, method, id, map[string]any{"force_after_timeout": true})
-	} else {
-		err = c.Call(ctx, method, nil, id)
-	}
-	switch s, serr := c.state(ctx, id); {
-	case serr != nil && err != nil:
-		return err
-	case serr != nil:
-		return serr
-	case s == "" || s == "STOPPED":
-		return nil // stopped or gone, by this call or meanwhile (a VM that stops itself fails the call)
-	case err != nil:
-		return fmt.Errorf("VM %d is %s after %s failed (%w): its devices cannot be deleted yet; stop it on TrueNAS, then run this again", id, s, method, err)
-	}
-	return fmt.Errorf("VM %d is %s after %s, not STOPPED: its devices cannot be deleted yet; stop it on TrueNAS, then run this again", id, s, method)
 }

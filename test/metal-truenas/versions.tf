@@ -6,6 +6,11 @@ terraform {
       source  = "truenas/truenas"
       version = "1.9.1"
     }
+    # Stops the VM before its devices are deleted (stowage_truenas_vm_stop), pinned exactly too.
+    stowage = {
+      source  = "norvexlabs/stowage"
+      version = "0.17.0"
+    }
   }
 }
 

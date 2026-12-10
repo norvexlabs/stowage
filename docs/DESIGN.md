@@ -2072,10 +2072,9 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   carries are computed by the code that sized and fenced those VMs, so a root makes the same VM.
   The verbs that still reach a VM over SSH from the operator's machine (`vm host-key`, `vm kit`)
   take its host key on the command line (`--known-hosts-line`), as nothing records it.
-  TrueNAS's provider (`truenas/truenas`) cannot yet put a file on the host, convert an image into
-  a zvol, or stop a VM before its devices are deleted: those are `<short>-stow vm truenas
-  import-image|seed|stop` (Go, the JSON-RPC API and `/_upload/`), run by the TrueNAS example's
-  local-exec steps — a stopgap listed in TODO.md until that provider covers them. Each is safe to
+  TrueNAS's provider (`truenas/truenas`) cannot yet put a file on the host or convert an image
+  into a zvol: those are `<short>-stow vm truenas import-image|seed` (Go, the JSON-RPC API and
+  `/_upload/`), run by the TrueNAS example's create-time local-exec steps — a stopgap listed in TODO.md until that provider covers them. Each is safe to
   run again, as a failed create-time provisioner taints its resource: `import-image` records the
   image in a ZFS user property of the zvol (`org.stowage:image`, `importing:` while it writes),
   so a re-run skips a zvol holding the image, resumes one it began, and refuses one holding

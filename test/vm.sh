@@ -11,8 +11,8 @@
 # names under) and DEV_VM_SSH_KEY (a private key without a passphrase, its public key next to it
 # as <key>.pub). Sets POOL, DATASET, BRIDGE, DOMAIN, KEY, and TRUENAS_ENDPOINT (the provider's,
 # TRUENAS_URL's JSON-RPC API); the TF_VAR_ variables are unset (a root's variables come from the
-# file vm_vars writes alone). Needs tofu, genisoimage (the seed ISO) and Python's websocket-client
-# (the API's checks). Call it before lib.sh.
+# file vm_vars writes alone). Needs tofu, genisoimage (the seed ISO), curl and GitHub (the stowage
+# provider's release zip) and Python's websocket-client (the API's checks). Call it before lib.sh.
 vm_env() {
 	[[ -n ${STOWAGE_VM_ENV:-} && -r $STOWAGE_VM_ENV ]] || { echo "FAIL: STOWAGE_VM_ENV=<file> is required (see the head of $0)" >&2; exit 1; }
 	set -a
@@ -31,13 +31,16 @@ vm_env() {
 	*) echo "FAIL: TRUENAS_URL is not an http(s) URL" >&2; exit 1 ;;
 	esac
 	export TRUENAS_ENDPOINT=${TRUENAS_ENDPOINT%/}/api/current
-	case ${TRUENAS_INSECURE_SKIP_VERIFY:-false} in
-	1 | true | TRUE | True) TN_INSECURE=true ;;
+	local insecure=${TRUENAS_INSECURE_SKIP_VERIFY:-}
+	case ${insecure,,} in
+	1 | true | yes) TN_INSECURE=true ;;
 	*) TN_INSECURE=false ;;
 	esac
 	command -v tofu >/dev/null || PATH=$HOME/.local/bin:$PATH
 	command -v tofu >/dev/null || { echo "FAIL: no tofu on PATH" >&2; exit 1; }
 	command -v genisoimage >/dev/null || { echo "FAIL: no genisoimage on PATH (the seed ISO)" >&2; exit 1; }
+	command -v curl >/dev/null || { echo "FAIL: no curl on PATH (the stowage provider's release, from GitHub)" >&2; exit 1; }
+	command -v jq >/dev/null || { echo "FAIL: no jq on PATH" >&2; exit 1; }
 	python3 -c 'import websocket' 2>/dev/null || { echo "FAIL: Python's websocket-client is missing (python3-websocket): the suite reads TrueNAS's API" >&2; exit 1; }
 }
 
@@ -124,15 +127,25 @@ PY
 vm_tofu() { tofu -chdir="$STATE" "$@"; }
 
 # vm_root <root>: STATE made from that root of test/ (its files, its lock file) and CTL, the
-# program its steps run, copied in; tofu initialized from the lock file alone. Whatever happens
-# next, the VM goes (vm_cleanup).
+# program its steps run, copied in; tofu initialized from the lock file alone. The stowage
+# provider, in no registry, is installed from its GitHub release's zip for this platform at the
+# version the lock pins, put in a filesystem mirror of STATE's that init alone reads: the lock's
+# checksums refuse any other zip. Whatever happens next, the VM goes (vm_cleanup).
 vm_root() {
 	[[ ! -e $STATE ]] || fail "$STATE exists: another VM of this name"
 	mkdir -p "$(dirname "$STATE")" && mkdir -m 700 "$STATE" || fail "$STATE"
 	cp "$(dirname "${BASH_SOURCE[0]}")/$1"/*.tf "$(dirname "${BASH_SOURCE[0]}")/$1/.terraform.lock.hcl" "$STATE/"
 	cp "$CTL" "$STATE/ctl"
 	vm_cleanup
-	vm_tofu init -input=false -lockfile=readonly -no-color >"$STATE/init.log" 2>&1 || { cat "$STATE/init.log"; fail "tofu init of $1"; }
+	local v plat mirror=$STATE/providers/registry.opentofu.org/norvexlabs/stowage
+	v=$(awk '/^provider "registry.opentofu.org\/norvexlabs\/stowage"/ { p = 1 } p && $1 == "version" { gsub(/"/, "", $3); print $3; exit }' "$STATE/.terraform.lock.hcl")
+	plat=$(tofu version -json | jq -r .platform)
+	[[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $plat =~ ^[a-z0-9]+_[a-z0-9]+$ ]] || fail "the stowage provider's version in the lock of $1 ($v), or tofu's platform ($plat)"
+	mkdir -p "$mirror" && curl -fsSL --retry 3 -o "$mirror/terraform-provider-stowage_${v}_$plat.zip" \
+		"https://github.com/norvexlabs/terraform-provider-stowage/releases/download/v$v/terraform-provider-stowage_${v}_$plat.zip" ||
+		fail "the stowage provider $v for $plat from its GitHub release"
+	printf 'provider_installation {\n  filesystem_mirror {\n    path    = "%s"\n    include = ["registry.opentofu.org/norvexlabs/stowage"]\n  }\n  direct {\n    exclude = ["registry.opentofu.org/norvexlabs/stowage"]\n  }\n}\n' "$STATE/providers" >"$STATE/tofurc"
+	TF_CLI_CONFIG_FILE=$STATE/tofurc vm_tofu init -input=false -lockfile=readonly -no-color >"$STATE/init.log" 2>&1 || { cat "$STATE/init.log"; fail "tofu init of $1"; }
 }
 
 # vm_seed <vm seed flags…>: `vm seed --json` of H for this VM, the disk (a netboot's files) fetched
@@ -264,7 +277,7 @@ vm_cleanup() {
 	if [[ -z ${E2E_KEEP_VM:-} ]]; then
 		CLEANUP=("[[ ! -e $STATE/terraform.tfstate ]] || tofu -chdir=$STATE destroy -input=false -auto-approve -no-color >>$STATE/destroy.log 2>&1 || { tail -30 $STATE/destroy.log; echo 'the VM $VMNAME is left on TrueNAS: tofu destroy failed'; } >&2" "${CLEANUP[@]}")
 	else
-		CLEANUP=("[[ ! -e $STATE/terraform.tfstate ]] || echo 'keeping the VM $VMNAME: TRUENAS_ENDPOINT=$TRUENAS_ENDPOINT TRUENAS_API_KEY=<TRUENAS_API_KEY of $STOWAGE_VM_ENV> tofu -chdir=$STATE destroy'" "${CLEANUP[@]}")
+		CLEANUP=("[[ ! -e $STATE/terraform.tfstate ]] || echo 'keeping the VM $VMNAME: TRUENAS_ENDPOINT=$TRUENAS_ENDPOINT TRUENAS_API_KEY=<TRUENAS_API_KEY of $STOWAGE_VM_ENV> TRUENAS_INSECURE_SKIP_VERIFY=${TRUENAS_INSECURE_SKIP_VERIFY:-} TRUENAS_CA_CERT=${TRUENAS_CA_CERT:-} tofu -chdir=$STATE destroy'" "${CLEANUP[@]}")
 	fi
 }
 

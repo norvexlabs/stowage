@@ -143,13 +143,12 @@ notes; each item's test turns the probe into a gate.
    `describe --json` and a `k8s` verb from each; if macOS refuses one (killed, `Code Signature
    Invalid`), re-sign it ad hoc after the payload is appended (the code directory's code limit
    covering it, as Go's `cmd/internal/codesign` writes one), and add that run to the proof.
-5. **`vm truenas import-image|seed|stop` back to the TrueNAS provider**: the TrueNAS example's
+5. **`vm truenas import-image|seed` back to the TrueNAS provider**: the TrueNAS example's
    `local-exec` steps run them because `truenas/truenas` (1.9.3, checked 2026-11-25) cannot put a
    file on the host (its issue #55, `truenas_filesystem_file`, open: no API deletes a file, and an
-   HTTP `/_upload/` transport is needed), write a disk image into a zvol (`vm.device.convert`; no
-   issue found) or stop a VM before its devices are deleted (`truenas_vm_power`'s delete does
-   nothing, and `truenas_vm_device`'s delete refuses a running VM). Each goes once the provider
-   covers it: drop the verb and its step from the example, and `internal/truenas` with the last.
+   HTTP `/_upload/` transport is needed) or write a disk image into a zvol (`vm.device.convert`; no
+   issue found). Each goes once the provider covers it: drop the verb and its step from the
+   example, and `internal/truenas` with the last.
 6. **Post-quantum signatures (ML-DSA, FIPS 204) once Sigstore signs with them; checked at each
    release.** Every signature of the stack is classic today: the release checksums of Stowage and
    stowage-deploy (keyless, ECDSA P-384 with SHA-384), the module's package (keyless, P-256: `cosign
@@ -167,9 +166,6 @@ notes; each item's test turns the probe into a gate.
    capability `vsphere-power` and `internal/vsphere` go once a vCenter (7.0 Update 2 or later) is at
    hand: both are proven against a fake of the API's OpenAPI description alone, and a live run
    checks the privileges, a real guest's shutdown time, and DRS or HA powering on a VM powered off.
-   `vm truenas stop` goes with it: provider 0.17.0's `stowage_truenas_vm_stop` stops a TrueNAS VM
-   before its devices are deleted, and terraform-stowage-vm 0.4.0 and the provider's TrueNAS guide
-   use it; only a root on module 0.3.0 or earlier still runs the verb.
 
 ## Should
 
