@@ -9,8 +9,13 @@ follow [SemVer](https://semver.org/).
 
 - A list of age keys holding no post-quantum one is warned about, never refused: by `secrets
   export` (every shape), by `backup config` and `backup status` each time they show the
-  recipients, and in the log of every backup encrypted to it (a scheduled one's journal too). What it encrypts can be kept today and opened by a quantum computer later; make
-  post-quantum keys with `age-keygen -pq` and give those (`age1pq1…`).
+  recipients, and in the log of every backup encrypted to it (a scheduled one's journal too).
+  What it encrypts can be kept today and opened by a quantum computer later; make post-quantum
+  keys with `age-keygen -pq` and give those (`age1pq1…`).
+- `lint` warns of a P-256 key in `signing.public_keys`, naming the move to a P-384 key (or, with
+  one listed beside it, to sign with it); it still verifies. A key that is not ECDSA on P-384,
+  P-521 or P-256 is refused by `lint`, where it used to fail only at signing or verifying. The
+  `full` example's release key is P-384.
 
 ## [0.63.0] - 2026-12-10
 

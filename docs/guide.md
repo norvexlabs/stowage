@@ -208,7 +208,7 @@ signing:
 The pull account is read-only and ships to operators; it may not share a secret with the push
 account. Create a P-384 key pair as "Signing keys" in the [publisher](publisher.md) shows
 (`openssl` makes the key, `cosign import-key-pair` writes the pair; `cosign generate-key-pair`
-makes a P-256 one, which stays supported); keep the private key out of the repository and commit
+makes a P-256 one, which still verifies but `lint` warns of, naming the move to P-384); keep the private key out of the repository and commit
 the public key. To rotate, follow the four steps there: a release listing the old and the new
 key, signed by the old one, comes first.
 

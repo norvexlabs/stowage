@@ -31,6 +31,7 @@ import (
 	"github.com/norvexlabs/stowage/internal/lock"
 	"github.com/norvexlabs/stowage/internal/providers"
 	"github.com/norvexlabs/stowage/internal/sbom"
+	"github.com/norvexlabs/stowage/internal/sigverify"
 	"github.com/norvexlabs/stowage/internal/spec"
 	"github.com/norvexlabs/stowage/internal/tofupkg"
 	"github.com/norvexlabs/stowage/internal/tune"
@@ -345,8 +346,21 @@ func (l *linter) registry() {
 		l.errf("signing", "%v", err)
 	} else if l.s.Signs() {
 		c, _ := providers.CosignKey(l.s.Signing)
+		curves := make([]sigverify.KeyCurve, len(c.PublicKeys))
+		strong := false // a key lint does not warn of is listed
 		for i, k := range c.PublicKeys {
-			l.publicKey(fmt.Sprintf("signing.public_keys[%d]", i), k)
+			curves[i] = l.publicKey(fmt.Sprintf("signing.public_keys[%d]", i), k)
+			strong = strong || (curves[i].Name != "" && !curves[i].Warned)
+		}
+		for i, k := range c.PublicKeys {
+			if !curves[i].Warned {
+				continue
+			}
+			hint := "add a " + sigverify.KeyCurves[0].Name + " one beside it and sign with that"
+			if strong {
+				hint = "sign with the stronger key listed beside it"
+			}
+			l.warnf(fmt.Sprintf("signing.public_keys[%d]", i), "%s is a %s key: %s, then drop this one once every install has crossed a release signed by the new key (\"Signing keys\" in docs/publisher.md)", k, curves[i].Name, hint)
 		}
 	}
 }
@@ -397,24 +411,32 @@ func (l *linter) audit() {
 	}
 }
 
-// publicKey checks a file holds a PEM public key cosign can verify with.
-func (l *linter) publicKey(where, rel string) {
+// publicKey checks a file holds a PEM public key on one of the curves a release key may be on,
+// and returns that curve (none when it is refused).
+func (l *linter) publicKey(where, rel string) sigverify.KeyCurve {
 	if !l.exists(where, rel, false) {
-		return
+		return sigverify.KeyCurve{}
 	}
 	data, err := os.ReadFile(spec.Path(l.root, rel))
 	if err != nil {
 		l.errf(where, "%s: %v", rel, err)
-		return
+		return sigverify.KeyCurve{}
 	}
 	b, _ := pem.Decode(data)
 	if b == nil || b.Type != "PUBLIC KEY" {
-		l.errf(where, "%s is not a PEM public key (\"PUBLIC KEY\" block, as cosign generate-key-pair writes)", rel)
-		return
+		l.errf(where, "%s is not a PEM public key (\"PUBLIC KEY\" block, as cosign import-key-pair writes; \"Signing keys\" in docs/publisher.md)", rel)
+		return sigverify.KeyCurve{}
 	}
-	if _, err := x509.ParsePKIXPublicKey(b.Bytes); err != nil {
+	k, err := x509.ParsePKIXPublicKey(b.Bytes)
+	if err != nil {
 		l.errf(where, "%s: %v", rel, err)
+		return sigverify.KeyCurve{}
 	}
+	c, ok := sigverify.CurveOf(k)
+	if !ok {
+		l.errf(where, "%s is not an ECDSA key on %s (\"Signing keys\" in docs/publisher.md)", rel, sigverify.KeyCurveNames())
+	}
+	return c
 }
 
 func (l *linter) images() {

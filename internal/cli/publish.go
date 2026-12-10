@@ -3,8 +3,6 @@ package cli
 import (
 	"cmp"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -29,6 +27,7 @@ import (
 	"github.com/norvexlabs/stowage/internal/registry"
 	"github.com/norvexlabs/stowage/internal/release"
 	"github.com/norvexlabs/stowage/internal/sbom"
+	"github.com/norvexlabs/stowage/internal/sigverify"
 	"github.com/norvexlabs/stowage/internal/spec"
 )
 
@@ -442,13 +441,8 @@ func digestFlag(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", path, err)
 	}
-	if ec, ok := k.(*ecdsa.PublicKey); ok {
-		switch ec.Curve {
-		case elliptic.P384():
-			return " --signature-digest-algorithm sha384", nil
-		case elliptic.P521():
-			return " --signature-digest-algorithm sha512", nil
-		}
+	if c, ok := sigverify.CurveOf(k); ok && c.Digest != "sha256" {
+		return " --signature-digest-algorithm " + c.Digest, nil
 	}
 	return "", nil
 }

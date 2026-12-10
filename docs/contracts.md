@@ -620,6 +620,12 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
 - **Signing** (`cosign-key`): `key` and `public_keys` are required; each public key is a project
   file holding a PEM `PUBLIC KEY` block (as `cosign import-key-pair` writes it for a P-384 key, or
   `cosign generate-key-pair` for a P-256 one; see "Signing keys" in the [publisher](publisher.md)).
+  A key is ECDSA on P-384, P-521 or P-256; any other is refused (`FILE is not an ECDSA key on
+  P-384, P-521 or P-256`). A P-256 key is warned about, never refused, as it still verifies:
+  `signing.public_keys[N]: FILE is a P-256 key: add a P-384 one beside it and sign with that, then
+  drop this one once every install has crossed a release signed by the new key`, or, with a P-384
+  or P-521 key listed beside it, `… sign with the stronger key listed beside it, then drop this
+  one …`.
 - **Providers**: every project-specific concern is `{ provider: <name>, …config }`
   ([DESIGN § 2.1](DESIGN.md#21-one-pattern-for-everything-project-specific)). Version source,
   scheme, changelog and signing have defaults; registry auth, health and schema compat must name

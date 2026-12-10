@@ -877,7 +877,8 @@ DNS. A manifest read (a release manifest, a signature, an artifact) whose conten
 the digest the registry gives is refused.
 
 **Signing keys.** A key is ECDSA P-256, P-384 or P-521; make a new one on P-384 (CNSA 1.0's
-curve). `cosign generate-key-pair` makes P-256 alone, so make the key with OpenSSL and import it:
+curve). `lint` refuses a key of another kind and warns of a P-256 key in `public_keys`, naming the
+move below. `cosign generate-key-pair` makes P-256 alone, so make the key with OpenSSL and import it:
 
 ```bash
 openssl ecparam -name secp384r1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out release.pem

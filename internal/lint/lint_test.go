@@ -4,6 +4,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"maps"
 	"net"
@@ -3526,6 +3532,78 @@ func TestOpenTofuDirLinks(t *testing.T) {
 		errs := slices.ContainsFunc(res.Findings, func(f Finding) bool { return f.Severity == Error })
 		if (tc.want == "" && errs) || (tc.want != "" && !refused) {
 			t.Errorf("%s: findings %+v", tc.target, res.Findings)
+		}
+	}
+}
+
+// pubPEM is a fresh public key of k's kind, as a PEM PUBLIC KEY block.
+func pubPEM(t *testing.T, k string) string {
+	t.Helper()
+	var pub any
+	switch k {
+	case "P-256", "P-384", "P-521":
+		c := map[string]elliptic.Curve{"P-256": elliptic.P256(), "P-384": elliptic.P384(), "P-521": elliptic.P521()}[k]
+		priv, err := ecdsa.GenerateKey(c, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub = &priv.PublicKey
+	case "ed25519":
+		p, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub = p
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+}
+
+// A release key's curve: P-384 and P-521 pass, a P-256 key is warned about (never refused: it still
+// verifies), naming a P-384 key to add, or, with a stronger key listed beside it, to sign with that;
+// a key on no curve a release key may be on is refused, naming them.
+func TestAReleaseKeysCurve(t *testing.T) {
+	t.Parallel()
+	const p256 = "is a P-256 key: "
+	for _, c := range []struct {
+		keys       []string
+		warn, fail string
+	}{
+		{[]string{"P-384"}, "", ""},
+		{[]string{"P-521"}, "", ""},
+		{[]string{"P-256"}, "warning: signing.public_keys[0]: keys/k0.pub " + p256 + "add a P-384 one beside it and sign with that", ""},
+		{[]string{"P-384", "P-256"}, "warning: signing.public_keys[1]: keys/k1.pub " + p256 + "sign with the stronger key listed beside it", ""},
+		{[]string{"P-256", "P-521"}, "warning: signing.public_keys[0]: keys/k0.pub " + p256 + "sign with the stronger key listed beside it", ""},
+		{[]string{"ed25519"}, "", "signing.public_keys[0]: keys/k0.pub is not an ECDSA key on P-384, P-521 or P-256"},
+	} {
+		root := testutil.CopyExample(t, "full")
+		var names []string
+		for i, k := range c.keys {
+			n := fmt.Sprintf("keys/k%d.pub", i)
+			testutil.Write(t, root, n, pubPEM(t, k))
+			names = append(names, n)
+		}
+		testutil.Edit(t, root, specFile, "public_keys: [keys/release-2026.pub]", "public_keys: ["+strings.Join(names, ", ")+"]")
+		res := run(t, root)
+		errs := errorsOf(res)
+		var warns []string
+		for _, f := range res.Findings {
+			if f.Severity != Error && strings.Contains(f.String(), "public_keys") {
+				warns = append(warns, f.String())
+			}
+		}
+		switch {
+		case c.fail == "" && len(errs) > 0:
+			t.Errorf("%v refused: %q", c.keys, errs)
+		case c.fail != "" && !slices.ContainsFunc(errs, func(e string) bool { return strings.Contains(e, c.fail) }):
+			t.Errorf("%v: no %q in %q", c.keys, c.fail, errs)
+		case c.warn == "" && len(warns) > 0:
+			t.Errorf("%v warned: %q", c.keys, warns)
+		case c.warn != "" && (len(warns) != 1 || !strings.HasPrefix(warns[0], c.warn)):
+			t.Errorf("%v: want one %q, got %q", c.keys, c.warn, warns)
 		}
 	}
 }

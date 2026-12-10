@@ -643,7 +643,8 @@ Off until the project configures a key (`signing: { provider: cosign-key, key: â
   extra state; an install of a project that never signed checks nothing.
 - **Rotation**: the baked file holds a key *list*. A release first ships with old + new public keys,
   is signed with the old one (the overlap); the next release is signed with the new one, and a later
-  one drops the old. Keys are added, never swapped: a P-256 key stays supported, nothing published
+  one drops the old. Keys are added, never swapped: a P-256 key still verifies (lint warns of it,
+  naming the move, and refuses a key on no curve of `sigverify.KeyCurves`), nothing published
   is signed again, and the overlap is the bridge every install crosses â€” the release manifest
   records no key (an older installer would read a new field as a foreign manifest and stop), so an
   install that skipped the overlap is refused the new key's release with the overlap named (the
