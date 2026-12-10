@@ -66,20 +66,6 @@ Cloud alone proven.
    build carrying the package: repin it, then drop the raise), the `apk upgrade` and any module the
    release does not require it leaves to judge, base repins, and the findings with no fix yet.
 
-### Operator installer on a workstation
-
-1. **A supported way to keep `<short>-stow` for the operator's own platform at a path**: the VM
-   module's vSphere power (provider `stowage_vm_power`) runs `<short>-stow vm vsphere power` on the
-   machine running OpenTofu, and a box whose seed came from a release built before 0.61.0 is refused
-   until `power_ctl_path` names an installer of a release built with 0.61.0 or later. An operator has
-   no supported way to get one that stays: the bootstrap script unpacks the installer, runs it and
-   deletes it; a Docker install keeps a copy of the host's platform only (none on macOS); the
-   provider's cache holds one only after it made that release's seed, and prunes it. Needed: a
-   documented way to write the installer for this machine's OS and architecture (linux/darwin,
-   amd64/arm64) to a path the operator chooses (e.g. the script's or `<short>-stow`'s own verb),
-   verified against the release's keys, and the module README and guide naming it for
-   `power_ctl_path`. Until then, a product cannot take the module's vSphere power for existing boxes.
-
 ### Networking
 
 1. **The front's IPv6 apart from the VM link's IPv6**: `vm seed --ipv6` (and the provider's
@@ -181,6 +167,9 @@ notes; each item's test turns the probe into a gate.
    capability `vsphere-power` and `internal/vsphere` go once a vCenter (7.0 Update 2 or later) is at
    hand: both are proven against a fake of the API's OpenAPI description alone, and a live run
    checks the privileges, a real guest's shutdown time, and DRS or HA powering on a VM powered off.
+   `vm truenas stop` goes with it: provider 0.17.0's `stowage_truenas_vm_stop` stops a TrueNAS VM
+   before its devices are deleted, and terraform-stowage-vm 0.4.0 and the provider's TrueNAS guide
+   use it; only a root on module 0.3.0 or earlier still runs the verb.
 
 ## Should
 
