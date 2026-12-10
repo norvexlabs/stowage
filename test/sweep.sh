@@ -51,7 +51,7 @@ run_live() {
 	fi
 	young "$2"
 }
-created() { docker inspect -f '{{.Created}}' "$@" 2>/dev/null | head -n1; }
+created() { docker inspect -f '{{.Created}}' "$@" 2>/dev/null | sed -n 1p; }
 
 # Registries of dead runs, their backups' WebDAV server and ACME server (Pebble and its DNS stub):
 # stowage-e2e-zot-<run>[-mirror|-dav|-pebble|-challtestsrv]

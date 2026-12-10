@@ -140,7 +140,7 @@ set -e
 step "bootstrap one-liner (the installer image prints the script; the script runs the installer)"
 login_pull
 docker run --rm --pull always "$REG/notes/notes-installer:latest" >"$WORK/notes.sh" || fail "docker run of the installer image"
-head -1 "$WORK/notes.sh" | grep -q '^#!/bin/sh' || fail "the installer image did not print a script"
+head -1 "$WORK/notes.sh" | drained -q '^#!/bin/sh' || fail "the installer image did not print a script"
 (cd "$WORK" && sh notes.sh --help) >"$WORK/help.txt" || { cat "$WORK/help.txt"; fail "the script did not run the installer"; }
 grep -q 'Install and manage notes 1.0.0 with Docker' "$WORK/help.txt" || { cat "$WORK/help.txt"; fail "installer help"; }
 compgen -G "$WORK/.notes-stow.*" >/dev/null && fail "the script left its extracted installer behind"
@@ -160,8 +160,9 @@ curl -sf -u "pull:$PULL_TOKEN" -H 'Accept: application/vnd.oci.image.manifest.v1
 [[ $(jq '.layers | length' "$WORK/installer-mac.json") == 1 ]] || { cat "$WORK/installer-mac.json"; fail "the darwin/arm64 installer image is not one layer"; }
 curl -sfL -u "pull:$PULL_TOKEN" "http://$REG/v2/notes/notes-installer/blobs/$(jq -r '.layers[0].digest' "$WORK/installer-mac.json")" >"$WORK/installer-mac.tgz" || fail "reading its layer"
 [[ $(tar -tzf "$WORK/installer-mac.tgz") == notes-stow ]] || { tar -tvzf "$WORK/installer-mac.tgz"; fail "the darwin/arm64 installer layer is not one file, notes-stow"; }
-[[ $(tar -xzOf "$WORK/installer-mac.tgz" notes-stow | head -c 4 | od -An -tx1 | tr -d ' \n') == cffaedfe ]] || fail "the darwin/arm64 notes-stow is no 64-bit Mach-O"
-[[ $(tar -xzOf "$WORK/installer-mac.tgz" notes-stow | tail -c 16) == STOWAGE-PAYLOAD1 ]] || fail "the darwin/arm64 notes-stow carries no payload"
+tar -xzOf "$WORK/installer-mac.tgz" notes-stow >"$WORK/notes-stow-mac" || fail "extracting notes-stow from the darwin/arm64 layer"
+[[ $(od -An -tx1 -N4 "$WORK/notes-stow-mac" | tr -d ' \n') == cffaedfe ]] || fail "the darwin/arm64 notes-stow is no 64-bit Mach-O"
+[[ $(tail -c 16 "$WORK/notes-stow-mac") == STOWAGE-PAYLOAD1 ]] || fail "the darwin/arm64 notes-stow carries no payload"
 # The front shipped is the pinned Caddy, with the Cloudflare DNS plugin and the layer4 app (an L4
 # route's TLS).
 docker run --rm --pull always "$REG/notes/notes-front:1.0.0" sh -c 'caddy version; caddy list-modules' >"$WORK/front.txt" 2>&1 || { cat "$WORK/front.txt"; fail "docker run of the front"; }

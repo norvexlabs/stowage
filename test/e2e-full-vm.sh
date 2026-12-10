@@ -234,7 +234,7 @@ vm_retire
 ! grep -rqaF -- "$SEARCH_KEY_GIVEN" "$STATE" "$XDG_STATE_HOME" || fail "the secret input is in the machine's root, seed or state"
 on_vm sudo grep -rqF admin@atlas.test /oem || fail "/oem does not read in the clear: the search below would see nothing"
 not_on_vm "$SEARCH_KEY_GIVEN" /oem
-IP=$(getent hosts "$ADDR" | awk '{print $1; exit}')
+IP=$(getent hosts "$ADDR" | awk 'NR == 1 {print $1}')
 [[ -n $IP ]] || fail "$ADDR does not resolve"
 
 step "on the VM: $V2 runs from the mirror on its own OS, the administrator registered, search set"
@@ -417,7 +417,7 @@ edge_ip=$(on_vm ip -4 -o addr show dev edge | awk 'NR == 1 {split($4, a, "/"); p
 on_vm sudo sysctl -qw net.ipv4.conf.all.arp_ignore=1 net.ipv4.conf.all.arp_announce=2 || fail "the VM's ARP settings could not be set"
 ip neigh flush to "$edge_ip" 2>/dev/null || sudo -n ip neigh flush to "$edge_ip" 2>/dev/null || true # an entry from before the settings
 ping -c 1 -W 5 "$edge_ip" >/dev/null || fail "this host does not reach the edge NIC ($edge_ip): the check below would prove nothing"
-ip neigh show "$edge_ip" | grep -qi "lladdr $MAC_EDGE" || { ip neigh show "$edge_ip"; fail "this host reaches $edge_ip at another MAC than the edge NIC's ($MAC_EDGE): the check below would prove nothing"; }
+ip neigh show "$edge_ip" | drained -qi "lladdr $MAC_EDGE" || { ip neigh show "$edge_ip"; fail "this host reaches $edge_ip at another MAC than the edge NIC's ($MAC_EDGE): the check below would prove nothing"; }
 # Each by a route's domain (the front's certificate is a site's: a handshake with no server name
 # fails whatever the firewall does); the edge's connection is dropped, not answered (curl's
 # connect timeout, 28: a TLS or HTTP answer would be another exit).
@@ -470,7 +470,7 @@ if timeout 5 bash -c "exec 3<>/dev/tcp/$IP/17009" 2>/dev/null; then fail "the ec
 api_cores() {
 	local id set env n deadline=$((SECONDS + 180))
 	while :; do
-		id=$(on_vm sudo docker ps -q --filter label=com.docker.compose.service=api | head -1)
+		id=$(on_vm sudo docker ps -q --filter label=com.docker.compose.service=api | sed -n 1p)
 		set='' env='' n=0
 		if [[ -n $id ]]; then
 			set=$(on_vm sudo docker inspect -f '{{.HostConfig.CpusetCpus}}' "$id" || true)
@@ -545,8 +545,11 @@ grep -qE "^ok +sysctl net.ipv4.conf.all.arp_ignore " "$WORK/tune.txt" && grep -q
 	{ cat "$WORK/tune.txt"; fail "tune does not report the ARP settings of two NIC roles"; }
 # host.power performance: the VM has no cpufreq (the hypervisor drives the CPUs' frequency).
 grep -qE "^n/a +cpu governor " "$WORK/tune.txt" || { cat "$WORK/tune.txt"; fail "tune does not report the governor as the hypervisor's"; }
+# One status a line, each package's, its second letter the installed state (dpkg-query exits 1 for
+# a package it does not know: purged).
 # shellcheck disable=SC2016 # expanded on the VM
-on_vm '! dpkg-query -W -f="\${db:Status-Abbrev}" nfs-common rpcbind snmpd 2>/dev/null | grep -q "^i"' || fail "a package the bundle purges is on the VM"
+on_vm 'dpkg-query -W -f="\${db:Status-Abbrev}\n" nfs-common rpcbind snmpd 2>/dev/null; true' | lacks -q '^.i' ||
+	fail "a package the bundle purges is on the VM"
 
 step "tofu destroy: the machine, its disk and its media go, their snapshots with them"
 vm_destroy

@@ -62,7 +62,7 @@ atlas_runs() {
 ingest_event() {
 	kubectl exec -n "$NS" deploy/atlas-ingest -- python3 -c 'import urllib.request
 r = urllib.request.Request("http://127.0.0.1:8080/events", data=b"{\"kind\": \"probe\"}", method="POST", headers={"Content-Type": "application/json"})
-print(urllib.request.urlopen(r, timeout=10).status)' | grep -qx 201 || fail "the ingest service did not take the event"
+print(urllib.request.urlopen(r, timeout=10).status)' | drained -qx 201 || fail "the ingest service did not take the event"
 }
 # admin_hash <psql args…>: the administrator's password hash, read with psql in the database's pod.
 admin_hash() { "$@" psql -U atlas -d atlas -tAc "SELECT password_sha256 FROM users WHERE email = 'admin@atlas.test'"; }
@@ -169,7 +169,7 @@ done
 [[ $(kubectl exec -n "$NS" deploy/atlas-api -- printenv DATABASE_URL) == "$DB_URL" ]] || fail "the api's DATABASE_URL is not the input"
 # Each pod reads only its keys of the Secret: ingest has the service token, not the database's;
 # the api not the administrator's password; the console none.
-keys_of deploy/atlas-ingest | grep -qx INTERNAL_SERVICE_SECRET || fail "ingest has no INTERNAL_SERVICE_SECRET"
+keys_of deploy/atlas-ingest | drained -qx INTERNAL_SERVICE_SECRET || fail "ingest has no INTERNAL_SERVICE_SECRET"
 lacks deploy/atlas-ingest DATABASE_URL APP_DATABASE_URL ENCRYPTION_KEY ADMIN_PASSWORD
 lacks deploy/atlas-api ADMIN_PASSWORD ADMIN_EMAIL
 lacks deploy/atlas-ui INTERNAL_SERVICE_SECRET DATABASE_URL ENCRYPTION_KEY

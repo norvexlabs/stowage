@@ -59,6 +59,29 @@ trap cleanup EXIT
 
 step() { printf '\n== %s  [%dm%02ds]\n' "$*" $((SECONDS / 60)) $((SECONDS % 60)); } # the time since the suite began
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+# drained <grep args…>: grep's answer on its standard input, which it reads to its end: 0 a
+# match, 1 none, and a grep that fails (2: a bad pattern, a read error) said and returned. `<command>
+# | grep -q` under pipefail fails when grep, done at its first match, closes the pipe while the
+# command still writes: the command dies of SIGPIPE, whatever grep found. The suites pipe into
+# drained or lacks, never into grep -q (TestNoSuitePipeClosesEarly), and never negate either: a
+# negated grep passes on its failure. Its input must be a pipe: given a file argument, it would wait
+# on the suite's own input. Nothing a pipe feeds stops reading early (grep -m, head): sed -n 1p
+# takes a first line.
+drained() {
+	[[ -p /dev/stdin ]] || fail "drained $*: it reads a pipe, never a file"
+	local rc=0
+	grep "$@" || rc=$?
+	cat >/dev/null
+	((rc <= 1)) || printf 'FAIL: grep %s exited %d\n' "$*" "$rc" >&2
+	return "$rc"
+}
+# lacks <grep args…>: drained's opposite, 0 only when grep finds no match: a match or a grep that
+# fails is not 0, so `<command> | lacks -q X || fail …` fails on either.
+lacks() {
+	local rc=0
+	drained "$@" || rc=$?
+	((rc == 1))
+}
 expect_code() { # <want> <curl args…>
 	local want=$1 got
 	shift
@@ -105,7 +128,7 @@ release_ports() {
 # published_port <container> <container port>: the host port Docker published it on (-p ip::port).
 published_port() {
 	local p
-	p=$(docker port "$1" "$2/tcp" | head -n1)
+	p=$(docker port "$1" "$2/tcp" | sed -n 1p)
 	[[ $p =~ :([0-9]+)$ ]] || fail "$1 publishes no port for $2 ($p)"
 	echo "${BASH_REMATCH[1]}"
 }
@@ -154,7 +177,7 @@ start_dav() {
 	fi
 	DAV_CONF=$WORK/dav.conf
 	printf '[dav]\ntype = webdav\nurl = %s\nvendor = other\n' "$url" >"$DAV_CONF"
-	for _ in $(seq 1 50); do docker logs "$ZOT_NAME-dav" 2>&1 | grep -q 'WebDav Server started' && return; sleep 0.2; done
+	for _ in $(seq 1 50); do docker logs "$ZOT_NAME-dav" 2>&1 | drained -q 'WebDav Server started' && return; sleep 0.2; done
 	docker logs "$ZOT_NAME-dav"
 	fail "the WebDAV server did not start"
 }
@@ -444,7 +467,7 @@ SH
 	rm -f "$1.pem"
 	"$STOWAGE_COSIGN" generate-key-pair --output-key-prefix "$WORK/other/other" >/dev/null 2>&1
 	[[ -s $1.pub && -s $WORK/other/other.pub ]] || fail "cosign import-key-pair, generate-key-pair"
-	openssl pkey -pubin -in "$1.pub" -noout -text | grep -q 'ASN1 OID: secp384r1' || fail "the release key is not P-384"
+	openssl pkey -pubin -in "$1.pub" -noout -text | drained -q 'ASN1 OID: secp384r1' || fail "the release key is not P-384"
 }
 
 # new_full: examples/full (atlas) as it stands — token pushes and pulls (the pull account
@@ -583,7 +606,7 @@ remove_registry_images() {
 kept() { # <version>: the installer the install in $D keeps (CTL) is that release's
 	local h
 	h=$("${CTL[@]}" --help 2>&1) || true
-	grep -qF "$NAME $1 with Docker" <<<"$h" || { printf '%s\n' "$h" | head -5 >&2; fail "the kept ${SHORT}-stow is not $1's"; }
+	grep -qF "$NAME $1 with Docker" <<<"$h" || { printf '%s\n' "$h" | sed -n 1,5p >&2; fail "the kept ${SHORT}-stow is not $1's"; }
 }
 
 running() { # <version> <schema>: the API answers as that release, on that migration, and the app route serves
@@ -743,7 +766,7 @@ kit_code() {
 prev_stowage() (
 	# A subshell: its EXIT trap cleans the build up however it ends, and leaves the suite's own.
 	local cur tag commit dir out
-	cur=$(sed -n 's/^## \[\([^]]*\)\].*/\1/p' "$REPO/CHANGELOG.md" | head -n1)
+	cur=$(sed -n 's/^## \[\([^]]*\)\].*/\1/p' "$REPO/CHANGELOG.md" | sed -n 1p)
 	[[ -n $cur ]] || fail "no top entry in $REPO/CHANGELOG.md"
 	tag=$(git -C "$REPO" describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' --exclude "v$cur" HEAD) || fail "no release before $cur in HEAD's history"
 	commit=$(git -C "$REPO" rev-parse --verify "$tag^{commit}") || fail "the commit of $tag"

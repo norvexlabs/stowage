@@ -123,7 +123,7 @@ docker exec "$(server)" sh -c 'echo at-the-backup >/state/e2e.txt' || fail "a fi
 manifests=("$WORK"/dav/backups/lookup-volumes-*-1.0.0-r1.manifest.age)
 [[ ${#manifests[@]} == 1 && -s ${manifests[0]} ]] || { ls -la "$WORK/dav/backups"; fail "no backup's manifest in the destination"; }
 [[ -s ${manifests[0]%.manifest.age}.state.tar.age ]] || { ls -la "$WORK/dav/backups"; fail "no archive of the state volume beside the manifest"; }
-"$BIN/age" -d -i "$AGE_KEY" "${manifests[0]}" | grep -qF '"project":"lookup","release":{"version":"1.0.0","revision":1},"volumes":["state"]' ||
+"$BIN/age" -d -i "$AGE_KEY" "${manifests[0]}" | drained -qF '"project":"lookup","release":{"version":"1.0.0","revision":1},"volumes":["state"]' ||
 	fail "the manifest does not decrypt with the key into the release and its volume"
 "${CTL[@]}" backup list --dir "$D" >"$WORK/backup-list.txt" 2>&1 || { cat "$WORK/backup-list.txt"; fail "backup list"; }
 grep -q "^${manifests[0]##*/} " "$WORK/backup-list.txt" && ! grep -q 'tar\.age' "$WORK/backup-list.txt" ||
@@ -279,8 +279,9 @@ grep -q 'BEGIN CERTIFICATE' "$WORK/pebble-root.pem" || fail "pebble's issuing ro
 # serial: the serial of the certificate the front serves for lookup.test on the L4 route, verified
 # against Pebble's issuing root; empty while it serves none that verifies.
 serial() {
-	timeout 10 openssl s_client -connect "127.0.0.1:$PORT" -servername lookup.test -CAfile "$WORK/pebble-root.pem" </dev/null 2>/dev/null |
-		{ out=$(cat); grep -q 'Verify return code: 0 (ok)' <<<"$out" && openssl x509 -noout -serial <<<"$out"; } || true
+	local out
+	out=$(timeout 10 openssl s_client -connect "127.0.0.1:$PORT" -servername lookup.test -CAfile "$WORK/pebble-root.pem" </dev/null 2>/dev/null) || true
+	{ grep -q 'Verify return code: 0 (ok)' <<<"$out" && openssl x509 -noout -serial <<<"$out"; } || true
 }
 for _ in $(seq 90); do [[ $(tls_get "$WORK/pebble-root.pem" 2>/dev/null) == secure ]] && break; sleep 1; done
 [[ $(tls_get "$WORK/pebble-root.pem") == secure ]] || { stack_logs >&2; docker logs "$ZOT_NAME-pebble" 2>&1 | tail -30 >&2; tls_why "$WORK/pebble-root.pem"; fail "the L4 route does not serve a certificate Pebble issued for its domain"; }

@@ -346,6 +346,11 @@ asks for one:
   child another parallel test forks holds every descriptor of the process until it execs, and a
   program held open for writing cannot run (ETXTBSY), so a shell runs the next one `PATH` names —
   a real one. `TestNoTestWritesAProgramWithWriteFile` refuses the other way.
+- A suite (`test/*.sh`, under `pipefail`) pipes into `test/lib.sh`'s `drained` (or `lacks`, its
+  opposite), never into `grep -q`, `grep -m` or `head`: a command that stops reading at its first
+  match kills the one still writing with SIGPIPE, and the check fails whatever it found, more often
+  under the parallel suites' load. A first line is `sed -n 1p`; neither helper is negated (a negated
+  grep passes on its failure). `TestNoSuitePipeClosesEarly` refuses the other way.
 - **Fast**: `go test ./...` stays around 4 s. A test never waits out real seconds — a timeout is
   scaled by an unexported unit or delay the test shortens — and a test that sets no environment
   and no package variable runs with `t.Parallel()`.

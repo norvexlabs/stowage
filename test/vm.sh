@@ -290,15 +290,6 @@ not_on_vm() {
 	on_vm sudo grep -rqF -- "'$1'" "$2" || rc=$?
 	[[ $rc == 1 ]] || fail "the search of $2 on the VM exited $rc (0: what goes over SSH is there)"
 }
-# drained <grep args…>: grep's answer on its input, read to its end. `<command> | grep -q` under
-# pipefail fails when grep, done at its first match, closes the pipe while the command (ssh among
-# them) still writes: the command dies of SIGPIPE, whatever grep found.
-drained() {
-	local rc=0
-	grep "$@" || rc=$?
-	cat >/dev/null
-	return "$rc"
-}
 # boot_id: the VM's current boot; a reboot changes it.
 boot_id() { on_vm cat /proc/sys/kernel/random/boot_id; }
 # assessment: the boot assessment's environment on the VM.

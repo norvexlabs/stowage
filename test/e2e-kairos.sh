@@ -168,11 +168,12 @@ vmctl() { "${VM1[@]}" "$@" --socket "$SOCK"; }
 vmctl status >"$WORK/status.txt" || fail "status"
 grep -q '^installed  notes 1.0.0 (revision 1)' "$WORK/status.txt" && grep -q '^channel    beta' "$WORK/status.txt" ||
 	{ cat "$WORK/status.txt"; fail "status does not show the install"; }
-vmctl ps | grep -q '^postgres .*running (healthy)' || fail "ps does not show a healthy postgres"
+vmctl ps | drained -q '^postgres .*running (healthy)' || fail "ps does not show a healthy postgres"
 vmctl logs api --tail 5 >/dev/null || fail "logs"
-vmctl restart web | grep -q 'web: restart done' || fail "restart"
+vmctl restart web | drained -q 'web: restart done' || fail "restart"
 running 1.0.0 1
-vmctl updates | grep -q 'no upgrade on beta' || fail "updates found an upgrade"
+vmctl updates >"$WORK/updates1.txt" 2>&1 || { cat "$WORK/updates1.txt" "$WORK/hostd.log"; fail "updates"; }
+grep -q 'no upgrade on beta' "$WORK/updates1.txt" || { cat "$WORK/updates1.txt"; fail "updates found an upgrade"; }
 
 step "disk pressure: the host daemon posts the level to the api, on the stack's network, with the install's token"
 for _ in $(seq 1 100); do grep -q 'disk pressure soft' "$WORK/hostd.log" && break; sleep 0.2; done
@@ -206,10 +207,10 @@ docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$api" >"$WO
 grep -qx "STOWAGE_HOST_TOKEN=$host_token" "$WORK/api-env.txt" && grep -qx "STOWAGE_HOST_SOCKET=/run/stowage-host/app.sock" "$WORK/api-env.txt" ||
 	fail "the api service is not given the token and the socket"
 grep -qx "STOWAGE_SHAPE=kairos" "$WORK/api-env.txt" || fail "the api service is not told it runs on the kairos shape"
-docker inspect --format '{{range .Mounts}}{{.Source}}:{{.Destination}}:{{.RW}}{{println}}{{end}}' "$api" | grep -qx '/run/notes/app:/run/stowage-host:false' ||
+docker inspect --format '{{range .Mounts}}{{.Source}}:{{.Destination}}:{{.RW}}{{println}}{{end}}' "$api" | drained -qx '/run/notes/app:/run/stowage-host:false' ||
 	fail "the api service does not mount the app directory read-only"
 web=$(docker ps -q --filter "label=com.docker.compose.project=$(project)" --filter label=com.docker.compose.service=web)
-! docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$web" | grep -q STOWAGE_HOST_TOKEN || fail "the web service is given the token"
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$web" | lacks -q STOWAGE_HOST_TOKEN || fail "the web service is given the token"
 
 step "backups: set over notes-stow, taken by the host daemon (the dump encrypted, uploaded by the preloaded runner), decrypted with the key"
 age_key
@@ -226,11 +227,11 @@ backups=("$WORK"/dav/backups/notes-full-*-1.0.0-r1.pgdump.age)
 [[ ${#backups[@]} == 1 && -s ${backups[0]} ]] || { ls -la "$WORK/dav/backups"; fail "no backup in the destination"; }
 check_backup "${backups[0]}" "$PG" e2e_backup
 [[ -s ${backups[0]%.pgdump.age}.uploads.tar.age ]] || { ls -la "$WORK/dav/backups"; fail "no archive of the uploads volume beside the backup"; }
-vmctl backup list | grep -q "^${backups[0]##*/} " || fail "backup list does not show the backup"
-vmctl backup status | grep -q "^last  .*${backups[0]##*/}" || fail "backup status does not show the backup"
+vmctl backup list | drained -q "^${backups[0]##*/} " || fail "backup list does not show the backup"
+vmctl backup status | drained -q "^last  .*${backups[0]##*/}" || fail "backup status does not show the backup"
 
 step "the disks: each pulled with the pull account and checked in its format"
-tools=$(docker image ls --format '{{.Repository}}:{{.Tag}}' stowage-disktools | head -1)
+tools=$(docker image ls --format '{{.Repository}}:{{.Tag}}' stowage-disktools | sed -n 1p)
 [[ -n $tools ]] || fail "no qemu-img image left by the disk builder"
 mkdir -p "$WORK/disks"
 for f in "${FORMATS[@]}"; do
@@ -248,7 +249,7 @@ print(l["digest"], l["annotations"]["org.opencontainers.image.title"], m["artifa
 done
 run_tools() { docker run --rm --user "$(id -u):$(id -g)" -v "$WORK/disks:/w" -w /w "$tools" "$@"; }
 run_tools qemu-img check notes-1.0.0.qcow2 >/dev/null || fail "qemu-img check of the qcow2"
-run_tools qemu-img info -f vpc notes-1.0.0.vhd | grep -q 'file format: vpc' || fail "the vhd is not a VHD"
+run_tools qemu-img info -f vpc notes-1.0.0.vhd | drained -q 'file format: vpc' || fail "the vhd is not a VHD"
 # Azure imports a fixed VHD of a whole number of MiB; Google Cloud a tar.gz whose disk.raw is a
 # whole number of GiB.
 python3 - "$WORK/disks/notes-1.0.0.vhd" "$WORK/disks/notes-1.0.0.gce.tar.gz" <<'PY' || fail "a cloud's disk is not as it imports it"
@@ -266,12 +267,12 @@ with tarfile.open(gce, "r:gz") as t:
 assert [x.name for x in m] == ["disk.raw"] and m[0].size % (1 << 30) == 0, [(x.name, x.size) for x in m]
 assert m[0].size >= size, ("gce smaller than the vhd", m[0].size, size)
 PY
-run_tools sh -c 'od -An -c -j 512 -N 8 notes-1.0.0.raw' | tr -d ' ' | grep -q 'EFIPART' || fail "the raw disk has no GPT"
+run_tools sh -c 'od -An -c -j 512 -N 8 notes-1.0.0.raw' | tr -d ' ' | drained -q 'EFIPART' || fail "the raw disk has no GPT"
 tar tf "$WORK/disks/notes-1.0.0.ova" >"$WORK/ova.txt"
 [[ $(cat "$WORK/ova.txt") == $'notes-1.0.0.ovf\nnotes-1.0.0-disk1.vmdk' ]] || { cat "$WORK/ova.txt"; fail "the OVA is not the descriptor then the disk"; }
 # The installer ISO boots (El Torito) and embeds the raw disk's state partition and the screen's
 # console, for the installer to lay out on a machine's disk.
-isoinfo -d -i "$WORK/disks/notes-1.0.0.iso" | grep -q 'El Torito' || fail "the installer ISO does not boot"
+isoinfo -d -i "$WORK/disks/notes-1.0.0.iso" | drained -q 'El Torito' || fail "the installer ISO does not boot"
 7z e -so "$WORK/disks/notes-1.0.0.iso" config.yaml >"$WORK/iso-config.yaml" 2>/dev/null || fail "the installer ISO embeds no config.yaml"
 grep -qE '^ +size: [0-9]+$' "$WORK/iso-config.yaml" && grep -qE '^ +extra_cmdline: "?console=tty1"?$' "$WORK/iso-config.yaml" || { cat "$WORK/iso-config.yaml"; fail "the installer's config lacks the state partition's size or the console"; }
 rm -rf "$WORK/disks"
@@ -354,7 +355,8 @@ printf '%s\n' '{"version": 2, "barriers": {}, "reads_newer": true}' >"$P/api/sch
 # Without --disks: no disk made or moved; 2.0.0's VMs boot 1.0.0's.
 ! grep -qE 'disks: make|disk [a-z0-9]+: (push|tag)|disk .* removed' "$WORK/ship3.log" || { cat "$WORK/ship3.log"; fail "a ship without --disks touched a disk"; }
 grep -q "no disk published: a VM of this release boots" "$WORK/ship3.log" || { cat "$WORK/ship3.log"; fail "2.0.0 does not record the disk set it boots"; }
-vmctl updates | grep -q '2.0.0 (revision 1) on beta' || fail "updates does not offer 2.0.0"
+vmctl updates >"$WORK/updates2.txt" 2>&1 || { cat "$WORK/updates2.txt" "$WORK/hostd.log"; fail "updates after shipping 2.0.0"; }
+grep -q '2.0.0 (revision 1) on beta' "$WORK/updates2.txt" || { cat "$WORK/updates2.txt"; fail "updates does not offer 2.0.0"; }
 login_pull
 docker pull -q "$REG/notes/notes-os:beta-2.0.0" >/dev/null
 ctr=$(docker create "$REG/notes/notes-os:beta-2.0.0" /bin/true)

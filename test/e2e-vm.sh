@@ -53,7 +53,7 @@ FROM_INIT=
 if [[ -n ${E2E_VM_FROM:-} ]]; then
 	from_ver=$("$E2E_VM_FROM" --version) || fail "E2E_VM_FROM: $E2E_VM_FROM --version failed"
 	from_ver=${from_ver#stowage version }
-	FROM_INIT=$(git -C "$REPO" show "v$from_ver:examples/minimal/stowage.yaml" | grep -m1 '^    kairos_init: ') ||
+	FROM_INIT=$(git -C "$REPO" show "v$from_ver:examples/minimal/stowage.yaml" | drained -m1 '^    kairos_init: ') ||
 		fail "E2E_VM_FROM: no kairos_init in examples/minimal at tag v$from_ver (git fetch --tags)"
 	this_ver=$("$STOWAGE" --version) || fail "$STOWAGE --version failed"
 	this_ver=${this_ver#stowage version }
@@ -280,7 +280,8 @@ PY
 	# publisher refuses a lock pinning another Stowage), on this tree's base, which must be its
 	# release's too; this tree's pins come back after it, even when it fails or is interrupted (the
 	# work directory is then left as this tree has it).
-	from_base=$(git -C "$REPO" show "v$from_ver:examples/minimal/stowage.yaml" | grep -m1 '^    base: ')
+	from_base=$(git -C "$REPO" show "v$from_ver:examples/minimal/stowage.yaml" | drained -m1 '^    base: ') ||
+		fail "E2E_VM_FROM: Stowage $from_ver's examples/minimal names no base"
 	[[ $from_base == "$(grep -m1 '^    base: ' "$P/stowage.yaml")" ]] ||
 		fail "E2E_VM_FROM: Stowage $from_ver's examples/minimal pins another base than this tree's: the crossing would build its kairos-init on a base it never shipped"
 	swap_init "$init" "$FROM_INIT"
@@ -479,7 +480,7 @@ step_install() {
 	[[ $reset == *"udev's watch off on /dev/"*" while the layout ran"* ]] || fail "the first boot's layout did not run with udev's watch off: /oem/.notes-first-reset holds '${reset:-nothing}'"
 	on_vm sudo sh -c "'test ! -e /oem/01_reset.yaml && test ! -e /oem/.notes-first-reset.log'" ||
 		fail "the first boot's reset left /oem/01_reset.yaml (a recovery boot would reset again) or its failure's log, or SSH failed"
-	vm4=$(getent ahostsv4 "$ADDR" | awk '{print $1; exit}') # `getent hosts` gives IPv6 first
+	vm4=$(getent ahostsv4 "$ADDR" | awk 'NR == 1 {print $1}') # `getent hosts` gives IPv6 first
 	[[ -n $vm4 ]] || fail "$ADDR has no IPv4 address"
 }
 
@@ -509,7 +510,7 @@ step_listen() {
 	# systemd-confext but the initrd's is masked, the services among them.
 	on_vm systemctl list-unit-files --no-legend "'systemd-sysext*'" "'systemd-confext*'" >"$WORK/exts.txt" || fail "systemctl list-unit-files on the VM"
 	grep -q '^systemd-sysext\.service ' "$WORK/exts.txt" && grep -q '^systemd-confext\.service ' "$WORK/exts.txt" &&
-		! awk '$1 !~ /-initrd\.service$/ && $2 != "masked"' "$WORK/exts.txt" | drained -q . ||
+		awk '$1 !~ /-initrd\.service$/ && $2 != "masked"' "$WORK/exts.txt" | lacks -q . ||
 		{ cat "$WORK/exts.txt"; fail "a unit of systemd-sysext or systemd-confext is not masked on the VM"; }
 	on_vm sudo passwd -S -a >"$WORK/passwd.txt" || fail "passwd -S on the VM"
 	! awk '$2 == "P" {print; found = 1} END {exit !found}' "$WORK/passwd.txt" || fail "an account of the VM has a password"
@@ -672,7 +673,7 @@ step_audit() {
 
 step_front() {
 	step "the front serves HTTPS from the VM"
-	ip=$(getent hosts "$ADDR" | awk '{print $1; exit}')
+	ip=$(getent hosts "$ADDR" | awk 'NR == 1 {print $1}')
 	code=$(curl -sk -o /dev/null -w '%{http_code}' --resolve "app.notes.test:443:$ip" https://app.notes.test/)
 	[[ $code =~ ^[23] ]] || fail "https://app.notes.test/ on the VM answered $code"
 }
@@ -944,7 +945,7 @@ step_nic() {
 		{ on_vm udevadm info /sys/class/net/uplink || true; fail "uplink's NIC is not virtio_net, the driver this step expects"; }
 	on_vm sudo grep -qF "MACAddress=$MAC_UPLINK" /oem/96_notes-uplink-pinned.yaml && on_vm sudo grep -qx "MACAddress=$MAC_UPLINK" "$PIN_LINK" &&
 		on_vm sudo grep -qx "'Driver=!mlx4_en mlx5_core mana'" "$PIN_LINK" && [[ $(on_vm sudo grep -c '^Driver=' "$PIN_LINK") == 1 ]] &&
-		! on_vm sudo grep -q OriginalName= "$PIN_LINK" && [[ $(on_vm ls /etc/systemd/network | grep -c -- '-notes-uplink\.link$') == 1 ]] ||
+		not_on_vm OriginalName= "$PIN_LINK" && [[ $(on_vm ls /etc/systemd/network | grep -c -- '-notes-uplink\.link$') == 1 ]] ||
 		{ on_vm sudo cat /oem/96_notes-uplink-pinned.yaml "$PIN_LINK" || true; fail "the first boot did not pin uplink to its MAC $MAC_UPLINK, the virtual functions' drivers left out"; }
 	MAC_EDGE=02:5e:${RUN:1:2}:${RUN:3:2}:00:02
 	nics=$(jq -c --arg mac "$MAC_EDGE" '. + [{role: "edge", mac: $mac, attach: ""}]' <<<"$(jq -c '.interfaces | sort_by(.primary != true) | map({role, mac: (.mac // ""), attach: (.attach // "")})' "$STATE/seed.json")")
@@ -1181,7 +1182,7 @@ step_network() {
 	# IPv6 default route, and this host reaches it over IPv6: SSH (the firewall's ip6 rule) and the front.
 	if ((${#HOST6[@]})); then
 		deadline=$((SECONDS + 300))
-		until vm6=$(net_field address | tr ',' '\n' | tr -d ' ' | grep -m1 -E '^[23][0-9a-f]{0,3}:') && net_field gateway | grep -q ':'; do
+		until vm6=$(net_field address | tr ',' '\n' | tr -d ' ' | drained -m1 -E '^[23][0-9a-f]{0,3}:') && net_field gateway | drained -q ':'; do
 			((SECONDS < deadline)) || { cat "$WORK/net.txt"; fail "the LAN gave the VM no global IPv6 address and IPv6 default route"; }
 			sleep 10
 			net "IPv6"

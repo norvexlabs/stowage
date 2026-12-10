@@ -142,7 +142,7 @@ step "kit create: a kit for another install, taken by this one with --kit; kit c
 sed -n 's/^code  //p' "$WORK/kit.log" >"$WORK/site.code"
 [[ -s $WORK/site.code ]] || { cat "$WORK/kit.log"; fail "kit create printed no code"; }
 [[ $(stat -c %a "$WORK/site.kit") == 600 ]] || fail "the kit is not 0600"
-head -1 "$WORK/site.kit" | grep -q 'BEGIN AGE ENCRYPTED FILE' || fail "the kit is not armored age"
+head -1 "$WORK/site.kit" | drained -q 'BEGIN AGE ENCRYPTED FILE' || fail "the kit is not armored age"
 ! grep -qF second@notes.test "$WORK/site.kit" "$WORK/kit.log" || fail "a value in the clear"
 "${CTL[@]}" kit create second-site --dir "$D" --name site-2 --set SITE_ADMIN=x -o "$WORK/site.kit" >"$WORK/kit2.log" 2>&1 && fail "kit create replaced a file"
 grep -q 'never replaces a file' "$WORK/kit2.log" || { cat "$WORK/kit2.log"; fail "the refusal does not say why"; }
@@ -222,9 +222,9 @@ archive=${backups[0]%.pgdump.age}.uploads.tar.age
 # with SIGPIPE, failing the pipeline under pipefail.
 listing=$("$BIN/age" -d -i "$AGE_KEY" "$archive" | tar -t) || fail "$archive does not decrypt and list"
 grep -qx './e2e.txt' <<<"$listing" || fail "$archive does not hold the uploads volume's file"
-"${CTL[@]}" backup list --dir "$D" | grep -q "^${backups[0]##*/} " || fail "backup list does not show the backup"
-! "${CTL[@]}" backup list --dir "$D" | grep -q 'tar\.age' || fail "backup list shows a volume's archive as a backup"
-"${CTL[@]}" backup status --dir "$D" | grep -q "^last  .*${backups[0]##*/}" || fail "backup status does not show the backup"
+"${CTL[@]}" backup list --dir "$D" | drained -q "^${backups[0]##*/} " || fail "backup list does not show the backup"
+"${CTL[@]}" backup list --dir "$D" | lacks -q 'tar\.age' || fail "backup list shows a volume's archive as a backup"
+"${CTL[@]}" backup status --dir "$D" | drained -q "^last  .*${backups[0]##*/}" || fail "backup status does not show the backup"
 docker exec "$(pg)" psql -U notes -d notes -c 'INSERT INTO e2e_backup VALUES (2)' >/dev/null || fail "a row after the backup"
 docker exec "$(api)" sh -c 'echo since >/data/uploads/e2e.txt && echo later >/data/uploads/later.txt' || fail "files after the backup"
 "${CTL[@]}" restore "${backups[0]##*/}" --dir "$D" --identity "$AGE_KEY" --yes >"$WORK/drestore.txt" 2>&1 || { cat "$WORK/drestore.txt"; fail "restore"; }

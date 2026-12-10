@@ -117,9 +117,9 @@ host_mb=$(awk '/^MemTotal:/ { print int($2 / 65536) * 64 }' /proc/meminfo)
 want_mb=$((host_mb * 25 / 100)); ((want_mb < 16384)) || want_mb=16384; ((want_mb > 256)) || want_mb=256
 [[ $(docker inspect --format '{{.HostConfig.Memory}}' "$pg") == $((want_mb << 20)) ]] ||
 	fail "postgres's memory limit is $(docker inspect --format '{{.HostConfig.Memory}}' "$pg"), want $want_mb MiB of $host_mb"
-docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$pg" | grep -qxF "STOWAGE_HOST_MEM_MB=$host_mb" ||
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$pg" | drained -qxF "STOWAGE_HOST_MEM_MB=$host_mb" ||
 	fail "postgres is not given the host's RAM"
-docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$pg" | grep -qxF "STOWAGE_SHAPE=docker" ||
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$pg" | drained -qxF "STOWAGE_SHAPE=docker" ||
 	fail "postgres is not told it runs on the docker shape"
 [[ $(docker exec "$pg" psql -U atlas -d atlas -tAc "SELECT setting::bigint * 8 / 1024 FROM pg_settings WHERE name = 'shared_buffers'") == $((want_mb / 4)) ]] ||
 	fail "postgres did not size shared_buffers from STOWAGE_MEM_LIMIT_MB"
@@ -127,7 +127,7 @@ docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$pg" | grep
 # files, the stack's network the host route's MTU.
 api=$(docker ps -q --filter "label=com.docker.compose.project=$(project)" --filter label=com.docker.compose.service=api)
 # ENCRYPTION_KEY is delivered as a file (as_file): the api reads the file and has no such variable.
-docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$api" | grep -q '^ENCRYPTION_KEY=' &&
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$api" | lacks -q '^ENCRYPTION_KEY=' ||
 	fail "the api's environment holds ENCRYPTION_KEY: it is delivered as a file"
 [[ $(docker exec "$api" cat /run/secrets/encryption_key) == "$(grep '^ENCRYPTION_KEY=' "$D/.env" | cut -d= -f2- | tr -d "'")" ]] ||
 	fail "the api's /run/secrets/encryption_key is not the recorded ENCRYPTION_KEY"
@@ -186,7 +186,7 @@ sed -n 's/^code  //p' "$WORK/kit.log" >"$WORK/search.code"
 "${CTL[@]}" --dir "$D" --no-input --kit "$WORK/search.kit" --kit-code-file "$WORK/search.code" >"$WORK/kit-on.log" 2>&1 || { cat "$WORK/kit-on.log"; fail "--kit"; }
 grep -q 'changing SEARCH_URL: "" → http://api:9090' "$WORK/kit-on.log" || { cat "$WORK/kit-on.log"; fail "the kit's change was not logged"; }
 [[ $(status search) == True ]] || { stack_logs >&2; fail "the api does not reach SEARCH_URL from the kit"; }
-"${CTL[@]}" kit check search-client site-2 --dir "$D" | grep -q 'proven$' || fail "kit check of a site"
+"${CTL[@]}" kit check search-client site-2 --dir "$D" | drained -q 'proven$' || fail "kit check of a site"
 rc=0; "${CTL[@]}" kit check search-client site-unknown --dir "$D" >/dev/null 2>&1 || rc=$?
 [[ $rc == 2 ]] || fail "kit check of an unknown site exited $rc, not 2"
 "${CTL[@]}" --dir "$D" --no-input --set SEARCH_URL= >"$WORK/kit-off.log" 2>&1 || { cat "$WORK/kit-off.log"; fail "re-run --set SEARCH_URL="; }
@@ -343,7 +343,7 @@ new=$(secret SESSION_SECRET)
 [[ ${#new} == 64 && $new != "$old" ]] || fail "the replace did not record a new value"
 # The api, which reads it, was recreated with it (compared, never printed).
 api=$(docker ps -q --filter "label=com.docker.compose.project=$(project)" --filter label=com.docker.compose.service=api)
-docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$api" | grep -qxF "SESSION_SECRET=$new" ||
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$api" | drained -qxF "SESSION_SECRET=$new" ||
 	fail "the api does not run with the new SESSION_SECRET"
 ! grep -q -- "$new" "$WORK/replace.log" || fail "the replace printed the value"
 atlas_running "$V1" 1
