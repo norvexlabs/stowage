@@ -174,6 +174,9 @@ type Options struct {
 	UDPPortFree func(host string, port int) bool
 	// HostAddrs replaces the host's addresses (L4 routes are probed and bound on them) in tests.
 	HostAddrs func() []string
+	// FrontChain replaces, in tests, the handshake that reads the chain the front serves at addr
+	// for sni (handshakeChain).
+	FrontChain func(ctx context.Context, addr, sni string) []*x509.Certificate
 	// PortHolders replaces the addresses a refusal names (read from /proc/net) in tests.
 	PortHolders func(protocol string, port int) []string
 	// Firewall is the directory the VM's firewall includes runtime rules from, where every start
@@ -3283,6 +3286,9 @@ func (in *Installer) Status(ctx context.Context) error {
 			fmt.Fprintf(in.O.Out, "warning: the certificate could not be read: %v\n", err)
 		}
 		in.printCert(st)
+	}
+	for _, w := range in.caWarnings(ctx, in.R.Spec.Front.Routes, get("STOWAGE_TLS_MODE"), in.frontWaits(env), get) {
+		fmt.Fprintf(in.O.Out, "warning: %s\n", w)
 	}
 	if p := in.dockerPressure(ctx); p != nil {
 		if p.Level == "unknown" {

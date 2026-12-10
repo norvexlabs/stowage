@@ -176,6 +176,10 @@ type Hostd struct {
 	// stateGen counts the changes of what the install runs (changed): a health verdict of an
 	// earlier one is not reused, nor the services the stack declares (declared).
 	stateGen atomic.Uint64
+	// chainMu guards chains: the chain the front served for each address and domain, and when it
+	// was read (frontChain).
+	chainMu sync.Mutex
+	chains  map[string]servedChain
 	// declaredMu guards declaredKey and declaredNames: the services the stack declares, as read
 	// for that key (declared).
 	declaredMu    sync.Mutex
@@ -356,6 +360,8 @@ type Status struct {
 	Pressure *DiskPressure `json:"disk_pressure,omitempty"`
 	// Cert is a byo install's certificate: its end, and a warning from 30 days before it.
 	Cert *CertStatus `json:"cert,omitempty"`
+	// CAWarnings names each CA the front serves or trusts with a P-256 key (caWarnings).
+	CAWarnings []string `json:"ca_warnings,omitempty"`
 	// Boot is the system Kairos booted (bootMode): active, passive (the fallback), recovery (also
 	// resetting the disk) or live; empty off Kairos.
 	Boot string `json:"boot,omitempty"`
@@ -1095,11 +1101,15 @@ func (h *Hostd) status(w http.ResponseWriter, r *http.Request) {
 		// A registry CA that cannot be read is left out: the status always answers, and a poll
 		// logs nothing at each request.
 		st.Registry, st.FirstInstall, _ = readFirstInstall(env, in.O.Dir)
-		p, by := in.tuneProfile(func(k string) string { v, _ := env.Get(k); return v })
+		get := func(k string) string { v, _ := env.Get(k); return v }
+		p, by := in.tuneProfile(get)
 		st.Tune = fmt.Sprintf("%s (%s)", p, by)
-		if mode, _ := env.Get("STOWAGE_TLS_MODE"); mode == "byo" {
+		mode := get("STOWAGE_TLS_MODE")
+		if mode == "byo" {
 			st.Cert, _ = certStatus(in.O.Dir, time.Now(), h.renewHint())
 		}
+		in.O.FrontChain = h.frontChain
+		st.CAWarnings = in.caWarnings(r.Context(), cmp.Or(s, in.R.Spec).Front.Routes, mode, st.FrontWaits, get)
 	} else if !errors.Is(err, os.ErrNotExist) && fileExists(filepath.Join(in.O.Dir, envName)) {
 		replyErr(w, err)
 		return

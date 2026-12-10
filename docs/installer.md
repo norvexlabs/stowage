@@ -233,7 +233,7 @@ refusal is the verb's Result.
   recorded — the compose file's default, or off for one the front reads — a secret one
   `<redacted>`), in byo mode `cert      <its names>, valid until <date> (<N> days)` and, from 30
   days before that date or once it passed, `warning: the certificate expires in N day(s), …` (or
-  `expired on …`) naming the re-run that renews it, with `hooks.maintenance.disk_pressure` a
+  `expired on …`) naming the re-run that renews it, a `warning: the TLS chain holds "<CA>", a CA with a P-256 key: Windows distrusts such roots from 2027-02-23, and Chrome, Edge and WebView2 refuse such a chain from 2027-03-15; <fix>` line for each source of one (see **P-256 CAs** below) and `warning: the client CA holds "<CA>", …` for the client CA, with `hooks.maintenance.disk_pressure` a
   `pressure  <level>: <used>% used (soft …, hard …)` line and the watch's last POST, `docker
   compose ps --all`, and a line for each service down (`warning: which services are down could
   not be read: …` when compose ps or its JSON fails): `down: <service> <why>`, where a service is
@@ -1417,7 +1417,7 @@ refusal is the verb's Result.
   intermediates the file holds, so a leaf given without its intermediate is refused, naming its
   issuer; a chain ending at a self-signed certificate no host trusts, a private CA's, is said and
   kept — then copied into `<dir>/tls/` 0600 (readable by the installer's user alone; each start copies it into the front's volume, see the front above); `status` shows its end, and warns from 30 days
-  before it), `internal` (Caddy's local CA; its root is
+  before it; a CA with a P-256 key in its chain or `--ca` is warned about: **P-256 CAs** below), `internal` (Caddy's local CA; its root is
   `/data/caddy/pki/authorities/local/root.crt` in the front; `secrets export` carries it and its
   key, so a machine made again with `--secrets` keeps the root. An install entering this mode —
   a new install, or a re-run moving to it — without a root from `--secrets` gets a P-384 root
@@ -1483,6 +1483,32 @@ refusal is the verb's Result.
   `internal` removes both. `status --json --values` shows the URL (`acme_ca`). On the VM the
   install's re-run takes them as on Docker (`sudo <short>-stow install --acme-ca URL
   --acme-ca-root FILE`); `vm create` does not.
+  **P-256 CAs.** Windows distrusts a root with a P-256 key from 2027-02-23, and Chrome, Edge and
+  WebView2 refuse a TLS server chain holding a P-256 CA key from 2027-03-15 (a locally installed
+  root included; a leaf's own curve is not concerned). The install warns, and serves on, when it is
+  given one, at a first install or a re-run: a CA of the chain a client builds for a byo
+  certificate — its intermediates and the root it ends at, to the CA `--ca` gives or the install
+  keeps, else to the host's trusted CAs; a chain whose CAs are all on another curve when there is
+  one; a self-signed certificate itself, which its clients trust as a root; what the files hold
+  when it verifies to none — (`warning: the TLS chain holds "<CA>", a CA with a P-256 key: …; get a
+  certificate from a P-384 CA, and give it with --cert and --key (and --ca for a private CA)`), or
+  a `--client-ca` (`warning:
+  --client-ca: the client CA holds "<CA>", a CA with a P-256 key: no browser date applies to client
+  certificates, but Windows distrusts such roots from 2027-02-23; give --client-ca a P-384 CA once
+  it issues the clients' certificates`). `--acme-ca-root` is not checked: only the front's ACME
+  client trusts it. `status` (a `warning:` line each) and `status --json` (`ca_warnings`) say the
+  same of the byo chain the install holds, and of the chain the front serves in the `acme`, `dns-cloudflare` and `internal` modes:
+  read by a TLS handshake on this host's `127.0.0.1` at the HTTPS port, for each domain of a route
+  without `client_auth` (one with it would refuse a handshake without a client certificate), all
+  within 2 seconds, not while the front waits for a restore. An ACME CA's P-256 intermediate
+  (Google Trust Services' WE1) is so named once the front holds its certificate (`…; move to an
+  ACME directory whose chain is P-384: a re-run with --acme-ca URL (or, from another directory,
+  --acme-ca none for Let's Encrypt's, whose ECDSA chain is P-384)`); before that, the front may log each handshake for a
+  domain it holds no certificate for; a front that does not answer adds nothing. In the `internal`
+  mode a P-256 CA in that chain is the intermediate of a local root Caddy made before Stowage 0.56,
+  which the mode, a demo's, never replaces (`…; this front's local CA was made before Stowage 0.56,
+  and --tls internal, a demo's mode, never replaces it: a new install makes a P-384 one, unless
+  --secrets gives it this install's export, which carries the old root`).
 
 **Backups, restore and the disk-pressure watch on Docker.** The VM's host daemon's code runs in
 the Docker installer's process for one command (no daemon stays): run by the installer the install

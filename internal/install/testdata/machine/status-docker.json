@@ -59,5 +59,8 @@
   ],
   "services_error": "services_error",
   "registry_login": "registry_login",
-  "registry_login_error": "registry_login_error"
+  "registry_login_error": "registry_login_error",
+  "ca_warnings": [
+    "ca_warnings"
+  ]
 }

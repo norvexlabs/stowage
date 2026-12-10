@@ -1,6 +1,7 @@
 package install
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -237,6 +238,8 @@ type DockerStatus struct {
 	// its host fail on it).
 	RegistryLogin      string `json:"registry_login,omitempty"`
 	RegistryLoginError string `json:"registry_login_error,omitempty"`
+	// CAWarnings names each CA the front serves or trusts with a P-256 key (caWarnings).
+	CAWarnings []string `json:"ca_warnings,omitempty"`
 }
 
 // HelmStatus is the helm release's latest revision and its status, as `helm list` gives it.
@@ -493,6 +496,8 @@ func (in *Installer) StatusJSON(ctx context.Context) error {
 	if st.Services, err = in.stackServices(ctx, env, nil); err != nil {
 		st.ServicesError = err.Error()
 	}
+	get := func(k string) string { v, _ := env.Get(k); return v }
+	st.CAWarnings = in.caWarnings(ctx, cmp.Or(s, in.R.Spec).Front.Routes, get("STOWAGE_TLS_MODE"), st.FrontWaits, get)
 	return printJSON(in.O.Out, st)
 }
 

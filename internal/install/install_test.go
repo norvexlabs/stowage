@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -436,6 +437,7 @@ func (e *env) installer(mod func(*Options)) *Installer {
 		Environ:     []string{"PATH=/bin", "SESSION_SECRET=from-the-shell", "COMPOSE_PROJECT_NAME=other"},
 		PortFree:    func(_ string, p int) bool { return !e.busy[p] },
 		HostAddrs:   func() []string { return []string{"127.0.0.1", "::1", "192.0.2.7", "192.0.2.8"} },
+		FrontChain:  func(context.Context, string, string) []*x509.Certificate { return nil },
 		UDPPortFree: func(_ string, p int) bool { return !e.udpBusy[p] },
 		Exec:        inProcess(e, mod, nil)}
 	if mod != nil {

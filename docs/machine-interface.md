@@ -543,6 +543,10 @@ new install's file, is a breaking change.
   for a host, the release's own registry's or its mirror's (the host, never the login;
   `registry-login`, [installer](installer.md), [vm](vm.md)): a program that gave one reads it
   back there; `registry_login_error` when the file held cannot be read (naming it and the fix).
+- `ca_warnings` (Docker's `status --json` and the VM's), absent when empty, is the text of each
+  warning about a CA with a P-256 key the install holds or its front serves (the byo chain and its
+  `--ca`, the chain read from the front, the client CA), as `status` prints it
+  after `warning: ` ([installer](installer.md), "P-256 CAs").
 
 ## Exit status
 

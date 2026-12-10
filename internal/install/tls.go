@@ -308,11 +308,13 @@ func (in *Installer) loadCert(ctx context.Context) (*byoCert, error) {
 // checkChain checks a byo certificate's chain: to --ca when given, else to the host's trusted CAs.
 func (in *Installer) checkChain(c *byoCert) error {
 	if in.O.CA != "" && in.O.CA != noCA {
-		return in.readCA(c)
-	}
-	if err := in.chainComplete(c); err != nil {
+		if err := in.readCA(c); err != nil {
+			return err
+		}
+	} else if err := in.chainComplete(c); err != nil {
 		return fmt.Errorf("--cert: %w", err)
 	}
+	in.warnByoChain(c)
 	return nil
 }
 
@@ -815,6 +817,9 @@ func (in *Installer) readClientCA() ([]byte, error) {
 	certs, err := clientCAs(raw)
 	if err != nil {
 		return nil, fmt.Errorf("--client-ca %s: %w", v, err)
+	}
+	if w := clientCAWarning(pemCerts(certs)); w != "" {
+		in.O.logf("warning: --client-ca: %s", w)
 	}
 	return certs, nil
 }

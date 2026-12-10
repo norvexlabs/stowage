@@ -73,6 +73,9 @@
     "days_left": 1,
     "warning": "warning"
   },
+  "ca_warnings": [
+    "ca_warnings"
+  ],
   "boot": "boot",
   "reset_failed": "reset_failed",
   "fallback": true,

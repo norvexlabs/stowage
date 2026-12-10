@@ -1546,7 +1546,20 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   disagree with the volume. Each start keeps that one snippet, holding `sign_with_root` alone, so
   no configuration in the volume outlives the start that rewrites the Caddyfile. The new root's
   record is written before `.env`, as the export's records are: a re-run, which makes none,
-  places it. A P-256 root, Caddy's or restored, chains through the intermediate. The VM serves a
+  places it. A P-256 root, Caddy's or restored, chains through the intermediate. A CA with a
+  P-256 key in what the front serves or trusts is warned about, never refused: Windows distrusts
+  such roots from 2027-02-23 and Chrome, Edge and WebView2 refuse such server chains from
+  2027-03-15 (neither exempts a locally installed root, and Chrome may move its date earlier),
+  but a chain the operator cannot change yet must still serve. The files the install holds are
+  read where they are; the chain an ACME CA issued or a local root signs exists only in the
+  front's volume, so `status` reads it the way a client does, by a handshake on the loopback,
+  which needs neither a container run nor a volume path; the host daemon answers its polls with
+  a chain it read in the last 10 minutes, so a poll opens no handshake; a route with `client_auth` is passed over, its handshake refused and logged by the
+  front at each poll (a domain whose ACME certificate is still pending is not: the front may log
+  it until it holds one). The ACME directory's root is not checked: only the front's ACME client
+  trusts it, no browser sees it. The P-256 intermediate an `internal` front serves marks a root
+  made before 0.56, which the mode never replaces, so the fix is a new install, not made from that
+  install's export. The VM serves a
   P-384 SSH host key beside its own (kairos-init's hardening already offers `ecdsa-sha2-nistp384`
   and `ecdh-sha2-nistp384`; Kairos makes ed25519 and RSA keys alone), made once by a unit of the
   bundle and never replaced, so a pin taken on it holds; the seed's one-time key stays ed25519

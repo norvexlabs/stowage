@@ -23,6 +23,13 @@ follow [SemVer](https://semver.org/).
   refuses, before it touches the registry, a key whose public key is not in `public_keys`. A ship
   signs every artifact it publishes, one reused from an earlier release included, with each key
   that has not signed it.
+- The installer and `status` (`ca_warnings` in `status --json`) warn of a CA with a P-256 key in
+  the chain the front serves or the CAs it is given: Windows distrusts such roots from
+  2027-02-23, and Chrome, Edge and WebView2 refuse such a chain from 2027-03-15. It names the CA
+  and the fix: a certificate from a P-384 CA for `byo`, an ACME directory whose chain is P-384
+  for `--acme-ca` (Google Trust Services' WE1 intermediate is P-256; Let's Encrypt's ECDSA chain
+  is P-384), a new install, not made from its export, for an `internal` root made before 0.56
+  (the demo mode never replaces it). A P-256 `--client-ca` is warned about too. The front serves on either way.
 
 ### Changed
 

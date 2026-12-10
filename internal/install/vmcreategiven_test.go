@@ -148,7 +148,7 @@ func TestTheCAChecksReadAGivensPEM(t *testing.T) {
 		}
 		return string(b)
 	}
-	in := &Installer{R: &Release{Spec: &spec.Spec{Name: "notes", Front: spec.Front{Routes: []spec.Route{{Name: "web", ClientAuth: true}}}}}}
+	in := &Installer{R: &Release{Spec: &spec.Spec{Name: "notes", Front: spec.Front{Routes: []spec.Route{{Name: "web", ClientAuth: true}}}}}, O: Options{Log: io.Discard}}
 	in.O.givenTLS = &GivenTLS{Cert: read(cert), Key: read(key), CA: read(ca), ClientCA: read(ca)}
 	in.O.Cert, in.O.Key, in.O.CA, in.O.ClientCA = givenCert, givenKey, givenCA, givenClientCA
 	c, err := in.O.readPair(in.O.Cert, in.O.Key)

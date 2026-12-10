@@ -112,21 +112,7 @@ Nothing a client connecting today offers is refused. Ruled out, each by a probe 
 Each item's probe was run on 2026-12-03 against the pinned versions. The scripts are in the plan
 notes; each item's test turns the probe into a gate.
 
-**The P-256 dates.** Windows distrusts roots with a P-256 key from **2027-02-23**. Chrome, Edge
-and WebView2 refuse a TLS server chain with a P-256 CA key from **2027-03-15**. Neither text says
-locally installed roots are exempt, so they are treated as affected. There is no grace period, and
-Chrome may move its date earlier. The leaf's own curve is not concerned.
-
-1. **A warning when the served chain holds a P-256 CA key.** The install check and `status` say
-   so, naming the 2027 dates. A P-256 CA can come from a custom `acme_ca` (Google Trust Services'
-   WE1 intermediate is P-256; Let's Encrypt's ECDSA chain, E-series or YE1 to ISRG Root X2, is
-   P-384), from a certificate brought with `--ca`, or from a `--tls internal` root Caddy made before 0.56 (that mode
-   is for demos: its root is never replaced, and the warning says how to start a new install).
-   It is a warning only, so a chain the operator cannot change still serves.
-2. **A warning on a P-256 client CA in the front's `client_auth`.** This is policy: no browser
-   date applies, and Microsoft has not yet decided for its other products. The same check as
-   item 1, worded for the CA the clients' certificates chain to.
-3. **SSH on P-384 by default.**
+1. **SSH on P-384 by default.**
    - **Seed host key.** The seed's one-time host key is P-384, and `vm seed --json` gives its
      line. The provider pins P-384 by default once the VM reports `public_key_p384`, and keeps
      nothing else: a VM that reports no P-384 key (made before 0.56) is refused, naming the
@@ -145,16 +131,16 @@ Chrome may move its date earlier. The leaf's own curve is not concerned.
      compatibility: the pins are P-384 by then).
    - **Test:** a new VM is pinned to P-384 and re-read after a reboot. A VM that reports no P-384 key
      is refused, named. A P-256 `id_ecdsa.pub` is passed over, named.
-4. **The module package signed on P-384 too.** In `terraform-stowage-vm`, `cosign sign-blob
+2. **The module package signed on P-384 too.** In `terraform-stowage-vm`, `cosign sign-blob
    --signing-algorithm ecdsa-sha2-384-nistp384` signs the package's digest beside the keyless
    P-256 signature, which keyless `cosign sign` cannot change. The module's README gives the
    matching verify command.
-5. **The trust engine, checked and written down.** On Windows and macOS, Go verifies an
+3. **The trust engine, checked and written down.** On Windows and macOS, Go verifies an
    unmodified `x509.SystemCertPool()` through the platform verifier, so it inherits the platform's
    distrust. A pool with CAs added may not. Check the registry client's pool (system pool plus a
    `--ca`), the install check's chain read, and the provider's fetch, then state in the docs what
    each does from 2027-02-23.
-6. **Crypto agility: one place per algorithm, and an inventory.** Each algorithm choice is one
+4. **Crypto agility: one place per algorithm, and an inventory.** Each algorithm choice is one
    constant or one ordered list in the code (the front's curves already are: `frontCurves`), read
    wherever it applies, so a change of algorithm is one edit plus its test. DESIGN gets a
    "Cryptography" inventory: per surface (the front, SSH, signing, checksums, age, the seed, the

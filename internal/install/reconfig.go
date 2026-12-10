@@ -298,6 +298,7 @@ func (in *Installer) rerunMode(was string) (string, error) {
 		if err := in.keepCA(c, was); err != nil {
 			return "", err
 		}
+		in.warnByoChain(c)
 		in.newCert = c
 	case o.CA != "":
 		dir := filepath.Join(o.Dir, TLSDir)
@@ -308,6 +309,7 @@ func (in *Installer) rerunMode(was string) (string, error) {
 		if err := in.readCA(c); err != nil {
 			return "", err
 		}
+		in.warnByoChain(c)
 		in.newCert = c
 	}
 	return mode, nil

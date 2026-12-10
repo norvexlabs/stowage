@@ -1144,6 +1144,9 @@ func (c *hostClient) status(ctx context.Context, asJSON, values bool) error {
 			fmt.Fprintf(c.out, "           warning: %s\n", ct.Warning)
 		}
 	}
+	for _, w := range st.CAWarnings {
+		fmt.Fprintf(c.out, "ca         warning: %s\n", w)
+	}
 	if st.RegistryLogin != "" {
 		fmt.Fprintf(c.out, "login      held for %s\n", st.RegistryLogin)
 	}
