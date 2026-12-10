@@ -97,9 +97,9 @@ Sources:
 - the NSA advisory PP-26-4956 and Executive Order 14412, which were not found publicly on
   2026-12-03: link them before citing them.
 
-**Rule: additive only.** Every choice below adds an algorithm or a key beside today's and removes
-none. No client that connects today is refused, and no existing pin, archive, root or key changes.
-Ruled out, each by a probe below:
+**Rule.** Where Stowage is at both ends (the seed, the provider, the module), a new install uses
+P-384 by default. An existing install changes only when its operator opts in. Nothing a client
+connecting today offers is refused. Ruled out, each by a probe below:
 - a P-384 leaf: a TLS 1.2 client offering only P-256 is refused, as its curve list also limits the
   certificate's curve;
 - TLS 1.3 only;
@@ -111,10 +111,64 @@ Ruled out, each by a probe below:
 Each item's probe was run on 2026-12-03 against the pinned versions. The scripts are in the plan
 notes; each item's test turns the probe into a gate.
 
-1. **(Could) Sign with the old and the new key during a rotation.** Today a rotation needs every
-   install to cross the overlap release, which an install that skipped it is refused toward, named
+**The P-256 dates.** Windows distrusts roots with a P-256 key from **2027-02-23**. Chrome, Edge
+and WebView2 refuse a TLS server chain with a P-256 CA key from **2027-03-15**. Neither text says
+locally installed roots are exempt, so they are treated as affected. There is no grace period, and
+Chrome may move its date earlier. The leaf's own curve is not concerned.
+
+1. **Re-root a `--tls internal` install made before 0.57: an opt-in verb, released by
+   2027-01-15.** Such an install keeps a P-256 root, and Caddy's P-256 intermediate issues under
+   it. The verb adds a P-384 root beside it, and the operator re-trusts that root. The verb has to
+   ship early enough for operators to push the new root to every client **before 2027-02-23**.
+   `status` names the date while the P-256 root serves. The docs say what is known about locally
+   installed roots, with the source and the date checked.
+2. **A warning when the served chain holds a P-256 CA key.** The install check and `status` say
+   so, naming the 2027 dates. A P-256 CA can come from a custom `acme_ca` (Google Trust Services'
+   WE1 intermediate is P-256; Let's Encrypt's ECDSA chain, E-series or YE1 to ISRG Root X2, is
+   P-384), from a certificate brought with `--ca`, or from a local root kept by item 1. It is a
+   warning only, so a chain the operator cannot change still serves.
+3. **A warning on a P-256 client CA in the front's `client_auth`.** This is policy: no browser
+   date applies, and Microsoft has not yet decided for its other products. The same check as
+   item 2, worded for the CA the clients' certificates chain to.
+4. **SSH on P-384 by default.**
+   - **Seed host key.** The seed's one-time host key is P-384, and `vm seed --json` gives its
+     line. The provider pins P-384 by default once the VM reports `public_key_p384`, and keeps
+     ed25519 only for a VM that reports none, which it says. The provider and the module follow
+     in the same release (the provider's TODO 6).
+   - **Operator key lookup.** The default looks for `~/.ssh/id_ecdsa.pub` first, but only when it
+     is P-384. `ssh-keygen -t ecdsa` makes P-256 unless given `-b 384`, so most such files are
+     P-256. Otherwise it takes `id_ed25519.pub`, then `id_rsa.pub`. A P-256 `id_ecdsa.pub` that is
+     passed over is named, with the command that makes a P-384 key.
+   - **The VM's P-256 host key.** A VM that holds one stops serving it once its P-384 key exists.
+     Every pin (the provider's, a kit's) moves to P-384 in the same release, before the key goes.
+   - **Test:** a new VM is pinned to P-384 and re-read after a reboot. A VM that reports no P-384
+     key keeps the ed25519 pin, which is said. A P-256 `id_ecdsa.pub` is passed over, named.
+5. **Publisher keys: `lint` warns on a P-256 key.** `signing: cosign-key` keeps accepting P-256
+   to P-521. `lint` warns on a P-256 entry of `public_keys` and points to the overlap recipe that
+   "Signing keys" in the publisher reference already gives (adding a P-384 key, never swapping).
+   `examples/full/keys/release-2026.pub` becomes a P-384 key, since examples are copied, and the
+   suites sign with a P-384 key. P-256 test fixtures stay, and the warning's test names them.
+6. **Sign with the old and the new key during a rotation.** Today a rotation needs every install
+   to cross the overlap release, and an install that skipped it is refused toward it, named
    (0.56.0). Signing each release with both keys for a window (`signing.key` taking a list) lets
-   any install take it directly; the verifier already accepts any trusted key's signature.
+   any install take it directly. The verifier already accepts a signature by any trusted key.
+7. **A warning on a classic-only age recipient list.** The list is used by backups and by the
+   secrets export (stowage-deploy too). Classic recipients alone are open to
+   store-now-decrypt-later. The warning names `age-keygen -pq` (`age1pq1…`) and does not refuse.
+   A list mixing post-quantum and classic recipients is refused already.
+8. **The module package signed on P-384 too.** In `terraform-stowage-vm`, `cosign sign-blob
+   --signing-algorithm ecdsa-sha2-384-nistp384` signs the package's digest beside the keyless
+   P-256 signature, which keyless `cosign sign` cannot change. The module's README gives the
+   matching verify command.
+9. **The trust engine, checked and written down.** On Windows and macOS, Go verifies an
+   unmodified `x509.SystemCertPool()` through the platform verifier, so it inherits the platform's
+   distrust. A pool with CAs added may not. Check the registry client's pool (system pool plus a
+   `--ca`), the install check's chain read, and the provider's fetch, then state in the docs what
+   each does from 2027-02-23.
+10. **The data partition sealed by the TPM: check swtpm first.** Before the Should item
+    "Encrypted data on the Kairos shape" is called blocked by hardware, run libvirt with swtpm in
+    `test/libvirtd`. If kcrypt seals and unseals there, that item becomes this Must. If not, it
+    goes under Blocked with what unblocks it.
 
 ### Blocked — upstream or accounts
 
@@ -166,6 +220,13 @@ notes; each item's test turns the probe into a gate.
    capability `vsphere-power` and `internal/vsphere` go once a vCenter (7.0 Update 2 or later) is at
    hand: both are proven against a fake of the API's OpenAPI description alone, and a live run
    checks the privileges, a real guest's shutdown time, and DRS or HA powering on a VM powered off.
+8. **Hybrid ML-DSA SSH host keys.** `x/crypto/ssh` (v0.59) has the pure `ssh-mldsa-44/65/87`
+   (behind a go1.27 build tag) but not OpenSSH 10.6's hybrid `ssh-mldsa44-ed25519`. Pure ML-DSA
+   is not enough where a hybrid is required. The VM's OpenSSH must also be 10.6 or later. At each
+   release, check `x/crypto` for the hybrid names and Kairos for its OpenSSH version.
+9. **The front's NIST hybrid groups (`SecP256r1MLKEM768`, `SecP384r1MLKEM1024`).** Caddy's
+   `curves` refuses the names. At each release, check the latest Caddy, then add them beside
+   `x25519mlkem768`, by the rule above.
 
 ## Should
 
