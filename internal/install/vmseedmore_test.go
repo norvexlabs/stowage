@@ -336,7 +336,7 @@ func TestVMSeedCommandRefusal(t *testing.T) {
 	}
 }
 
-// vm host-key reads the VM's own key through the key --known-hosts-line gives, retires the one-time
+// vm host-key reads the VM's own keys through the key --known-hosts-line gives, retires the one-time
 // key, and prints the VM's key under the line's host name; it writes no record. A link ssh cannot
 // make names the console.
 func TestVMHostKey(t *testing.T) {
@@ -345,29 +345,25 @@ func TestVMHostKey(t *testing.T) {
 	const seedKey = "AAAAC3NzaC1lZDI1NTE5AAAAIEAIlrmYko7n75rw1in9PSsqvQQwoVBxv2WjCA2q6yuS"
 	seedLine := seedHostAlias + " ssh-ed25519 " + seedKey
 	reach := VMReach{Host: "notes-1", User: "ops", Address: "192.0.2.10", KnownHostsLine: seedLine}
-	ssh := &kitSSH{stdout: "ssh-ed25519 " + own + " root@notes-1\n"}
+	p384 := "ecdsa-sha2-nistp384 " + testP384Blob
+	ssh := &kitSSH{stdout: "ssh-ed25519 " + own + " root@notes-1\n" + p384 + "\n"}
 	in, _, state := vmKitRun(t, ssh, nil)
 	k, err := in.HostKey(context.Background(), reach)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The VM's key under the line's host name: the next run's --known-hosts-line.
+	// The VM's keys under the line's host name, P-384 first: the next run's --known-hosts-line.
 	fp, _ := parseHostPub("ssh-ed25519", own)
-	if k.Format != MachineFormat || k.KnownHostsLine != seedHostAlias+" ssh-ed25519 "+own || k.Fingerprint != fp.Fingerprint || !k.Retired || k.PublicKeyP384 != "" {
+	if k.Format != MachineFormat || len(k.HostKeys) != 2 || !k.Retired ||
+		k.HostKeys[0] != (HostKey{Type: "ecdsa-sha2-nistp384", PublicKey: p384, KnownHostsLine: seedHostAlias + " " + p384, Fingerprint: testP384Fingerprint}) ||
+		k.HostKeys[1] != (HostKey{Type: "ssh-ed25519", PublicKey: "ssh-ed25519 " + own, KnownHostsLine: seedHostAlias + " ssh-ed25519 " + own, Fingerprint: fp.Fingerprint}) {
 		t.Errorf("%+v", k)
 	}
 	call := strings.Join(ssh.calls[len(ssh.calls)-1], " ")
-	for _, want := range []string{"elif ! head -n1 /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null | ssh-keygen -l -f - 2>/dev/null | grep -q '(ED25519)$'; then echo stowage-no-own-host-key; else cat /etc/ssh/ssh_host_ed25519_key.pub && { echo; if grep -qxF 'HostKey /etc/ssh/ssh_host_ecdsa384_key' /run/notes-sshd-hostkeys.conf 2>/dev/null; then grep -s . /etc/ssh/ssh_host_ecdsa384_key.pub || echo stowage-p384-unreadable; fi; } && sudo rm", "sudo rm -f /etc/ssh/sshd_config.d/01-notes-seed-host-key.conf /run/notes-seed-host-key", "sudo touch /oem/notes-seed-host-key.retired", "StrictHostKeyChecking=yes", "HostKeyAlias=" + seedHostAlias, "ops@192.0.2.10"} {
+	for _, want := range []string{"elif ! grep -qxF 'HostKey /etc/ssh/ssh_host_ecdsa384_key' /run/notes-sshd-hostkeys.conf 2>/dev/null || ! head -n1 /etc/ssh/ssh_host_ecdsa384_key.pub 2>/dev/null | ssh-keygen -l -f - 2>/dev/null | grep -q '^384 .*(ECDSA)$'; then echo stowage-no-own-host-key; else sed -n 's/^HostKey //p' /run/notes-sshd-hostkeys.conf | while read -r f; do head -n1 \"$f.pub\" 2>/dev/null | grep . || echo stowage-unreadable \"$f\"; done && sudo rm", "sudo rm -f /etc/ssh/sshd_config.d/01-notes-seed-host-key.conf /run/notes-seed-host-key", "sudo touch /oem/notes-seed-host-key.retired", "StrictHostKeyChecking=yes", "HostKeyAlias=" + seedHostAlias, "ops@192.0.2.10"} {
 		if !strings.Contains(call, want) {
 			t.Errorf("no %q in %s", want, call)
 		}
-	}
-	// The VM's P-384 key too, when it has one, under the line's host name.
-	ssh = &kitSSH{stdout: "ssh-ed25519 " + own + " root@notes-1\n\necdsa-sha2-nistp384 " + testP384Blob + "\n"}
-	in, _, _ = vmKitRun(t, ssh, nil)
-	if k, err := in.HostKey(context.Background(), reach); err != nil || k.KnownHostsLine != seedHostAlias+" ssh-ed25519 "+own ||
-		k.KnownHostsLineP384 != seedHostAlias+" ecdsa-sha2-nistp384 "+testP384Blob || k.FingerprintP384 != testP384Fingerprint {
-		t.Errorf("P-384: %+v %v", k, err)
 	}
 	// The line's own file keeps the line, and nothing else is written.
 	files, _ := filepath.Glob(filepath.Join(state, "notes", "*", "*"))
@@ -387,12 +383,12 @@ func TestVMHostKey(t *testing.T) {
 	}
 	// ssh refused (255): the console's check named; an answer that is no ed25519 key fails.
 	in, _, _ = vmKitRun(t, &kitSSH{err: exitErr(255)}, nil)
-	if _, err := in.HostKey(context.Background(), reach); !isRefused(err) || !strings.Contains(refusedFix(err), "check it on the VM's console") {
+	if _, err := in.HostKey(context.Background(), reach); !isRefused(err) || !strings.Contains(refusedFix(err), "read it on the VM's console") || !strings.Contains(refusedFix(err), "a VM made with another key needs --ssh-key naming it") {
 		t.Errorf("%v (fix %q)", err, refusedFix(err))
 	}
-	// The VM has no ed25519 key to hand back: refused, nothing changed, the fix named.
+	// The VM serves no P-384 key of its own: refused, nothing changed, the fix named.
 	in, _, _ = vmKitRun(t, &kitSSH{stdout: noOwnKeyMark + "\n"}, nil)
-	if _, err := in.HostKey(context.Background(), reach); !isRefused(err) || !strings.Contains(refusedFix(err), "ssh-keygen -y -f /etc/ssh/ssh_host_ed25519_key") {
+	if _, err := in.HostKey(context.Background(), reach); !isRefused(err) || !strings.Contains(refusedFix(err), "sudo systemctl restart notes-sshd-hostkeys.service") {
 		t.Errorf("no own key: %v", err)
 	}
 	// The recovery or live system answers: refused, the one-time key kept.
@@ -401,15 +397,15 @@ func TestVMHostKey(t *testing.T) {
 		t.Errorf("recovery: %v", err)
 	}
 	in, _, _ = vmKitRun(t, &kitSSH{stdout: "nothing\n"}, nil)
-	if _, err := in.HostKey(context.Background(), reach); err == nil || !strings.Contains(err.Error(), "no ed25519 host key") {
+	if _, err := in.HostKey(context.Background(), reach); err == nil || !strings.Contains(err.Error(), "no P-384 host key") {
 		t.Errorf("%v", err)
 	}
 	// sshd did not reload: the VM's key read, not retired, the run failing naming the fix; the
 	// steps checked its reload.
-	ssh = &kitSSH{stdout: "ssh-ed25519 " + own + " root@notes-1\n" + sshdNotReloaded + "\n"}
+	ssh = &kitSSH{stdout: p384 + "\n" + sshdNotReloaded + "\n"}
 	in, _, _ = vmKitRun(t, ssh, nil)
 	k, err = in.HostKey(context.Background(), reach)
-	if !errors.Is(err, errNotReloaded) || k == nil || k.Retired || k.Reason == "" || k.KnownHostsLine != seedHostAlias+" ssh-ed25519 "+own {
+	if !errors.Is(err, errNotReloaded) || k == nil || k.Retired || k.Reason == "" || len(k.HostKeys) != 1 || k.HostKeys[0].KnownHostsLine != seedHostAlias+" "+p384 {
 		t.Errorf("not reloaded: %+v %v", k, err)
 	}
 	if call := strings.Join(ssh.calls[len(ssh.calls)-1], " "); !strings.Contains(call, "|| echo "+sshdNotReloaded) || !strings.Contains(call, "systemctl is-active -q ssh.socket") {

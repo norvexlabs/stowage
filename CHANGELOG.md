@@ -37,6 +37,27 @@ follow [SemVer](https://semver.org/).
   `stowage.yaml` (`lint` and every command refuse the old form, naming the new one). A key whose
   public key was missing from `public_keys` used to sign releases installs then refused; it is
   now refused at the start of the command.
+- SSH on the VM is pinned by P-384 keys. The seed's one-time host key is ECDSA P-384, and `vm
+  seed --json` and `vm host-key --json` (`<short>-stow host-key --json` on the VM) give host keys
+  as a list, `host_keys` (`type`, `public_key`, `known_hosts_line`, `fingerprint`; the P-384 key
+  first), in place of `known_hosts_line`, `fingerprint`, `public_key` and their `_p384` fields;
+  the machine interface's `format` is now 2 (every other document is as before). The text output
+  of `host-key` is the P-384 line. `vm host-key` refuses, keeping the one-time key, a VM that does
+  not serve its own P-384 key, naming the unit that makes it.
+- The VM no longer serves a P-256 SSH host key it holds. A VM pinned to one (`known_hosts` written
+  by hand from a scan) is moved before its upgrade: `vm host-key --json` of the release it runs
+  gives its P-384 line (`known_hosts_line_p384`), or its ed25519 line (`known_hosts_line`) on an
+  OS built before Stowage 0.56.0, which has no P-384 key (on its console: `cat
+  /etc/ssh/ssh_host_ecdsa384_key.pub`, or `ssh_host_ed25519_key.pub`, the address put before the
+  key); `ssh-keygen -R <address>`, then add that line, and upgrade. A pin on its ed25519 key keeps
+  working through the upgrade; after it, `vm host-key --json` gives the P-384 line (`host_keys`'
+  first): move the pin to it too. A VM rolled back from this version to a release whose OS was
+  built before Stowage 0.56.0 serves no P-384 key again: pin its ed25519 key for that.
+- The default `--ssh-key` is `~/.ssh/id_ecdsa.pub` when it is a P-384 key, then `id_ed25519.pub`,
+  then `id_rsa.pub`; a P-256 `id_ecdsa.pub` (what `ssh-keygen -t ecdsa` makes without `-b 384`)
+  is passed over and named. A VM made with `id_ed25519.pub` by default, by an operator who now
+  holds a P-384 `id_ecdsa.pub` too, is reached with `--ssh-key ~/.ssh/id_ed25519.pub` (`vm
+  host-key`'s and `vm kit`'s refused logins say so).
 
 ## [0.63.0] - 2026-12-10
 

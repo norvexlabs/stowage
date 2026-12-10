@@ -42,7 +42,7 @@ no_next() { ! compgen -G "$D/.stowage-next-*" >/dev/null || fail "a fetched inst
 # result <file> <done|nothing> [version]: the file, a run's standard output under --json, is one
 # Result: format 1, that result, the release installed after it that version (none: absent).
 result() {
-	jq -se --arg r "$2" --arg v "${3:-}" 'length == 1 and (.[0] | .format == 1 and .result == $r and
+	jq -se --arg r "$2" --arg v "${3:-}" 'length == 1 and (.[0] | .format == 2 and .result == $r and
 		(if $v == "" then has("release") | not else .release.version == $v and .release.revision == 1 end))' "$1" >/dev/null ||
 		{ cat "$1"; fail "$1 is not one Result: $2, release ${3:-none}"; }
 }
@@ -57,7 +57,7 @@ refused() {
 status_json() {
 	"${CTL[@]}" status --dir "$D" --json >"$1" 2>"$1.log" || { cat "$1.log" "$1"; fail "status --json"; }
 	local installer="^$REG/notes/notes-installer@sha256:[0-9a-f]{64}\$" k v
-	jq -se --arg v "$2" --arg p "$3" --arg i "$installer" 'length == 1 and (.[0] | .format == 1 and .name == "notes" and
+	jq -se --arg v "$2" --arg p "$3" --arg i "$installer" 'length == 1 and (.[0] | .format == 2 and .name == "notes" and
 		.installed.version == $v and .installed.revision == 1 and (.installed.installer | test($i)) and
 		(if $p == "null" then .previous == null else .previous.version == $p and .previous.revision == 1 and (.previous.installer | test($i)) end) and
 		(.inputs | type == "array" and index("ADMIN_EMAIL") != null and index("E2E_TOKEN") != null and all(.[]; test("^[A-Z][A-Z0-9_]*$"))))' "$1" >/dev/null ||
@@ -98,7 +98,7 @@ unset DOCKER_CONFIG # for the next ships; the installer's environment never has 
 # status refuses a directory that holds no install (exit 3), its refusal one object on standard
 # output, absent (no install there).
 (cd "$WORK" && "${OPERATOR[@]}" sh notes.sh describe --json) >"$WORK/describe.json" 2>"$WORK/describe.log" || { cat "$WORK/describe.log"; fail "describe --json"; }
-jq -se 'length == 1 and (.[0] | .format == 1 and .name == "notes" and .short_name == "notes" and .release == {version: "1.0.0", revision: 1} and
+jq -se 'length == 1 and (.[0] | .format == 2 and .name == "notes" and .short_name == "notes" and .release == {version: "1.0.0", revision: 1} and
 	.channel == "stable" and .first_install_only == ["address", "registry", "registry_ca", "channel"] and
 	(.inputs | map(.key) | index("ADMIN_EMAIL") != null and index("E2E_TOKEN") != null) and
 	(.inputs[] | select(.key == "ADMIN_EMAIL") | .required and (.secret | not) and .default == "") and
@@ -107,7 +107,7 @@ jq -se 'length == 1 and (.[0] | .format == 1 and .name == "notes" and .short_nam
 	.handoffs == [{name: "second-site", for: "notes", instance: "", ask: [{key: "SITE_ADMIN", prompt: "The second site'"'"'s administrator", secret: false}], gives: ["ADMIN_EMAIL"], check: true}])' "$WORK/describe.json" >/dev/null ||
 	{ cat "$WORK/describe.json"; fail "describe --json does not describe 1.0.0, its inputs (no secret's default), the first-install-only settings and the handoff"; }
 rc=0; (cd "$WORK" && "${OPERATOR[@]}" sh notes.sh status --dir "$D" --json) >"$WORK/status0.json" 2>"$WORK/status0.log" || rc=$?
-[[ $rc == 3 ]] && grep -q 'holds no install' "$WORK/status0.log" && jq -se 'length == 1 and .[0].format == 1 and .[0].refused.absent == true and ((.[0].refused.reason + " " + (.[0].refused.fix // "")) | contains("holds no install"))' "$WORK/status0.json" >/dev/null ||
+[[ $rc == 3 ]] && grep -q 'holds no install' "$WORK/status0.log" && jq -se 'length == 1 and .[0].format == 2 and .[0].refused.absent == true and ((.[0].refused.reason + " " + (.[0].refused.fix // "")) | contains("holds no install"))' "$WORK/status0.json" >/dev/null ||
 	{ cat "$WORK/status0.log" "$WORK/status0.json"; fail "status --json before the install exited $rc, not 3 with its refusal ('holds no install', absent) one object on standard output"; }
 # The first install, under --json: its Result alone on standard output, its text on standard error.
 TOKEN=$(token)

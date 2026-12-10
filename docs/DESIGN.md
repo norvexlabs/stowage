@@ -1170,8 +1170,8 @@ Stowage calls a project's programs: the two never share a reader.
   --new-baseline` confirmed (the boot runs on the target's OS already: a reset-db there does not
   hold). A verb run before the first install is fixed by `sudo <short>-stow install`.
 - **`vm seed --json`** — a VM's first-boot material without creating the VM, for a tool that
-  creates it with its own means: `{format, platform, user_data, meta_data, known_hosts_line,
-  fingerprint, host_key_private, disk: {<platform>: {format, image, os_gib, image_gib,
+  creates it with its own means: `{format, platform, user_data, meta_data, host_keys: [{type,
+  public_key, known_hosts_line, fingerprint}], host_key_private, disk: {<platform>: {format, image, os_gib, image_gib,
   disk_gib, cloud_image}}, app_gib, disk_file, netboot: {base_url, script_name, boot_script, config_url, user_data_name, kernel_name,
   initrd_name, rootfs_name, ca_name, ca_pem, files}, await_secrets, await_tls, await_given: [<key>], waiting: [<key>], registry_login,
   interfaces: [{role, mac, attach, primary}]}` — everything a
@@ -1183,8 +1183,8 @@ Stowage calls a project's programs: the two never share a reader.
   secret inputs `--answers` holds, named in `await_given`: `vm create`'s one rule, awaitOverSSH) — the user-data for `--platform` (the
   cloud-config; never a secret input — those go after the boot, `install --given -` over SSH, given
   by the caller, who holds them: TLS material or a secret input on the seed's command line is
-  refused), the one-time host key (its
-  `known_hosts` line under the name `vm-seed-host-key`, its fingerprint and its private key, which
+  refused), the one-time host key (one `host_keys` entry, its
+  `known_hosts` line under the name `vm-seed-host-key`, and its private key, which
   the caller keeps secret until it retires), the disk image by digest of each platform the
   registry holds a disk for, and `waiting`: the sorted keys of the required secret inputs nothing
   gives, which the first install waits for (never a value; omitted when none); `interfaces`, the
@@ -1200,9 +1200,14 @@ Stowage calls a project's programs: the two never share a reader.
   host-key`) require `--known-hosts-line LINE`: one host name and its key (no marker, pattern, list
   or hashed name), checked strictly under that name (`HostKeyAlias`), never `accept-new`; the line is written, its name lower-cased, to a file of its
   own under the state directory, named by its digest, so the `ssh` command a message gives runs
-  as the verb's did. `vm host-key --json` reads the VM's own host key through that pinned key and
-  retires the seed's one-time key at once, printing the VM's key as a `known_hosts` line: a consumer pins the VM's own key from
-  then on, with no file steps of its own. `<short>-stow host-key --json`, as root on the VM, runs
+  as the verb's did. `vm host-key --json` reads the VM's own host keys through that pinned key and
+  retires the seed's one-time key at once, printing each key the VM serves as a `known_hosts` line: a consumer pins the VM's own key from
+  then on, with no file steps of its own. Both documents give keys as typed entries
+  (`host_keys`: type, key, line, fingerprint) in one order of preference, never a field named
+  after an algorithm, so a key type added (a post-quantum hybrid) is one more entry and one line
+  in each reader's own order, not a field and a format on each side; the P-384 key is first, and
+  a VM that does not serve its own is refused before the one-time key retires: no pin of the
+  type every reader takes would replace it. `<short>-stow host-key --json`, as root on the VM, runs
   that same command locally rather than over SSH (one implementation), for a consumer on the VM
   or one holding no SSH config of the operator's. A refusal of `vm seed`, `vm host-key` or
   `host-key` prints its object as `status --json`'s. Both report the truth of the retirement:
@@ -1559,18 +1564,20 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   it until it holds one). The ACME directory's root is not checked: only the front's ACME client
   trusts it, no browser sees it. The P-256 intermediate an `internal` front serves marks a root
   made before 0.56, which the mode never replaces, so the fix is a new install, not made from that
-  install's export. The VM serves a
-  P-384 SSH host key beside its own (kairos-init's hardening already offers `ecdsa-sha2-nistp384`
+  install's export. The VM is
+  pinned by a P-384 SSH host key (kairos-init's hardening already offers `ecdsa-sha2-nistp384`
   and `ecdh-sha2-nistp384`; Kairos makes ed25519 and RSA keys alone), made once by a unit of the
-  bundle and never replaced, so a pin taken on it holds; the seed's one-time key stays ed25519
-  (short-lived, and what `vm seed --json` and the provider read), and `host-key --json` adds the
-  P-384 key beside `public_key`, leaving the pin's type the operator's choice. sshd's `HostKey`
+  bundle and never replaced, so a pin taken on it holds; the seed's one-time key is P-384 too, so
+  every pin, from the seed's to the VM's own, is of one type. Its ed25519 and RSA keys are served
+  beside it, for a client that offers no ECDSA; a P-256 key a VM holds is not: an upgrade stops
+  serving it (no pin of Stowage's is on it, and keeping it would keep a curve the cryptography
+  rule moves off). sshd's `HostKey`
   lines are written at each boot from the key files there rather than fixed in the image: any
-  `HostKey` line turns sshd's defaults off, so a fixed list must name every key a VM may hold (a
-  P-256 one, which Kairos does not make but a VM may hold), and sshd logs a named key it cannot load as an error, which a
+  `HostKey` line turns sshd's defaults off, so a fixed list must name every key a VM may hold,
+  and sshd logs a named key it cannot load as an error, which a
   healthy boot does not log. The list is read after the seed's drop-in, which names the one-time
-  key first: sshd serves the first key of a type it loads, so the VM's own ed25519 key listed
-  before it would replace the one-time key the seed pins.
+  key first: sshd serves the first key of a type (and curve) it loads, so the VM's own P-384 key
+  listed before it would replace the one-time key the seed pins.
 - **Nothing of the OS bundle in Kairos's persistent state; every reliance on Kairos pinned** —
   Kairos keeps `/etc/systemd` and `/etc/ssh` (its `PERSISTENT_STATE_PATHS`) on the persistent
   partition and fills them from the booted image at every boot with `rsync -u` and no `--delete`:

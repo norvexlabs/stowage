@@ -112,35 +112,16 @@ Nothing a client connecting today offers is refused. Ruled out, each by a probe 
 Each item's probe was run on 2026-12-03 against the pinned versions. The scripts are in the plan
 notes; each item's test turns the probe into a gate.
 
-1. **SSH on P-384 by default.**
-   - **Seed host key.** The seed's one-time host key is P-384, and `vm seed --json` gives its
-     line. The provider pins P-384 by default once the VM reports `public_key_p384`, and keeps
-     nothing else: a VM that reports no P-384 key (made before 0.56) is refused, naming the
-     upgrade that adds it. The provider and the module follow in the same release (the provider's TODO 6).
-   - **Host keys as a list (agility).** `host-key --json` and `vm seed --json` report `host_keys`:
-     a list of `{type, public_key, known_hosts_line, fingerprint}`, one entry per key the VM
-     serves, replacing the per-algorithm fields (`public_key`, `public_key_p384`, …;
-     `MachineFormat` bumped, no compatibility). The provider pins the first type of one preference
-     list that the VM reports (`ecdsa-sha2-nistp384` today), so a future type, a hybrid ML-DSA key
-     among them, is a list entry and a line in that order, not a new field on each side.
-   - **Operator key lookup.** The default looks for `~/.ssh/id_ecdsa.pub` first, but only when it
-     is P-384. `ssh-keygen -t ecdsa` makes P-256 unless given `-b 384`, so most such files are
-     P-256. Otherwise it takes `id_ed25519.pub`, then `id_rsa.pub`. A P-256 `id_ecdsa.pub` that is
-     passed over is named, with the command that makes a P-384 key.
-   - **The VM's P-256 host key.** A VM that holds one stops serving it at the upgrade (no
-     compatibility: the pins are P-384 by then).
-   - **Test:** a new VM is pinned to P-384 and re-read after a reboot. A VM that reports no P-384 key
-     is refused, named. A P-256 `id_ecdsa.pub` is passed over, named.
-2. **The module package signed on P-384 too.** In `terraform-stowage-vm`, `cosign sign-blob
+1. **The module package signed on P-384 too.** In `terraform-stowage-vm`, `cosign sign-blob
    --signing-algorithm ecdsa-sha2-384-nistp384` signs the package's digest beside the keyless
    P-256 signature, which keyless `cosign sign` cannot change. The module's README gives the
    matching verify command.
-3. **The trust engine, checked and written down.** On Windows and macOS, Go verifies an
+2. **The trust engine, checked and written down.** On Windows and macOS, Go verifies an
    unmodified `x509.SystemCertPool()` through the platform verifier, so it inherits the platform's
    distrust. A pool with CAs added may not. Check the registry client's pool (system pool plus a
    `--ca`), the install check's chain read, and the provider's fetch, then state in the docs what
    each does from 2027-02-23.
-4. **Crypto agility: one place per algorithm, and an inventory.** Each algorithm choice is one
+3. **Crypto agility: one place per algorithm, and an inventory.** Each algorithm choice is one
    constant or one ordered list in the code (the front's curves already are: `frontCurves`), read
    wherever it applies, so a change of algorithm is one edit plus its test. DESIGN gets a
    "Cryptography" inventory: per surface (the front, SSH, signing, checksums, age, the seed, the

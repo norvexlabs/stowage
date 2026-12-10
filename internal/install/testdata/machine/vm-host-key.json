@@ -1,11 +1,13 @@
 {
   "format": 1,
-  "public_key": "public_key",
-  "known_hosts_line": "known_hosts_line",
-  "fingerprint": "fingerprint",
-  "public_key_p384": "public_key_p384",
-  "known_hosts_line_p384": "known_hosts_line_p384",
-  "fingerprint_p384": "fingerprint_p384",
+  "host_keys": [
+    {
+      "type": "type",
+      "public_key": "public_key",
+      "known_hosts_line": "known_hosts_line",
+      "fingerprint": "fingerprint"
+    }
+  ],
   "retired": true,
   "reason": "reason",
   "note": "note"

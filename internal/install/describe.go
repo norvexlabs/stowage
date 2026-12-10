@@ -14,7 +14,7 @@ import (
 // MachineFormat is the version of the installer's machine interface, the JSON programs read
 // (`describe --json`, `status --json`, the verbs' results). It moves only on a breaking change: a field removed, renamed or given
 // another meaning. A field added keeps it.
-const MachineFormat = 1
+const MachineFormat = 2
 
 // firstInstallOnly are the settings an install records at its first run, by the names `describe`
 // gives them, and how a run's options give each: a re-run given one is refused (rerun).

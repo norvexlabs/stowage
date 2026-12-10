@@ -25,7 +25,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
           [--tls MODE] [--domains route=host,…] [--http-port N] [--https-port N]
           [--set KEY=VALUE]… [--set-file KEY=PATH]… [--answers FILE] [--registry PREFIX] [--registry-ca FILE] [--registry-login-file FILE]
                                                    # a VM's first-boot material as JSON, the VM made by your own means
-<short>-stow vm host-key HOSTNAME --json --known-hosts-line LINE [--user U] [--ssh-key FILE] [--host H]   # the VM's own SSH host key; the seed's one-time key retired
+<short>-stow vm host-key HOSTNAME --json --known-hosts-line LINE [--user U] [--ssh-key FILE] [--host H]   # the VM's own SSH host keys; the seed's one-time key retired
 <short>-stow vm kit create|check|take HOSTNAME … --known-hosts-line LINE   # a handoff kit issued on the VM or taken by it, over SSH (see [kits](kits.md))
 <short>-stow vm truenas import-image|seed [--timeout DURATION]   # TrueNAS steps an OpenTofu root runs (see "The TrueNAS steps")
 <short>-stow vm vsphere power [on|off] --vm MOID --uuid UUID [--shutdown-timeout D] [--force=false] [--timeout D] [--json]   # a vSphere VM's power, read or changed (see "The vSphere step")
@@ -99,13 +99,12 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   public address, as `vm create`'s.
   ```json
   {
-    "format": 1,
+    "format": 2,
     "platform": "truenas",
     "stowage_version": "0.61.0",
     "capabilities": ["ssh-allow", "vsphere-power"],
     "user_data": "#cloud-config\n…",
-    "known_hosts_line": "vm-seed-host-key ssh-ed25519 AAAA…",
-    "fingerprint": "SHA256:…",
+    "host_keys": [{ "type": "ecdsa-sha2-nistp384", "public_key": "ecdsa-sha2-nistp384 AAAA…", "known_hosts_line": "vm-seed-host-key ecdsa-sha2-nistp384 AAAA…", "fingerprint": "SHA256:…" }],
     "host_key_private": "-----BEGIN OPENSSH PRIVATE KEY-----\n…",
     "meta_data": "instance-id: notes-1\nlocal-hostname: notes-1\n",
     "disk": {
@@ -182,8 +181,10 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   The first is a release with no `host.interfaces`; the second one NIC role on a hypervisor or a
   cloud; the third the same role with `--interface uplink=mac=02:00:00:00:00:0c` on a hypervisor;
   the fourth several NIC roles on a hypervisor.
-  `known_hosts_line` is that key under the name `vm-seed-host-key`, which `--known-hosts-line`
-  takes (below); `fingerprint` its SHA256 as ssh prints it; `host_key_private` the key itself,
+  `host_keys` is the one-time host key, an ECDSA P-384 key (`type`, `public_key`), its
+  `known_hosts_line` under the name `vm-seed-host-key`, which `--known-hosts-line` takes (below),
+  and its `fingerprint`, its SHA256 as ssh prints it: one entry, a list as `vm host-key`'s, so a
+  reader picks the first type of its own order of preference it knows; `host_key_private` the key itself,
   an OpenSSH private key, which the caller keeps secret until the key retires (`vm host-key`
   retires it). `meta_data` is the NoCloud `meta-data` for a hypervisor that builds its own seed
   ISO beside `user_data` (`instance-id` and `local-hostname`, the host name, as the seed ISO's).
@@ -237,7 +238,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   Stowage knows, or one the registry holds no disk for is refused (exit 3) once the registry has
   been read, its fix naming the platforms that registry offers; a registry that cannot be read,
   or that offers no disk for any platform, is a failure (exit 1), whatever `--platform` says. A
-  refusal prints one object on standard output, as `status --json`'s (`{"format": 1,
+  refusal prints one object on standard output, as `status --json`'s (`{"format": 2,
   "refused": {"reason": "…", "fix": "…"}}`), and exits 3; a failure prints none.
   `size` is the VM's size the release takes (`shapes.kairos.size`): for its CPUs, its memory in
   MiB and the app's space on its disk in GiB (to which each disk's `disk_gib` adds Kairos's
@@ -259,28 +260,29 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   secret list, or a list the install refuses; `[]` for an empty list. A platform's rules made
   from them are fixed when applied: a later change of the list on the VM does not reach them (the
   VM's own firewall follows it).
-- **`vm host-key HOSTNAME --json`** reads the VM's own SSH host keys over SSH (ed25519, and P-384 when it has one), checked by
+- **`vm host-key HOSTNAME --json`** reads the VM's own SSH host keys over SSH, checked by
   the key `--known-hosts-line` gives (the seed's `known_hosts_line`, or the VM's own), and retires the seed's one-time key at once — its file and sshd drop-in
   removed, its retirement marked on the OEM partition, sshd reloaded — so the VM serves its own
-  key alone from then on (as its first boot after the install would). It takes `--user`,
+  keys alone from then on (as its first boot after the install would). It takes `--user`,
   `--ssh-key` (the public key file, refused as `vm kit` refuses it: see [kits](kits.md)), `--host` (the address, default HOSTNAME) and `--known-hosts-line`, and prints
-  `{"format": 1, "public_key": "ssh-ed25519 AAAA…", "known_hosts_line": "<host name> ssh-ed25519
-  AAAA…", "fingerprint": "SHA256:…", "public_key_p384": "ecdsa-sha2-nistp384 AAAA…",
-  "known_hosts_line_p384": "<host name> ecdsa-sha2-nistp384 AAAA…", "fingerprint_p384": "SHA256:…",
-  "retired": true}`: the VM's key, and under the host name the
-  run checked it by (the line's) its known_hosts line: the next run's `--known-hosts-line`; and its
-  P-384 key alike, which the VM serves beside the ed25519 one (see the OS bundle in
-  [contracts](contracts.md)): either line pins the VM, the P-384 one for a client held to CNSA's
-  algorithms. The P-384 key is given only when sshd serves it (this boot's list of its keys names
-  it): a VM whose OS bundle was built before Stowage 0.56.0, or rolled back to one, has no `_p384`
-  field; one whose `/etc/ssh/ssh_host_ecdsa384_key.pub` holds no P-384 key, or gives nothing, has
-  none either, a `note` saying so and naming the console's check. The P-384 key is in the `--json`
-  object alone: the text output is the ed25519 line, one line. A VM whose
-  `/etc/ssh/ssh_host_ed25519_key.pub` does not start with an ed25519 key is refused (exit 3) before
-  anything changes, the one-time key kept, no key of the VM's replacing it (`the VM's own ed25519
-  host key /etc/ssh/ssh_host_ed25519_key.pub holds no key, so none would replace the one-time key,
-  which is kept`; the fix: `sudo sh -c 'ssh-keygen -y -f /etc/ssh/ssh_host_ed25519_key >
-  /etc/ssh/ssh_host_ed25519_key.pub'`, then run it again). The retirement's sshd
+  `{"format": 2, "host_keys": [{"type": "ecdsa-sha2-nistp384", "public_key": "ecdsa-sha2-nistp384
+  AAAA…", "known_hosts_line": "<host name> ecdsa-sha2-nistp384 AAAA…", "fingerprint": "SHA256:…"},
+  {"type": "ssh-ed25519", …}, {"type": "ssh-rsa", …}], "retired": true}`: each
+  key sshd serves (this boot's list of them: see the OS bundle in [contracts](contracts.md)), under
+  the host name the run checked it by (the line's) as a known_hosts line, the next run's
+  `--known-hosts-line`. The list is in one order of preference: the P-384 key first, then
+  ed25519, then RSA, then a type it does not name; a reader pins the first type of its own order
+  it knows, so a key type added later is one more entry. The P-384 key is always there: a VM that
+  does not serve its own (`/etc/ssh/ssh_host_ecdsa384_key`, listed and holding a P-384 public key
+  — an OS bundle built before Stowage 0.56.0 has none, nor a VM rolled back to one) is
+  refused (exit 3) before anything changes, host-key retiring nothing (`the VM does not serve its
+  own P-384 host key /etc/ssh/ssh_host_ecdsa384_key, the type it is pinned by, so host-key does not
+  retire the one-time key`; the fix: on the VM,
+  `sudo systemctl restart <name>-sshd-hostkeys.service`, which makes the key and lists it, its
+  journal saying why it could not, then run it again; an OS with no such unit, built before
+  Stowage 0.56.0, gets it by an upgrade to a release built by Stowage 0.64.0 or later). A key sshd serves whose
+  public half cannot be read, or holds no key, is left out, a `note` saying which. The text
+  output is the first key's line, one line. The retirement's sshd
   reload is checked: a running `ssh.service` or `sshd.service` reloaded, or none running and
   `ssh.socket` there to start one (which reads its configuration per connection); one that did
   not take prints the key all the same with `"retired": false` and a `reason`, and fails the
@@ -291,17 +293,17 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   yours to keep. Run again it changes nothing more, through the VM's own key. Refused (exit 3,
   nothing changed): the VM answering from its recovery or live system (its first boot not done:
   the one-time key is kept, as the active system serves it; run it again once it rebooted), ssh
-  not reaching the VM through the key (exit 255: the VM down, the key not authorized, or a VM that
-  rebooted since its install serving its own key alone — the fix names the console's check,
-  `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), and the reach's own errors (no
+  not reaching the VM through the key (exit 255: the VM down, the key not authorized — the fix
+  says the default SSH key is `~/.ssh/id_ecdsa.pub` when it is P-384, before `id_ed25519.pub`, so
+  a VM made with another key needs `--ssh-key` naming it —, or a VM that
+  rebooted since its install serving its own key alone — the fix names the console's read,
+  `cat /etc/ssh/ssh_host_ecdsa384_key.pub`, the address put before the key), and the reach's own errors (no
   `--known-hosts-line`, a bad `--known-hosts-line`, `--user` or `--host`). A refusal prints its object as `vm seed`'s.
 - **`sudo <short>-stow host-key [--json]`**, on the VM itself, runs the same steps locally (no
-  SSH, so no SSH config of the operator's): it prints the VM's own ed25519 host key as a
-  `known_hosts` line under the VM's host name (`<hostname> ssh-ed25519 AAAA…`), or with `--json`
-  `{"format": 1, "public_key": …, "known_hosts_line": …, "fingerprint": "SHA256:…", "retired":
-  true}` with its P-384 key's `public_key_p384`, `known_hosts_line_p384` and `fingerprint_p384`
-  as `vm host-key`'s (`--json` alone carries them), refused as `vm host-key` is when the VM's
-  ed25519 public key file holds no key, and retires the seed's one-time key at once (as root, its steps run without sudo), its
+  SSH, so no SSH config of the operator's): it prints the VM's own P-384 host key as a
+  `known_hosts` line under the VM's host name (`<hostname> ecdsa-sha2-nistp384 AAAA…`), or with
+  `--json` `{"format": 2, "host_keys": […], "retired": true}`, every key it serves, as `vm
+  host-key`'s, refused as `vm host-key` is when the VM does not serve its own P-384 key, and retires the seed's one-time key at once (as root, its steps run without sudo), its
   sshd reload checked as `vm host-key`'s (not taken: `"retired": false` with a `reason`, exit 1,
   the fix `sudo systemctl reload ssh` or a reboot); run again it changes nothing more.
   Refused (exit 3, nothing changed; with `--json` the refusal as one object, as `status
@@ -600,8 +602,11 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   digits and `-`), its administrator (default your user name when the VM may take it, else
   `sysadmin`; never `root`, `admin`, `kairos`, a name starting with `_` or `systemd-`, or another
   account of the OS such as `www-data` or `nobody`; the base's own user, `ubuntu`, may be taken), the administrator's SSH
-  public key file (default `~/.ssh/id_ed25519.pub`, `id_ecdsa.pub` or `id_rsa.pub`; one key of
-  a type OpenSSH takes), and its network: DHCP, or a static `--address` with its prefix, an
+  public key file (default `~/.ssh/id_ecdsa.pub` when it is a P-384 key, else `id_ed25519.pub`,
+  else `id_rsa.pub`; an `id_ecdsa.pub` of another curve — `ssh-keygen -t ecdsa` makes P-256
+  unless given `-b 384` — is passed over and named, `note: <file> is not a P-384 key, so it is
+  not the default SSH key`, with the command that makes one, `ssh-keygen -t ecdsa -b 384`; one key of a type OpenSSH
+  takes), and its network: DHCP, or a static `--address` with its prefix, an
   optional `--gateway` and `--dns` servers (systemd-resolved's; the VM's `/etc/resolv.conf` is
   a link, made at every boot, to resolved's list of them, not its stub, so the host and a container
   on the host's network resolve through them — a container through those of its creation); IPv6, off unless `--ipv6` (off, the VM's link has no
@@ -652,18 +657,18 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   the VM's install takes them over SSH under its settings, which win (an export's `byo`
   certificate beside another mode the settings name is left out, said: a `byo` VM is made again
   with `vm seed --await-secrets --tls byo`). The secrets go over SSH to a host key known
-  beforehand: `vm create` generates a one-time ed25519 host key, which the cloud-config carries
+  beforehand: `vm create` generates a one-time ECDSA P-384 host key, which the cloud-config carries
   (the seed, `seed.iso` or `user-data.yaml`, is then written 0600). While the install does not
   exist (`/usr/local/<name>/.env`) and the key was never retired, each boot writes it to
   `/run/<name>-seed-host-key` (0600) and `/etc/ssh/sshd_config.d/01-<name>-seed-host-key.conf`,
   which names it, read before the OS bundle's list of the system's own keys (sshd serves the
-  first key of a type it reads: the one-time key, not the system's ed25519 one, whose other keys
+  first key of a type it reads: the one-time key, not the system's P-384 one, whose other keys
   it serves beside it; on an OS bundle built before Stowage 0.56.0, which writes no such list,
   the one-time key alone), and reloads sshd; the first boot after the install
   removes both and marks the key retired (`/oem/<name>-seed-host-key.retired`, on the OEM
   partition, which a reset keeps), so no later boot serves it again: not an uninstalled or reset
   VM's, nor its recovery system's.
-  `vm create` prints the key's fingerprint (`ssh must show SHA256:… (ED25519), or do not send the
+  `vm create` prints the key's fingerprint (`ssh must show SHA256:… (ECDSA), or do not send the
   secrets`): after the install and a reboot the VM serves its own key, so `ssh-keygen -R <address>`
   then. Then the product, as the VM's `install` asks it: the
   TLS mode (an HTTPS one: never `none`, whose loopback address nothing outside the VM reaches,
@@ -804,7 +809,7 @@ preview until it has been applied on its platform. The root:
    cloud's user data on a cloud); its NICs from `interfaces` (each with its `mac`, on its
    `attach` network); its CPUs and memory within `size` (refused under `min`, warned under
    `recommended`); on a cloud, its firewall rules from `firewall`;
-3. once the VM answers over SSH, checked by the seed's `known_hosts_line`, gives it what the seed
+3. once the VM answers over SSH, checked by the seed's `host_keys` line, gives it what the seed
    says it waits for (`registry_login`, `await_secrets`, `await_tls`, `await_given`, `waiting`) over SSH, waits
    for its first install, and retires the one-time host key (`vm host-key --json
    --known-hosts-line <the seed's line>`), keeping the VM's own key's line for every later verb.
@@ -813,10 +818,10 @@ preview until it has been applied on its platform. The root:
 
 **Verbs over SSH.** `vm host-key` and `vm kit create|check|take` reach the VM over SSH from this
 machine and require `--known-hosts-line LINE`: the VM's host key as one known_hosts line, `HOST
-KEYTYPE BASE64` — the seed's `known_hosts_line` until the install retires that one-time key (the
+KEYTYPE BASE64` — the seed's `host_keys` line until the install retires that one-time key (the
 first reboot after the install, or `vm host-key`), then the VM's own, which `vm host-key --json`
-prints (`known_hosts_line`) or which its console shows (`ssh-keygen -lf
-/etc/ssh/ssh_host_ed25519_key.pub`). That key alone is accepted (ssh's `StrictHostKeyChecking=yes`
+prints (`host_keys`' first `known_hosts_line`, its P-384 key) or which its console shows
+(`cat /etc/ssh/ssh_host_ecdsa384_key.pub`, the address put before the key). That key alone is accepted (ssh's `StrictHostKeyChecking=yes`
 against a file holding that line alone, under `$XDG_STATE_HOME/<name>/known-hosts/`, never your
 own known hosts, a `KnownHostsCommand`, an SSHFP record in DNS, or a connection another ssh shares:
 the runs set `KnownHostsCommand=none`, `CheckHostIP=no`, `UpdateHostKeys=no`, `VerifyHostKeyDNS=no`,
@@ -1102,7 +1107,7 @@ state or changes it, with the release's installer, `<short>-stow` (the program
   once the run is done ([the machine interface](machine-interface.md)):
 
   ```json
-  {"format": 1, "vm": "vm-42", "uuid": "4231b0a6-…", "power_state": "off", "forced": false}
+  {"format": 2, "vm": "vm-42", "uuid": "4231b0a6-…", "power_state": "off", "forced": false}
   ```
 
   `power_state` is `on`, `off` or `suspended`, or `absent` when the read finds no VM of that moid

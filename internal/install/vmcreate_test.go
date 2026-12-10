@@ -1725,3 +1725,49 @@ func TestAfterInstallMoveTakesTheInstallersCloudConfigs(t *testing.T) {
 		}
 	}
 }
+
+// The default SSH key: id_ecdsa.pub only when it is P-384 (a P-256 one passed over, named with the
+// command that makes a P-384 key), else id_ed25519.pub, else id_rsa.pub; none in an empty home.
+func TestTheDefaultSSHKeyIsAP384OneFirst(t *testing.T) {
+	t.Parallel()
+	const (
+		p384    = "ecdsa-sha2-nistp384 " + testP384Blob + " ops\n"
+		p256    = "ecdsa-sha2-nistp256 " + testP256Blob + " ops\n"
+		ed25519 = "ssh-ed25519 " + testHostKeyBlob + " ops\n"
+	)
+	for _, c := range []struct {
+		name   string
+		files  map[string]string
+		want   string
+		passed string // what the note says, "" for none
+	}{
+		{"P-384 first", map[string]string{"id_ecdsa.pub": p384, "id_ed25519.pub": ed25519}, "id_ecdsa.pub", ""},
+		{"P-256 passed over", map[string]string{"id_ecdsa.pub": p256, "id_ed25519.pub": ed25519, "id_rsa.pub": "x"}, "id_ed25519.pub", "id_ecdsa.pub is not a P-384 key, so it is not the default SSH key: `ssh-keygen -t ecdsa -b 384` makes one"},
+		{"no key in it", map[string]string{"id_ecdsa.pub": "x\n", "id_rsa.pub": "x"}, "id_rsa.pub", "id_ecdsa.pub is not the default SSH key: " + "PATH is not an SSH public key"},
+		{"P-256 alone", map[string]string{"id_ecdsa.pub": p256}, "", "is not a P-384 key"},
+		{"ed25519", map[string]string{"id_ed25519.pub": ed25519}, "id_ed25519.pub", ""},
+		{"none", nil, "", ""},
+	} {
+		home := t.TempDir()
+		if err := os.Mkdir(filepath.Join(home, ".ssh"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for n, content := range c.files {
+			if err := os.WriteFile(filepath.Join(home, ".ssh", n), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		path, passed := defaultKey(home)
+		want := ""
+		if c.want != "" {
+			want = filepath.Join(home, ".ssh", c.want)
+		}
+		note := strings.ReplaceAll(c.passed, "PATH", filepath.Join(home, ".ssh", "id_ecdsa.pub"))
+		if path != want || (passed != "") != (c.passed != "") || !strings.Contains(passed, note) {
+			t.Errorf("%s: %q %q", c.name, path, passed)
+		}
+	}
+	if p, n := defaultKey(""); p != "" || n != "" {
+		t.Errorf("no home: %q %q", p, n)
+	}
+}

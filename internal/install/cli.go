@@ -1422,7 +1422,7 @@ func machineFlags(f *pflag.FlagSet, c *VMCreate, s *spec.Spec, seed bool) {
 	f.StringVar(&c.Platform, "platform", "", "where the VM runs: "+strings.Join(keys, ", ")+" (it decides the disk format and how the cloud-config reaches the VM)"+asked)
 	f.StringVar(&c.Hostname, "hostname", "", "the VM's host name (default: "+s.Name+")")
 	f.StringVar(&c.User, "user", "", "its administrator, in the admin group, who logs in over SSH (default: your user name, else sysadmin)")
-	f.StringVar(&c.SSHKey, "ssh-key", "", "the administrator's SSH public key file (default: ~/.ssh/id_ed25519.pub, id_ecdsa.pub or id_rsa.pub)")
+	f.StringVar(&c.SSHKey, "ssh-key", "", "the administrator's SSH public key file (default: ~/.ssh/id_ecdsa.pub when it is P-384, else id_ed25519.pub, else id_rsa.pub)")
 	f.StringVar(&c.Network, "network", "", "dhcp (default), static, or boot (metal-ipxe: the IPv4 address the network boot was given, static from then on)")
 	f.StringVar(&c.Address, "address", "", "--network static: the address with its prefix, e.g. 192.0.2.10/24")
 	f.StringVar(&c.Gateway, "gateway", "", "--network static: the gateway")

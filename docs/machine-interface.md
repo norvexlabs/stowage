@@ -56,7 +56,7 @@ real `describe --json`, of [examples/full](../examples/full), is
   error):
   ```json
   {
-    "format": 1,
+    "format": 2,
     "name": "notes",
     "installed": { "version": "2.0.0", "revision": 1, "installer": "ghcr.io/acme/notes/notes-installer@sha256:…" },
     "channel": "stable",
@@ -69,8 +69,10 @@ real `describe --json`, of [examples/full](../examples/full), is
     "services": [{ "service": "api", "state": "running", "health": "healthy", "image": "…", "exit_code": 0, "id": "…" }]
   }
   ```
-  `format` is the machine interface's version, `1`, moved only on a breaking change (a reader
-  refuses one it does not know); `name` is the project; `installed` the release the install runs (`version`, `revision`) and
+  `format` is the machine interface's version, `2`, moved only on a breaking change (a reader
+  refuses one it does not know; format 2, from Stowage 0.64.0, replaced the host key fields of
+  `vm seed --json` and `host-key --json` by the `host_keys` list, every other document alike in
+  both); `name` is the project; `installed` the release the install runs (`version`, `revision`) and
   `installer`, its installer image by the digest its release manifest records; `channel` the
   channel the install follows: the first install's `--channel`, else the channel the installed
   release's manifest records, as the installer that carries it tells it (the one run, else the one
@@ -127,7 +129,7 @@ real `describe --json`, of [examples/full](../examples/full), is
   was recorded, or one recorded for another release than the one reported (`installed`: the
   release `.env` records; `previous`: the one `.stowage-prev/state.json` records), as an
   installer that does not record it leaves the replaced release's. Refused (exit 3): a directory
-  with no install, which prints one object on standard output: `{"format": 1, "refused":
+  with no install, which prints one object on standard output: `{"format": 2, "refused":
   {"reason": "… holds no install", "fix": "…", "absent": true}}` — `absent` tells "nothing
   installed here" from any other refusal. Failed (exit 1, nothing on standard output): a recorded
   revision that is no number, a kept record (`.stowage-prev/state.json`) that does not read,
@@ -195,7 +197,7 @@ real `describe --json`, of [examples/full](../examples/full), is
   short summary for people (`<name> <version> (revision N), channel C`, `shapes`, an `input` line
   per input, `first install only: …`). `--json` prints the machine interface, one object, which
   programs read instead of the text:
-  - `format`: the interface's version, an integer, 1; it moves only on a breaking change (a field
+  - `format`: the interface's version, an integer, 2; it moves only on a breaking change (a field
     removed, renamed or given another meaning), never when a field is added, so a reader refuses a
     format it does not know.
   - `name`, `release` (`{version, revision}`), `channel`: the release's, from its manifest.
@@ -310,7 +312,7 @@ real `describe --json`, of [examples/full](../examples/full), is
   checkout and no install, and prints one object, nothing else on standard output:
   ```json
   {
-    "format": 1,
+    "format": 2,
     "name": "notes",
     "release": { "version": "2.0.0", "revision": 1 },
     "channel": "stable",
@@ -363,7 +365,7 @@ real `describe --json`, of [examples/full](../examples/full), is
   output:
   ```json
   {
-    "format": 1,
+    "format": 2,
     "name": "notes",
     "channel": "stable",
     "after": "1.0.0",
@@ -385,7 +387,7 @@ real `describe --json`, of [examples/full](../examples/full), is
 - `stowage capabilities --json` names what the `stowage` command offers a program running it
   without a project:
   ```json
-  { "format": 1, "stowage_version": "0.62.0", "capabilities": ["release-discovery"] }
+  { "format": 2, "stowage_version": "0.62.0", "capabilities": ["release-discovery"] }
   ```
   `stowage_version` this `stowage`'s version; `capabilities` sorted names, added with their feature
   and never removed while `format` stays — a program tests a name and never orders Stowage
@@ -406,7 +408,7 @@ real `describe --json`, of [examples/full](../examples/full), is
   output:
   ```json
   {
-    "format": 1,
+    "format": 2,
     "name": "notes",
     "release": { "version": "2.0.0", "revision": 1 },
     "channel": "stable",
@@ -437,7 +439,7 @@ real `describe --json`, of [examples/full](../examples/full), is
   terminal; give `--no-input` (and `--yes` where it confirms) for none.
   ```json
   {
-    "format": 1,
+    "format": 2,
     "result": "done",
     "release": { "version": "2.0.0", "revision": 1 },
     "refused": { "reason": "…", "fix": "…", "absent": true }

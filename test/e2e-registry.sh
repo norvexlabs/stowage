@@ -114,7 +114,7 @@ keyid=sha256:$(openssl pkey -pubin -in "$P/keys/release.pub" -outform DER | sha2
 (cd "$WORK" && DOCKER_CONFIG=$WORK/pull-config "$STOWAGE" resolve "$REG/notes/notes-installer" 1.0.0 --channel stable \
 	--key "$P/keys/release.pub" --json) >"$WORK/resolve.json" 2>"$WORK/resolve.log" || { cat "$WORK/resolve.log"; fail "resolve"; }
 jq -e --arg i "$REG/notes/notes-installer@$want" --arg k "$keyid" \
-	'.format == 1 and .name == "notes" and .release == {version: "1.0.0", revision: 1} and .channel == "stable"
+	'.format == 2 and .name == "notes" and .release == {version: "1.0.0", revision: 1} and .channel == "stable"
 	 and .installer == $i and .signed_by == $k and .yanked == false and (.stowage_version | length > 0)' \
 	"$WORK/resolve.json" >/dev/null || { cat "$WORK/resolve.json"; fail "resolve's object"; }
 # Of two keys, the one that signed is named.

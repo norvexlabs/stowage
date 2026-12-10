@@ -298,7 +298,7 @@ the current directory. A release with no chart (published without the shape) is 
   value of the release's Secret:
   ```json
   {
-    "format": 1,
+    "format": 2,
     "name": "notes",
     "installed": { "version": "2.0.0", "revision": 1, "installer": "<prefix>/notes-installer@sha256:…" },
     "channel": "stable",

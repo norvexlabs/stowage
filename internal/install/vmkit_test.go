@@ -193,7 +193,7 @@ func TestVMKitNeedsTheHostKey(t *testing.T) {
 			}
 			continue
 		}
-		if !isRefused(err) || !strings.Contains(err.Error(), "the VM's host key is not known") || !strings.Contains(refusedFix(err), "vm seed --json`'s known_hosts_line") || len(ssh.calls) != 0 || ssh.prechecks != 0 {
+		if !isRefused(err) || !strings.Contains(err.Error(), "the VM's host key is not known") || !strings.Contains(refusedFix(err), "vm seed --json`'s host_keys' known_hosts_line") || len(ssh.calls) != 0 || ssh.prechecks != 0 {
 			t.Errorf("%s: %v, %d calls", args[0], err, len(ssh.calls))
 		}
 	}
@@ -213,7 +213,7 @@ func TestVMKitNeedsTheHostKey(t *testing.T) {
 	asked = &askCounter{}
 	takeRefused := &kitSSH{precheckErr: exitStatus(255)}
 	in4, _, _ := vmKitRun(t, takeRefused, nil)
-	if err := in4.TakeKitVM(context.Background(), &VMKitTake{VMReach: VMReach{Host: "notes-1", KnownHostsLine: testKnownLine}, Kit: "-"}, strings.NewReader("x"), asked, time.Now()); err == nil || !strings.Contains(err.Error(), "does not answer over SSH") || asked.n != 0 || len(takeRefused.calls) != 0 {
+	if err := in4.TakeKitVM(context.Background(), &VMKitTake{VMReach: VMReach{Host: "notes-1", KnownHostsLine: testKnownLine}, Kit: "-"}, strings.NewReader("x"), asked, time.Now()); err == nil || !strings.Contains(err.Error(), "does not answer over SSH") || !strings.Contains(err.Error(), "a VM made with another key needs --ssh-key naming it") || asked.n != 0 || len(takeRefused.calls) != 0 {
 		t.Errorf("take: %v, asked %d", err, asked.n)
 	}
 	// ssh refusing the link (a key it does not hold for the address, a VM away): refused by the
@@ -502,5 +502,53 @@ func TestVMLinkProbesSSHOptions(t *testing.T) {
 	in, _ = link(hk)
 	if _, err := in.HostKey(ctx, VMReach{Host: "notes-1", User: "ops", KnownHostsLine: testKnownLine}); !isRefused(err) || len(hk.calls) != 0 {
 		t.Errorf("vm host-key: %v, runs %q", err, hk.calls)
+	}
+}
+
+// A link with no --ssh-key takes the default key, a P-256 id_ecdsa.pub passed over and named; a
+// key given is taken as it is, nothing named.
+func TestTheLinkNamesAP256KeyItPassesOver(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for n, content := range map[string]string{"id_ecdsa.pub": "ecdsa-sha2-nistp256 " + testP256Blob + "\n", "id_ed25519.pub": "ssh-ed25519 " + testHostKeyBlob + "\n"} {
+		if err := os.WriteFile(filepath.Join(home, ".ssh", n), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, given := range []string{"", filepath.Join(home, ".ssh", "id_ecdsa.pub")} {
+		var log bytes.Buffer
+		state := t.TempDir()
+		in := &Installer{R: kitRelease(), O: Options{Log: &log, SSH: &kitSSH{}, Getenv: func(k string) string {
+			return map[string]string{"HOME": home, "XDG_STATE_HOME": state}[k]
+		}}}
+		l, err := in.link(VMReach{Host: "notes-1", User: "ops", SSHKey: given, KnownHostsLine: testKnownLine})
+		named := strings.Contains(log.String(), "id_ecdsa.pub is not a P-384 key, so it is not the default SSH key")
+		if err != nil || given == "" && (l.pub != filepath.Join(home, ".ssh", "id_ed25519.pub") || !named) || given != "" && (l.pub != given || named) {
+			t.Errorf("given %q: %v %+v %q", given, err, l, log.String())
+		}
+	}
+}
+
+// vm create's machine settings take the same default key, the P-256 one passed over and named.
+func TestVMCreateNamesAP256KeyItPassesOver(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for n, content := range map[string]string{"id_ecdsa.pub": "ecdsa-sha2-nistp256 " + testP256Blob + "\n", "id_ed25519.pub": "ssh-ed25519 " + testHostKeyBlob + "\n"} {
+		if err := os.WriteFile(filepath.Join(home, ".ssh", n), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var log bytes.Buffer
+	in := &Installer{R: kitRelease(), O: Options{Log: &log, Getenv: func(k string) string { return map[string]string{"HOME": home}[k] }}}
+	c := &VMCreate{Hostname: "notes-1", User: "ops", Network: "dhcp", SSHAllow: []string{"0.0.0.0/0"}}
+	m, err := in.machine(context.Background(), c, Platform{Key: "truenas"})
+	if err != nil || m.SSHKey != "ssh-ed25519 "+testHostKeyBlob || !strings.Contains(log.String(), "id_ecdsa.pub is not a P-384 key, so it is not the default SSH key") {
+		t.Errorf("%v %q %q", err, m.SSHKey, log.String())
 	}
 }

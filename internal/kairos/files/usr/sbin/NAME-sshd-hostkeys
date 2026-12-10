@@ -1,7 +1,8 @@
 #!/bin/sh
-# sshd's host keys: the system's own are kept as they are (ed25519 and RSA, which Kairos makes at
-# the first boot; a P-256 key, on a VM that holds one), and a P-384 key is made beside them once,
-# kept from then on (/etc/ssh is persistent). sshd reads the list written here, of the key files
+# sshd's host keys: a P-384 key, made once and kept from then on (/etc/ssh is persistent), listed
+# first, then the system's ed25519 and RSA keys, which Kairos makes at the first boot. A P-256 key
+# the system holds (ssh_host_ecdsa_key) is never listed, so sshd does not serve it: the VM is pinned
+# by its P-384 key. sshd reads the list written here, of the key files
 # there, through /etc/ssh/sshd_config.d/90-{{.Name}}-hostkeys.conf, read after the seed's
 # one-time key's drop-in, which names that key first so sshd serves it while it is there. A key
 # file absent, or one ssh-keygen cannot read, is left out: sshd logs a named key it cannot load as
@@ -46,11 +47,11 @@ fi
 l=/run/{{.Name}}-sshd-hostkeys.conf
 {
     echo "# The host keys /etc/ssh holds, listed by {{.Name}}-sshd-hostkeys.service at each boot."
+    if [ -n "$p384" ]; then echo "HostKey $k"; fi
     # The system's own keys, each listed only once read: sshd logs one it cannot load as an error.
-    for t in ed25519 ecdsa rsa; do
+    for t in ed25519 rsa; do
         f="$d/ssh_host_${t}_key"
         if [ -s "$f" ] && ssh-keygen -y -f "$f" >/dev/null 2>&1; then echo "HostKey $f"; fi
     done
-    if [ -n "$p384" ]; then echo "HostKey $k"; fi
 } > "$l.new" && mv -f "$l.new" "$l" || exit 1
 exit $rc

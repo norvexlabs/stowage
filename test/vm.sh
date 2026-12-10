@@ -156,12 +156,12 @@ vm_seed() {
 	mkdir -p "$WORK/disks" "$STATE/seed"
 	(umask 077 && "$CTL" vm seed --json --hostname "$H" --user ops --ssh-key "$KEY.pub" --disk-dir "$WORK/disks" "$@" >"$STATE/seed.json" 2>"$STATE/seed.log") ||
 		{ cat "$STATE/seed.log" "$STATE/seed.json"; fail "vm seed --json of $H"; }
-	jq -e '.format == 1 and ((.disk_file.path // "" | startswith("/")) and (.disk_file.sha256 // "" | test("^[0-9a-f]{64}$")) or (.netboot.files // {} | length) == 3) and (.known_hosts_line | startswith("vm-seed-host-key ssh-ed25519 "))' "$STATE/seed.json" >/dev/null ||
+	jq -e '.format == 2 and ((.disk_file.path // "" | startswith("/")) and (.disk_file.sha256 // "" | test("^[0-9a-f]{64}$")) or (.netboot.files // {} | length) == 3) and (.host_keys | length == 1 and (.[0].known_hosts_line | startswith("vm-seed-host-key ecdsa-sha2-nistp384 ")))' "$STATE/seed.json" >/dev/null ||
 		{ jq 'del(.host_key_private, .user_data)' "$STATE/seed.json"; fail "vm seed --json of $H: no disk file (a netboot's files) or one-time key"; }
 	jq -j .user_data "$STATE/seed.json" >"$STATE/seed/user-data"
 	jq -j .meta_data "$STATE/seed.json" >"$STATE/seed/meta-data"
 	genisoimage -quiet -output "$STATE/seed.iso" -volid cidata -joliet -rock "$STATE/seed/user-data" "$STATE/seed/meta-data" || fail "the seed ISO of $H"
-	VMLINE="$ADDR $(jq -r .known_hosts_line "$STATE/seed.json" | cut -d' ' -f2-)"
+	VMLINE="$ADDR $(jq -r '.host_keys[0].known_hosts_line' "$STATE/seed.json" | cut -d' ' -f2-)"
 	printf '%s\n' "$VMLINE" >"$STATE/known_hosts"
 }
 
@@ -236,14 +236,16 @@ vm_login() {
 	on_vm sudo "${SHORT}-stow" registry-login - <"$MIRROR_VM_LOGIN" >"$STATE/login.log" 2>&1 || { cat "$STATE/login.log"; fail "registry-login over SSH on $H"; }
 }
 
-# vm_retire: `vm host-key` reads the VM's own host key through the one-time key and retires that
-# one; STATE/known_hosts and VMLINE hold the VM's own from then on.
+# vm_retire: `vm host-key` reads the VM's own host keys through the one-time key and retires that
+# one; STATE/known_hosts and VMLINE hold the VM's own P-384 key from then on, the first it lists,
+# and none it lists is P-256.
 vm_retire() {
 	"$CTL" vm host-key "$H" --json --user ops --ssh-key "$KEY.pub" --host "$ADDR" --known-hosts-line "$VMLINE" >"$STATE/host-key.json" 2>"$STATE/host-key.log" ||
 		{ cat "$STATE/host-key.log" "$STATE/host-key.json"; fail "vm host-key of $H"; }
-	jq -e --arg a "$ADDR" '.format == 1 and .retired == true and (.known_hosts_line | startswith($a + " ssh-ed25519 "))' "$STATE/host-key.json" >/dev/null ||
-		{ cat "$STATE/host-key.json"; fail "vm host-key of $H did not retire the one-time key"; }
-	VMLINE=$(jq -r .known_hosts_line "$STATE/host-key.json")
+	jq -e --arg a "$ADDR" '.format == 2 and .retired == true and (.host_keys[0].known_hosts_line | startswith($a + " ecdsa-sha2-nistp384 ")) and
+		all(.host_keys[]; .type != "ecdsa-sha2-nistp256")' "$STATE/host-key.json" >/dev/null ||
+		{ cat "$STATE/host-key.json"; fail "vm host-key of $H did not retire the one-time key, give its P-384 key first, or gave a P-256 key"; }
+	VMLINE=$(jq -r '.host_keys[0].known_hosts_line' "$STATE/host-key.json")
 	[[ $VMLINE != "$(cat "$STATE/known_hosts")" ]] || fail "vm host-key of $H gave the one-time key back"
 	printf '%s\n' "$VMLINE" >"$STATE/known_hosts"
 }

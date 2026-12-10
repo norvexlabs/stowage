@@ -319,12 +319,13 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
     that drop-in no longer sets `AllowTcpForwarding no`, and when sshd's effective settings
     (`sshd -T`) are not `PermitRootLogin no`, `AllowTcpForwarding no`, `MaxAuthTries 4`,
     `PasswordAuthentication no`, `KbdInteractiveAuthentication no` and `PubkeyAuthentication yes`, naming the setting and the value it found;
-    the SSH host keys: the system's own, which Kairos makes at the first boot (ed25519 and RSA; a
-    P-256 key a VM holds is kept), and a P-384 key
-    (`/etc/ssh/ssh_host_ecdsa384_key`) that `<name>-sshd-hostkeys.service` makes beside them once,
-    kept from then on, so a client held to CNSA's algorithms connects (a key never replaced: one
-    whose public half is lost gets it back from the private key); at each boot before sshd it
-    lists the key files there in `/run/<name>-sshd-hostkeys.conf`, which
+    the SSH host keys: a P-384 key (`/etc/ssh/ssh_host_ecdsa384_key`) that
+    `<name>-sshd-hostkeys.service` makes once, kept from then on, the key a VM is pinned by (a key
+    never replaced: one whose public half is lost gets it back from the private key), and the
+    system's own ed25519 and RSA keys, which Kairos makes at the first boot; a P-256 key the
+    system holds (`/etc/ssh/ssh_host_ecdsa_key`) is never served, so an upgrade from a release
+    whose OS served one stops serving it; at each boot before sshd the unit
+    lists the key files, the P-384 one first, in `/run/<name>-sshd-hostkeys.conf`, which
     `/etc/ssh/sshd_config.d/90-<name>-hostkeys.conf` includes, read after the seed's one-time
     key's drop-in so that key is served first while it is there (a key file absent, or one
     `ssh-keygen -y` cannot read, is left out, so sshd logs no error; a P-384 key it cannot read is

@@ -56,13 +56,19 @@ func (in *Installer) link(r VMReach) (*vmLink, error) {
 		return nil, err
 	}
 	if r.KnownHostsLine == "" {
-		return nil, refuse("give --known-hosts-line the VM's host key as one known_hosts line: `vm seed --json`'s known_hosts_line until the VM's install retires that one-time key, then the VM's own, which `vm host-key --json` prints (known_hosts_line), or checked on its console (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`)",
+		return nil, refuse("give --known-hosts-line the VM's host key as one known_hosts line: `vm seed --json`'s host_keys' known_hosts_line until the VM's install retires that one-time key, then the VM's own, which `vm host-key --json` prints (host_keys' first known_hosts_line), or read on its console (`cat "+ownP384Pub+"`, the address put before the key)",
 			"%s: the VM's host key is not known: --known-hosts-line gives it", r.Host)
 	}
 	if o.SSH == nil {
 		return nil, errors.New("ssh is not available to this run")
 	}
-	l := &vmLink{ssh: o.SSH, user: cmp.Or(r.User, defaultUser(o.getenv)), pub: cmp.Or(r.SSHKey, defaultKey(o.getenv("HOME"))), addr: cmp.Or(r.Address, r.Host)}
+	l := &vmLink{ssh: o.SSH, user: cmp.Or(r.User, defaultUser(o.getenv)), pub: r.SSHKey, addr: cmp.Or(r.Address, r.Host)}
+	if l.pub == "" {
+		var passed string
+		if l.pub, passed = defaultKey(o.getenv("HOME")); passed != "" {
+			o.logf("%s", passed)
+		}
+	}
 	if err := checkUser(l.user); err != nil {
 		return nil, fmt.Errorf("--user %s: %w", l.user, err)
 	}
@@ -188,7 +194,7 @@ func (l *vmLink) try(ctx context.Context, ctl string) error {
 		return err
 	}
 	if _, err := l.run(ctx, "sudo", "-n", shellQuote(ctl), "--help"); err != nil {
-		return fmt.Errorf("%s does not answer over SSH, or does not run sudo without a password: %w (--host, --user and --ssh-key reach it; its key is the one in %s, which --known-hosts-line gave; or its sudoers does not let the user run `%s` without a password)", l.at(), err, l.known, ctl)
+		return fmt.Errorf("%s does not answer over SSH, or does not run sudo without a password: %w (--host, --user and --ssh-key reach it, and "+defaultKeyHint+"; its key is the one in %s, which --known-hosts-line gave; or its sudoers does not let the user run `%s` without a password)", l.at(), err, l.known, ctl)
 	}
 	return nil
 }
@@ -234,9 +240,9 @@ func checkLinkKey(key string) error {
 // verb that does takes them.
 func reachFlags(f *pflag.FlagSet, user, key, host, known *string) {
 	f.StringVar(user, "user", "", "the VM's administrator, who logs in over SSH (default: your user name, else sysadmin)")
-	f.StringVar(key, "ssh-key", "", "the administrator's SSH public key file (default: ~/.ssh/id_ed25519.pub, id_ecdsa.pub or id_rsa.pub)")
+	f.StringVar(key, "ssh-key", "", "the administrator's SSH public key file (default: ~/.ssh/id_ecdsa.pub when it is P-384, else id_ed25519.pub, else id_rsa.pub)")
 	f.StringVar(host, "host", "", "the name or address the VM answers at (default: HOSTNAME)")
-	f.StringVar(known, "known-hosts-line", "", "required: the VM's SSH host key as one known_hosts line, HOST KEYTYPE BASE64 — `vm seed --json`'s known_hosts_line until the install retires that one-time key, then `vm host-key --json`'s: that key alone is accepted")
+	f.StringVar(known, "known-hosts-line", "", "required: the VM's SSH host key as one known_hosts line, HOST KEYTYPE BASE64 — `vm seed --json`'s host_keys known_hosts_line until the install retires that one-time key, then `vm host-key --json`'s first: that key alone is accepted")
 }
 
 // exitCoder is an error carrying the exit status of the program that failed (exec's ExitError).

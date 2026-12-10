@@ -39,11 +39,10 @@ type VMSeed struct {
 	// MetaData is the NoCloud meta-data for a hypervisor that builds its own seed ISO beside
 	// user_data: the instance-id and local-hostname, both the VM's host name.
 	MetaData string `json:"meta_data"`
-	// KnownHostsLine is the one-time host key as a known_hosts line, under the name the `vm`
-	// verbs' --known-hosts-line take it by; Fingerprint is its SHA256, as ssh prints it.
-	KnownHostsLine string `json:"known_hosts_line"`
-	Fingerprint    string `json:"fingerprint"`
-	// HostKeyPrivate is the one-time host key, an OpenSSH private key: the VM serves it until its
+	// HostKeys is the one-time host key, one entry of hostKeyTypes' first type, its known_hosts
+	// line under the name the `vm` verbs' --known-hosts-line take it by.
+	HostKeys []HostKey `json:"host_keys"`
+	// HostKeyPrivate is that key, an OpenSSH private key: the VM serves it until its
 	// install and the reboot after it; the caller keeps it secret until then.
 	HostKeyPrivate string `json:"host_key_private"`
 	// Disk is, per platform the registry holds a disk for, the disk image that platform boots.
@@ -350,8 +349,8 @@ func (in *Installer) SeedVM(ctx context.Context, c *VMCreate, so SeedOptions) (*
 		return nil, err
 	}
 	app := in.vmSize().def.gib
-	s := &VMSeed{Format: MachineFormat, Platform: p.Key, StowageVersion: in.R.Manifest.StowageVersion, Capabilities: capabilities(in.R), UserData: string(userData), MetaData: string(MetaData(mach)), KnownHostsLine: seedHostAlias + " " + key.Public,
-		Fingerprint: key.Fingerprint, HostKeyPrivate: string(key.Private), Disk: map[string]SeedDisk{}, AppGiB: app, Waiting: slices.Sorted(slices.Values(waiting)),
+	s := &VMSeed{Format: MachineFormat, Platform: p.Key, StowageVersion: in.R.Manifest.StowageVersion, Capabilities: capabilities(in.R), UserData: string(userData), MetaData: string(MetaData(mach)),
+		HostKeys: hostKeyEntries([]hostPub{key.hostPub}, seedHostAlias), HostKeyPrivate: string(key.Private), Disk: map[string]SeedDisk{}, AppGiB: app, Waiting: slices.Sorted(slices.Values(waiting)),
 		AwaitSecrets: so.AwaitSecrets, AwaitTLS: byo}
 	if given != nil {
 		s.AwaitGiven = slices.Sorted(maps.Keys(given.Inputs))

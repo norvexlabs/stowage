@@ -773,7 +773,7 @@ func vmCommand(r *Release, self string, stdout, stderr io.Writer, terminal func(
 			return printHostKey(stdout, stderr, k, err, hkJSON)
 		},
 	}
-	hostKey.Flags().BoolVar(&hkJSON, "json", false, "print the key as one JSON object (format, public_key, known_hosts_line when the host name can hold one, fingerprint, retired, reason when not, note), a refusal as one too")
+	hostKey.Flags().BoolVar(&hkJSON, "json", false, "print the keys as one JSON object (format, host_keys — each type, public_key, known_hosts_line when the host name can hold one, fingerprint; the P-384 key first — retired, reason when not, note), a refusal as one too")
 	root.AddCommand(hostKey)
 	regLogin := registryLoginCommand(in, &o, stdout, os.Geteuid)
 	dirFlag(regLogin)

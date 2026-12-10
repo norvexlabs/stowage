@@ -54,7 +54,7 @@ runs() {
 # result <file> <done|nothing> [version]: the file, a run's standard output under --json, is one
 # Result: format 1, that result, the release installed after it that version (none: absent).
 result() {
-	jq -se --arg r "$2" --arg v "${3:-}" 'length == 1 and (.[0] | .format == 1 and .result == $r and
+	jq -se --arg r "$2" --arg v "${3:-}" 'length == 1 and (.[0] | .format == 2 and .result == $r and
 		(if $v == "" then has("release") | not else .release.version == $v and .release.revision == 1 end))' "$1" >/dev/null ||
 		{ cat "$1"; fail "$1 is not one Result: $2, release ${3:-none}"; }
 }
@@ -75,7 +75,7 @@ status_json() {
 	shift
 	ctl "$s" k8s status --json >"$1" 2>"$1.log" || { cat "$1.log" "$1"; fail "k8s status --json"; }
 	rev=$(helm history notes -n "$NS" --output json | jq 'map(.revision) | max')
-	jq -se --arg v "$2" --arg p "$3" --arg i "$installer" --argjson rev "$rev" 'length == 1 and (.[0] | .format == 1 and .name == "notes" and
+	jq -se --arg v "$2" --arg p "$3" --arg i "$installer" --argjson rev "$rev" 'length == 1 and (.[0] | .format == 2 and .name == "notes" and
 		.installed.version == $v and .installed.revision == 1 and (.installed.installer | test($i)) and
 		(if $p == "null" then .previous == null else .previous.version == $p and .previous.revision == 1 and (.previous.installer | test($i)) end) and
 		(.inputs | type == "array" and index("ADMIN_EMAIL") != null and all(.[]; test("^[A-Z][A-Z0-9_]*$"))) and
@@ -109,11 +109,11 @@ installer v1.sh
 # The machine interface before any install: describe reads the release the installer carries;
 # k8s status finds no release: its refusal one object on standard output, absent.
 ctl v1.sh describe --json >"$WORK/describe.json" 2>"$WORK/describe.log" || { cat "$WORK/describe.log"; fail "describe --json"; }
-jq -se 'length == 1 and (.[0] | .format == 1 and .name == "notes" and .release == {version: "1.0.0", revision: 1} and (.shapes | index("kubernetes") != null) and
+jq -se 'length == 1 and (.[0] | .format == 2 and .name == "notes" and .release == {version: "1.0.0", revision: 1} and (.shapes | index("kubernetes") != null) and
 	(.inputs | map(.key) | index("ADMIN_EMAIL") != null) and all(.inputs[]; if .secret then has("default") | not else has("default") end))' "$WORK/describe.json" >/dev/null ||
 	{ cat "$WORK/describe.json"; fail "describe --json does not describe 1.0.0 for Kubernetes"; }
 rc=0; ctl v1.sh k8s status --json >"$WORK/status0.json" 2>"$WORK/status0.log" || rc=$?
-[[ $rc == 3 ]] && grep -qF 'no release notes in notes' "$WORK/status0.log" && jq -se 'length == 1 and .[0].format == 1 and .[0].refused.absent == true and ((.[0].refused.reason + " " + (.[0].refused.fix // "")) | contains("no release notes in notes") and contains("notes-stow k8s install --namespace notes --release notes"))' "$WORK/status0.json" >/dev/null ||
+[[ $rc == 3 ]] && grep -qF 'no release notes in notes' "$WORK/status0.log" && jq -se 'length == 1 and .[0].format == 2 and .[0].refused.absent == true and ((.[0].refused.reason + " " + (.[0].refused.fix // "")) | contains("no release notes in notes") and contains("notes-stow k8s install --namespace notes --release notes"))' "$WORK/status0.json" >/dev/null ||
 	{ cat "$WORK/status0.log" "$WORK/status0.json"; fail "k8s status --json before the install exited $rc, not 3 with its refusal ('no release notes in notes', absent, the k8s install as its fix) one object on standard output"; }
 # The install, under --json: its Result alone on standard output, its text on standard error.
 ctl v1.sh k8s install --no-input --set ADMIN_EMAIL=admin@notes.test --timeout 3m --json >"$WORK/install.json" 2>"$WORK/install.log" ||

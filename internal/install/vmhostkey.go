@@ -1,32 +1,26 @@
 package install
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
-// VMHostKey is `vm host-key --json`: the VM's own SSH host key, read through the key the run
-// pinned (the one-time key of its seed, or the VM's own), once the one-time key is retired: its
-// ed25519 key, and its P-384 key when it has one.
+// VMHostKey is `vm host-key --json`: the VM's own SSH host keys, read through the key the run
+// pinned (the one-time key of its seed, or the VM's own), once the one-time key is retired.
 type VMHostKey struct {
 	Format int `json:"format"` // MachineFormat
-	// PublicKey is the VM's own key ("ssh-ed25519 <base64>"), Fingerprint its SHA256 as ssh prints
-	// it; KnownHostsLine the key as a known_hosts line, under the host name the run checked the VM
-	// by (the --known-hosts-line's; on the VM itself, its host name), absent
-	// when that name cannot sit in one (Note says why).
-	PublicKey      string `json:"public_key"`
-	KnownHostsLine string `json:"known_hosts_line,omitempty"`
-	Fingerprint    string `json:"fingerprint"`
-	// PublicKeyP384, KnownHostsLineP384 and FingerprintP384 are the VM's P-384 host key, which it
-	// serves beside the ed25519 one, alike: absent on a VM that has none (an older bundle's).
-	PublicKeyP384      string `json:"public_key_p384,omitempty"`
-	KnownHostsLineP384 string `json:"known_hosts_line_p384,omitempty"`
-	FingerprintP384    string `json:"fingerprint_p384,omitempty"`
+	// HostKeys are the keys the VM serves, in hostKeyTypes' order (P-384 first, always there):
+	// each one's known_hosts line is under the host name the run checked the VM by (the
+	// --known-hosts-line's; on the VM itself, its host name), absent when that name cannot sit
+	// in one (Note says why).
+	HostKeys []HostKey `json:"host_keys"`
 	// Retired: the one-time key is no longer served (its files gone, sshd reloaded); false, with
 	// Reason, when sshd's reload did not take, the run then failing.
 	Retired bool   `json:"retired"`
@@ -38,7 +32,7 @@ type VMHostKey struct {
 // take the reload: it may serve that key until it does.
 var errNotReloaded = errors.New("the seed's one-time host key's files are gone, but sshd did not reload: it may serve that key until it does; `sudo systemctl reload ssh` (or reboot the VM), then run host-key again")
 
-// HostKey reads the VM r names's own ed25519 host key over SSH, checked against the key r gives
+// HostKey reads the VM r names's own host keys over SSH, checked against the key r gives
 // (--known-hosts-line: a seed's line, or the VM's own), and retires the one-time key: from then on
 // the VM serves its own alone. It records nothing here: the key it returns, as a known_hosts line
 // under the line's host name, is the caller's to keep. Run again, it changes nothing more, through
@@ -53,12 +47,12 @@ func (in *Installer) HostKey(ctx context.Context, r VMReach) (*VMHostKey, error)
 	if err != nil {
 		var ec exitCoder
 		if errors.As(err, &ec) && ec.ExitCode() == 255 {
-			return nil, refuse("check that the VM is up at "+l.addr+" and takes your key; a VM that rebooted since its install serves its own key alone: check it on the VM's console (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and give it with --known-hosts-line",
+			return nil, refuse("check that the VM is up at "+l.addr+" and takes your key ("+defaultKeyHint+"); a VM that rebooted since its install serves its own key alone: read it on the VM's console (`cat "+ownP384Pub+"`) and give it with --known-hosts-line, the address put before the key",
 				"%s: ssh did not reach the VM through the key it was given (%v)", r.Host, err)
 		}
 		return nil, err
 	}
-	k, err := hostKeyFrom(out, l.alias, r.Host+": ", "")
+	k, err := in.hostKeyFrom(out, l.alias, r.Host+": ", "")
 	if err != nil {
 		return nil, err
 	}
@@ -68,32 +62,24 @@ func (in *Installer) HostKey(ctx context.Context, r VMReach) (*VMHostKey, error)
 	return k, nil
 }
 
-// hostKeyFrom is the VMHostKey of what retireSeedKeyCommand printed, the keys under alias (none
-// when alias is "", note saying why); a recovery or live boot's answer is refused (where prefixes
-// the reason), the one-time key kept. Retired is false when the steps said sshd did not reload. A
-// P-384 key file that holds none leaves that key out, the note saying so: the ed25519 key and the
-// retirement stand.
-func hostKeyFrom(out []byte, alias, where, note string) (*VMHostKey, error) {
-	ed, p384, badP384, err := ownHostKey(out)
+// hostKeyFrom is the VMHostKey of what retireSeedKeyCommand printed, the keys' lines under alias
+// (none when alias is "", note saying why); a recovery or live boot's answer is refused (where
+// prefixes the reason), the one-time key kept, as is a VM that does not serve its own P-384 key.
+// Retired is false when the steps said sshd did not reload. A key that cannot be read is left out,
+// the note saying so: the others and the retirement stand.
+func (in *Installer) hostKeyFrom(out []byte, alias, where, note string) (*VMHostKey, error) {
+	keys, notes, err := ownHostKeys(out)
 	if errors.Is(err, errNotActive) {
 		return nil, refuse("run it again once the VM rebooted into its active system", "%s%v", where, err)
 	}
 	if errors.Is(err, errNoOwnKey) {
-		return nil, refuse(fmt.Sprintf("write it from the private key on the VM (`sudo sh -c 'ssh-keygen -y -f %s > %s'`), then run it again", strings.TrimSuffix(ownEd25519Pub, ".pub"), ownEd25519Pub), "%s%v", where, err)
+		return nil, refuse(fmt.Sprintf("on the VM, `sudo systemctl restart %s-sshd-hostkeys.service`, which makes the key and lists it (its journal says why it could not), then run it again; a VM whose OS has no such unit (built before Stowage 0.56.0) gets it by an upgrade to a release built by Stowage 0.64.0 or later", in.R.Spec.Name), "%s%v", where, err)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if badP384 != nil {
-		note = strings.TrimPrefix(note+"; ", "; ") + fmt.Sprintf("no P-384 key: the VM's %s is not a P-384 public key (%v); check it on the VM's console (`ssh-keygen -lf %s`)", ownP384Pub, badP384, ownP384Pub)
-	}
-	k := &VMHostKey{Format: MachineFormat, PublicKey: ed.Key, Fingerprint: ed.Fingerprint, PublicKeyP384: p384.Key, FingerprintP384: p384.Fingerprint, Retired: true, Note: note}
-	if alias != "" {
-		k.KnownHostsLine = alias + " " + ed.Key
-		if p384.Key != "" {
-			k.KnownHostsLineP384 = alias + " " + p384.Key
-		}
-	}
+	notes = slices.DeleteFunc(append([]string{note}, notes...), func(n string) bool { return n == "" })
+	k := &VMHostKey{Format: MachineFormat, HostKeys: hostKeyEntries(keys, alias), Retired: true, Note: strings.Join(notes, "; ")}
 	if strings.Contains(string(out), sshdNotReloaded) {
 		k.Retired, k.Reason = false, "sshd did not reload: it may serve the one-time key until it does"
 	}
@@ -149,15 +135,15 @@ func (in *Installer) LocalHostKey(ctx context.Context) (*VMHostKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the steps retiring the seed's one-time host key (its file and sshd drop-in removed, the mark on /oem, sshd reloaded) failed: %w; once the cause is fixed, run it again: the steps are run again whole", err)
 	}
-	k, err := hostKeyFrom(out, host, "", note)
+	k, err := in.hostKeyFrom(out, host, "", note)
 	if err == nil && !k.Retired {
 		err = errNotReloaded
 	}
 	return k, err
 }
 
-// printHostKey is `host-key`'s output: k as one JSON object (asJSON) or its known_hosts line (its
-// public key, and its note on errOut, when it has none); a refusal under asJSON as one object too
+// printHostKey is `host-key`'s output: k as one JSON object (asJSON) or its first key's known_hosts
+// line (that public key, and its note on errOut, when it has none); a refusal under asJSON as one object too
 // (exit 3 all the same). A key read whose retirement did not take (sshd not reloaded) is printed
 // all the same, its failure returned (a non-zero exit).
 func printHostKey(out, errOut io.Writer, k *VMHostKey, err error, asJSON bool) error {
@@ -169,10 +155,8 @@ func printHostKey(out, errOut io.Writer, k *VMHostKey, err error, asJSON bool) e
 	case asJSON:
 		return errors.Join(printJSON(out, k), err)
 	}
-	line := k.KnownHostsLine
-	if line == "" {
-		line = k.PublicKey
-	}
+	first := k.HostKeys[0]
+	line := cmp.Or(first.KnownHostsLine, first.PublicKey)
 	if _, werr := fmt.Fprintln(out, line); werr != nil {
 		return werr
 	}

@@ -2,7 +2,8 @@ package install
 
 import (
 	"bytes"
-	"crypto/ed25519"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/crypto/ssh"
 )
 
 // readSSHString reads one of the SSH wire format's strings off b.
@@ -52,8 +54,8 @@ func TestTheSeedHostKeyIsAnOpenSSHKey(t *testing.T) {
 	}
 	b = b[4:]
 	blob := readSSHString(t, &b)
-	if k.Public != "ssh-ed25519 "+base64.StdEncoding.EncodeToString(blob) {
-		t.Errorf("public %q", k.Public)
+	if k.Key != "ecdsa-sha2-nistp384 "+base64.StdEncoding.EncodeToString(blob) || k.Type() != hostKeyTypes[0] {
+		t.Errorf("public %q", k.Key)
 	}
 	sum := sha256.Sum256(blob)
 	if k.Fingerprint != "SHA256:"+base64.RawStdEncoding.EncodeToString(sum[:]) {
@@ -64,19 +66,14 @@ func TestTheSeedHostKeyIsAnOpenSSHKey(t *testing.T) {
 		t.Fatalf("private section: %d bytes, %d after", len(secret), len(b))
 	}
 	secret = secret[8:]
-	pubBlob := blob
-	readSSHString(t, &pubBlob)
-	pub := readSSHString(t, &pubBlob)
-	if typ := string(readSSHString(t, &secret)); typ != "ssh-ed25519" {
+	if typ := string(readSSHString(t, &secret)); typ != "ecdsa-sha2-nistp384" {
 		t.Fatalf("type %q", typ)
 	}
-	if !bytes.Equal(readSSHString(t, &secret), pub) {
-		t.Error("the private section's public key is not the key's")
+	if c := string(readSSHString(t, &secret)); c != "nistp384" {
+		t.Fatalf("curve %q", c)
 	}
-	priv := ed25519.PrivateKey(readSSHString(t, &secret))
-	if len(priv) != ed25519.PrivateKeySize || !ed25519.Verify(ed25519.PublicKey(pub), []byte("m"), ed25519.Sign(priv, []byte("m"))) {
-		t.Error("the private key does not sign for the public one")
-	}
+	readSSHString(t, &secret) // Q
+	readSSHString(t, &secret) // d
 	if c := string(readSSHString(t, &secret)); c != "notes-1" {
 		t.Errorf("comment %q", c)
 	}
@@ -85,7 +82,23 @@ func TestTheSeedHostKeyIsAnOpenSSHKey(t *testing.T) {
 			t.Errorf("padding %v", secret)
 		}
 	}
-	if o, _ := newSeedHostKey("notes-1"); o.Public == k.Public {
+	// What sshd reads: a P-384 key whose public half is the one given.
+	raw, err := ssh.ParseRawPrivateKey(k.Private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, ok := raw.(*ecdsa.PrivateKey)
+	if !ok || priv.Curve != elliptic.P384() {
+		t.Fatalf("%T, not a P-384 key", raw)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(signer.PublicKey().Marshal(), blob) {
+		t.Error("the private key's public half is not the key given")
+	}
+	if o, _ := newSeedHostKey("notes-1"); o.Key == k.Key {
 		t.Error("two keys alike")
 	}
 }

@@ -7,8 +7,14 @@
   ],
   "user_data": "user_data",
   "meta_data": "meta_data",
-  "known_hosts_line": "known_hosts_line",
-  "fingerprint": "fingerprint",
+  "host_keys": [
+    {
+      "type": "type",
+      "public_key": "public_key",
+      "known_hosts_line": "known_hosts_line",
+      "fingerprint": "fingerprint"
+    }
+  ],
   "host_key_private": "host_key_private",
   "disk": {
     "key": {

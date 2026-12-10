@@ -40,7 +40,7 @@ sudo <short>-stow install [--channel C] [--set KEY=VALUE]… [--set-file KEY=PAT
 <short>-stow secrets rotate KEY [--yes] [--no-input] [--accessible]   # a secret with replace: true, in one pass, confirmed first
 <short>-stow secrets set KEY [--accessible] < value   # a secret with settable: true
 <short>-stow secrets show KEY   # a settable secret's value, on a terminal only (the operator's socket)
-<short>-stow host-key [--json]   # as root: this VM's own SSH host key, the seed's one-time key retired
+<short>-stow host-key [--json]   # as root: this VM's own SSH host keys (P-384 first), the seed's one-time key retired
 <short>-stow network [--json]          # the address, gateway and DNS servers, what sets them, a change awaiting confirmation
 <short>-stow tune [--check]           # how the VM's network settings differ from what its boot tuning wants (the stack's profile); --check exits non-zero
 <short>-stow network set --mode dhcp|static [--address A/P] [--gateway G] [--ipv6 [--address6 A/P] [--gateway6 G]] [--dns D,…] [--revert-secs N | --no-revert]

@@ -2596,7 +2596,7 @@ func TestTheHostKeysScriptMakesAP384KeyOnceAndListsTheKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if out, err := sh(false); err != nil || list() != "ssh_host_ed25519_key ssh_host_rsa_key ssh_host_ecdsa384_key" {
+	if out, err := sh(false); err != nil || list() != "ssh_host_ecdsa384_key ssh_host_ed25519_key ssh_host_rsa_key" {
 		t.Fatalf("made: %q %v, list %q", out, err, list())
 	}
 	leftovers()
@@ -2608,7 +2608,7 @@ func TestTheHostKeysScriptMakesAP384KeyOnceAndListsTheKeys(t *testing.T) {
 		t.Errorf("the private key: %v %v", st, err)
 	}
 	private, _ := os.ReadFile(key)
-	// Run again, or its public half lost: the same key; a P-256 key there is listed too.
+	// Run again, or its public half lost: the same key; a P-256 key there is never listed.
 	if err := os.Remove(key + ".pub"); err != nil {
 		t.Fatal(err)
 	}
@@ -2617,7 +2617,7 @@ func TestTheHostKeysScriptMakesAP384KeyOnceAndListsTheKeys(t *testing.T) {
 	}
 	own("ssh_host_ecdsa_key")
 	for range 2 {
-		if out, err := sh(false); err != nil || list() != "ssh_host_ed25519_key ssh_host_ecdsa_key ssh_host_rsa_key ssh_host_ecdsa384_key" {
+		if out, err := sh(false); err != nil || list() != "ssh_host_ecdsa384_key ssh_host_ed25519_key ssh_host_rsa_key" {
 			t.Errorf("again: %q %v, list %q", out, err, list())
 		}
 		again, _ := os.ReadFile(key)
@@ -2638,7 +2638,7 @@ func TestTheHostKeysScriptMakesAP384KeyOnceAndListsTheKeys(t *testing.T) {
 		t.Errorf("the stale public half stays: %q %v", fp2, err)
 	}
 	// A key that exists is never made again, even when ssh-keygen cannot make one.
-	if out, err := sh(true); err != nil || list() != "ssh_host_ed25519_key ssh_host_ecdsa_key ssh_host_rsa_key ssh_host_ecdsa384_key" {
+	if out, err := sh(true); err != nil || list() != "ssh_host_ecdsa384_key ssh_host_ed25519_key ssh_host_rsa_key" {
 		t.Errorf("kept: %q %v, list %q", out, err, list())
 	}
 	// ssh-keygen cannot run at all: no key is read, so none is listed (sshd's defaults), the key
@@ -2653,7 +2653,7 @@ func TestTheHostKeysScriptMakesAP384KeyOnceAndListsTheKeys(t *testing.T) {
 	if err := os.WriteFile(key, []byte("not a key\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := sh(false); err == nil || list() != "ssh_host_ed25519_key ssh_host_ecdsa_key ssh_host_rsa_key" {
+	if out, err := sh(false); err == nil || list() != "ssh_host_ed25519_key ssh_host_rsa_key" {
 		t.Errorf("unreadable: %q %v, list %q", out, err, list())
 	}
 	if again, _ := os.ReadFile(key); string(again) != "not a key\n" {
@@ -2664,7 +2664,7 @@ func TestTheHostKeysScriptMakesAP384KeyOnceAndListsTheKeys(t *testing.T) {
 	if err := os.Remove(key); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := sh(true); err == nil || list() != "ssh_host_ed25519_key ssh_host_ecdsa_key ssh_host_rsa_key" {
+	if out, err := sh(true); err == nil || list() != "ssh_host_ed25519_key ssh_host_rsa_key" {
 		t.Errorf("not made: %q %v, list %q", out, err, list())
 	}
 	leftovers()

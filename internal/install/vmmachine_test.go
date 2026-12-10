@@ -109,7 +109,7 @@ func TestVMStatusJSON(t *testing.T) {
 	}
 	var st Status
 	strictJSON(t, out, &st)
-	if !strings.HasPrefix(out, "{\n  \"format\": 1,\n") || st.Installed == nil || *st.Installed != (Version{"1.0.0", 1}) ||
+	if !strings.HasPrefix(out, "{\n  \"format\": 2,\n") || st.Installed == nil || *st.Installed != (Version{"1.0.0", 1}) ||
 		st.Previous != nil || !strings.Contains(out, `"previous": null`) || st.Inputs == nil || !slices.Equal(*st.Inputs, []string{"ACCESS_TOKEN", "ADMIN_EMAIL"}) {
 		t.Errorf("%+v\n%s", st, out)
 	}
@@ -501,7 +501,7 @@ func TestVMSeed(t *testing.T) {
 		t.Errorf("a secret input in the seed:\n%s", raw)
 	}
 	st, cc := cloudSettings(t, s.UserData)
-	if s.Format != 1 || s.Platform != "truenas" || st.Channel != "beta" || st.AwaitSecrets || st.Inputs["ADMIN_EMAIL"] != "admin@example.org" || st.Inputs["ACCESS_TOKEN"] != "" {
+	if s.Format != MachineFormat || s.Platform != "truenas" || st.Channel != "beta" || st.AwaitSecrets || st.Inputs["ADMIN_EMAIL"] != "admin@example.org" || st.Inputs["ACCESS_TOKEN"] != "" {
 		t.Errorf("%+v\n%+v", s, st)
 	}
 	// The key the cloud-config carries is the one the line and the fingerprint name.
@@ -517,9 +517,14 @@ func TestVMSeed(t *testing.T) {
 	if err != nil || !carried {
 		t.Fatalf("%v; carried %t", err, carried)
 	}
-	_, hosts, pub, _, _, err := ssh.ParseKnownHosts([]byte(s.KnownHostsLine))
-	if err != nil || !slices.Equal(hosts, []string{seedHostAlias}) || !bytes.Equal(pub.Marshal(), priv.PublicKey().Marshal()) || s.Fingerprint != ssh.FingerprintSHA256(pub) {
-		t.Errorf("%v %v %q", err, hosts, s.Fingerprint)
+	if len(s.HostKeys) != 1 {
+		t.Fatalf("host keys %+v", s.HostKeys)
+	}
+	hk := s.HostKeys[0]
+	_, hosts, pub, _, _, err := ssh.ParseKnownHosts([]byte(hk.KnownHostsLine))
+	if err != nil || !slices.Equal(hosts, []string{seedHostAlias}) || !bytes.Equal(pub.Marshal(), priv.PublicKey().Marshal()) || hk.Fingerprint != ssh.FingerprintSHA256(pub) ||
+		hk.Type != ssh.KeyAlgoECDSA384 || pub.Type() != hk.Type || hk.KnownHostsLine != seedHostAlias+" "+hk.PublicKey {
+		t.Errorf("%v %v %+v", err, hosts, hk)
 	}
 	// Every platform the registry holds a disk for, by digest: qcow2 where it boots it, raw on EC2.
 	for p, f := range map[string]string{"truenas": "qcow2", "proxmox": "qcow2", "libvirt": "qcow2", "scaleway": "qcow2", "aws": "raw"} {

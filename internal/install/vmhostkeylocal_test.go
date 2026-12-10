@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -59,16 +61,20 @@ func localHostKeyInstaller(t *testing.T, host *hostKeyHost) *Installer {
 // name, fails naming what.
 func TestHostKeyOnTheVM(t *testing.T) {
 	t.Parallel()
-	host := &hostKeyHost{out: []byte("ssh-ed25519 " + testHostKeyBlob + " root@notes\n")}
+	ed, p384 := "ssh-ed25519 "+testHostKeyBlob, "ecdsa-sha2-nistp384 "+testP384Blob
+	host := &hostKeyHost{out: []byte(ed + " root@notes\n" + p384 + " \n")}
 	in := localHostKeyInstaller(t, host)
 	in.O.Hostname = func() (string, error) { return "Notes-1.", nil } // as ssh matches it
 	k, err := in.LocalHostKey(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, _ := parseHostPub("ssh-ed25519", testHostKeyBlob)
-	if k.Format != MachineFormat || k.KnownHostsLine != "notes-1 ssh-ed25519 "+testHostKeyBlob || k.PublicKey != "ssh-ed25519 "+testHostKeyBlob || k.Fingerprint != want.Fingerprint || !k.Retired || k.Note != "" ||
-		k.PublicKeyP384 != "" || k.KnownHostsLineP384 != "" || k.FingerprintP384 != "" {
+	edPub, _ := parseHostPub("ssh-ed25519", testHostKeyBlob)
+	want := []HostKey{
+		{Type: "ecdsa-sha2-nistp384", PublicKey: p384, KnownHostsLine: "notes-1 " + p384, Fingerprint: testP384Fingerprint},
+		{Type: "ssh-ed25519", PublicKey: ed, KnownHostsLine: "notes-1 " + ed, Fingerprint: edPub.Fingerprint},
+	}
+	if k.Format != MachineFormat || !reflect.DeepEqual(k.HostKeys, want) || !k.Retired || k.Note != "" {
 		t.Errorf("%+v", k)
 	}
 	if len(host.ran) != 1 || host.ran[0] != "sh -s <<< "+strings.Join(in.retireSeedKeyCommand(false, in.O.cos()), " ")+"\n" || strings.Contains(host.ran[0], "sudo") {
@@ -76,13 +82,6 @@ func TestHostKeyOnTheVM(t *testing.T) {
 	}
 	if over := strings.Join(in.retireSeedKeyCommand(true, "/run/cos"), " "); strings.Count(over, "sudo ") != 3 || !strings.Contains(over, retireStepsChecked("notes", true)) {
 		t.Errorf("over SSH: %s", over)
-	}
-	// A VM whose bundle made a P-384 key beside it: that key too, under the same name.
-	host.out = []byte("ssh-ed25519 " + testHostKeyBlob + " root@notes\n\necdsa-sha2-nistp384 " + testP384Blob + " \n")
-	k, err = in.LocalHostKey(context.Background())
-	if err != nil || k.PublicKey != "ssh-ed25519 "+testHostKeyBlob || k.PublicKeyP384 != "ecdsa-sha2-nistp384 "+testP384Blob ||
-		k.KnownHostsLineP384 != "notes-1 ecdsa-sha2-nistp384 "+testP384Blob || k.FingerprintP384 != testP384Fingerprint || k.Note != "" || !k.Retired {
-		t.Errorf("P-384: %+v %v", k, err)
 	}
 	// The steps' own check of the boot (it changed since): refused, nothing retired.
 	host.out = []byte(recoveryMark + "\n")
@@ -95,12 +94,12 @@ func TestHostKeyOnTheVM(t *testing.T) {
 	}
 	host.err = nil
 	// sshd not reloaded: the key printed, not retired, the run failing naming the fix.
-	host.out = []byte("ssh-ed25519 " + testHostKeyBlob + " root@notes\n" + sshdNotReloaded + "\n")
+	host.out = []byte(p384 + "\n" + sshdNotReloaded + "\n")
 	k, err = in.LocalHostKey(context.Background())
-	if !errors.Is(err, errNotReloaded) || isRefused(err) || k == nil || k.Retired || k.Reason == "" || k.PublicKey != "ssh-ed25519 "+testHostKeyBlob || !strings.Contains(err.Error(), "sudo systemctl reload ssh") {
+	if !errors.Is(err, errNotReloaded) || isRefused(err) || k == nil || k.Retired || k.Reason == "" || len(k.HostKeys) != 1 || k.HostKeys[0].PublicKey != p384 || !strings.Contains(err.Error(), "sudo systemctl reload ssh") {
 		t.Errorf("not reloaded: %+v %v", k, err)
 	}
-	host.out = []byte("ssh-ed25519 " + testHostKeyBlob + " root@notes\n")
+	host.out = []byte(p384 + "\n" + ed + "\n")
 	// A host name no known_hosts line can hold: the key and its retirement all the same, no line,
 	// a note saying why.
 	for _, h := range []func() (string, error){
@@ -113,7 +112,7 @@ func TestHostKeyOnTheVM(t *testing.T) {
 	} {
 		in.O.Hostname = h
 		k, err := in.LocalHostKey(context.Background())
-		if err != nil || k.KnownHostsLine != "" || k.PublicKey != "ssh-ed25519 "+testHostKeyBlob || !k.Retired || !strings.Contains(k.Note, "no known_hosts line: the VM's host name cannot sit in one") {
+		if err != nil || len(k.HostKeys) != 2 || k.HostKeys[0].KnownHostsLine != "" || k.HostKeys[1].KnownHostsLine != "" || k.HostKeys[0].PublicKey != p384 || !k.Retired || !strings.Contains(k.Note, "no known_hosts line: the VM's host name cannot sit in one") {
 			t.Errorf("host name: %+v %v", k, err)
 		}
 	}
@@ -155,14 +154,18 @@ func fixOf(err error) string {
 // host-key prints the line, or under --json the key or its refusal as one object.
 func TestHostKeyOutput(t *testing.T) {
 	t.Parallel()
-	k := &VMHostKey{Format: MachineFormat, KnownHostsLine: "notes-1 ssh-ed25519 AAAA", Fingerprint: "SHA256:x"}
+	k := &VMHostKey{Format: MachineFormat, HostKeys: []HostKey{
+		{Type: "ecdsa-sha2-nistp384", PublicKey: "ecdsa-sha2-nistp384 BBBB", KnownHostsLine: "notes-1 ecdsa-sha2-nistp384 BBBB", Fingerprint: "SHA256:y"},
+		{Type: "ssh-ed25519", PublicKey: "ssh-ed25519 AAAA", KnownHostsLine: "notes-1 ssh-ed25519 AAAA", Fingerprint: "SHA256:x"},
+	}}
 	var out bytes.Buffer
-	if err := printHostKey(&out, nil, k, nil, false); err != nil || out.String() != "notes-1 ssh-ed25519 AAAA\n" {
+	if err := printHostKey(&out, nil, k, nil, false); err != nil || out.String() != "notes-1 ecdsa-sha2-nistp384 BBBB\n" {
 		t.Errorf("text: %q %v", out.String(), err)
 	}
 	out.Reset()
 	var got VMHostKey
-	if err := printHostKey(&out, nil, k, nil, true); err != nil || json.Unmarshal(out.Bytes(), &got) != nil || got != *k {
+	if err := printHostKey(&out, nil, k, nil, true); err != nil || json.Unmarshal(out.Bytes(), &got) != nil || !reflect.DeepEqual(got, *k) ||
+		!strings.Contains(out.String(), `"host_keys": [`) || !strings.Contains(out.String(), `"type": "ecdsa-sha2-nistp384"`) {
 		t.Errorf("json: %q %v", out.String(), err)
 	}
 	refused := refuse("run it again once the VM rebooted into its active system", "the VM answers from its recovery or live system")
@@ -178,12 +181,12 @@ func TestHostKeyOutput(t *testing.T) {
 	// No line: the public key, the note on the other stream; not retired: printed, and failing.
 	var errOut bytes.Buffer
 	out.Reset()
-	nl := &VMHostKey{Format: MachineFormat, PublicKey: "ssh-ed25519 AAAA", Fingerprint: "SHA256:x", Retired: true, Note: "no known_hosts line: …"}
-	if err := printHostKey(&out, &errOut, nl, nil, false); err != nil || out.String() != "ssh-ed25519 AAAA\n" || errOut.String() != "note: no known_hosts line: …\n" {
+	nl := &VMHostKey{Format: MachineFormat, HostKeys: []HostKey{{Type: "ecdsa-sha2-nistp384", PublicKey: "ecdsa-sha2-nistp384 BBBB", Fingerprint: "SHA256:y"}}, Retired: true, Note: "no known_hosts line: …"}
+	if err := printHostKey(&out, &errOut, nl, nil, false); err != nil || out.String() != "ecdsa-sha2-nistp384 BBBB\n" || errOut.String() != "note: no known_hosts line: …\n" {
 		t.Errorf("no line: %q %q %v", out.String(), errOut.String(), err)
 	}
 	out.Reset()
-	nr := &VMHostKey{Format: MachineFormat, PublicKey: "ssh-ed25519 AAAA", Fingerprint: "SHA256:x", Reason: "sshd did not reload"}
+	nr := &VMHostKey{Format: MachineFormat, HostKeys: []HostKey{{Type: "ecdsa-sha2-nistp384", PublicKey: "ecdsa-sha2-nistp384 BBBB", Fingerprint: "SHA256:y"}}, Reason: "sshd did not reload"}
 	got = VMHostKey{}
 	if err := printHostKey(&out, nil, nr, errNotReloaded, true); !errors.Is(err, errNotReloaded) || json.Unmarshal(out.Bytes(), &got) != nil || got.Retired || got.Reason == "" {
 		t.Errorf("not retired, json: %q %v", out.String(), err)
@@ -193,41 +196,47 @@ func TestHostKeyOutput(t *testing.T) {
 	}
 }
 
-// The P-384 key is read from its own line after the ed25519 one, when there is one; a line that
-// holds no P-384 key leaves it out, a note saying why, the ed25519 key and the retirement standing.
-func TestTheP384HostKeyIsReadWhenThere(t *testing.T) {
+// The keys are read one per line and listed in hostKeyTypes' order, a type it does not name last; a
+// line that is no key is left out, a note saying why; a P-384 key must be there.
+func TestTheHostKeysAreListedInPreferenceOrder(t *testing.T) {
 	t.Parallel()
-	ed := "ssh-ed25519 " + testHostKeyBlob + " root@notes\n"
+	r, _ := testInstallerWith(t, "1.0.0", nil)
+	in := &Installer{R: r}
+	ed, p384, p256 := "ssh-ed25519 "+testHostKeyBlob, "ecdsa-sha2-nistp384 "+testP384Blob, "ecdsa-sha2-nistp256 "+testP256Blob
 	for _, c := range []struct {
-		name, out, p384, note string
+		name, out string
+		types     []string
+		note      string
 	}{
-		{"none", ed, "", ""},
-		{"none, sshd not reloaded", ed + "\n" + sshdNotReloaded + "\n", "", ""},
-		{"there", ed + "\necdsa-sha2-nistp384 " + testP384Blob + " \n", "ecdsa-sha2-nistp384 " + testP384Blob, ""},
-		{"there, sshd not reloaded", ed + "\necdsa-sha2-nistp384 " + testP384Blob + "\n" + sshdNotReloaded + "\n", "ecdsa-sha2-nistp384 " + testP384Blob, ""},
-		{"a P-256 key", ed + "\necdsa-sha2-nistp384 " + testP256Blob + "\n", "", `encoded type "ecdsa-sha2-nistp256"`},
-		{"no key", ed + "\necdsa-sha2-nistp384\n", "", `it holds "ecdsa-sha2-nistp384"`},
-		{"another type", ed + "\necdsa-sha2-nistp256 " + testP256Blob + "\n", "", `it holds "ecdsa-sha2-nistp256 `},
-		{"other text", ed + "\n\nnot a key\n" + sshdNotReloaded + "\n", "", `it holds "not a key"`},
-		{"not base64", ed + "\necdsa-sha2-nistp384 !!\n", "", "no P-384 key: the VM's /etc/ssh/ssh_host_ecdsa384_key.pub is not a P-384 public key"},
+		{"P-384 alone", p384 + "\n", []string{"ecdsa-sha2-nistp384"}, ""},
+		{"listed after the others", p256 + "\n" + ed + " root@x\n\n" + p384 + "\n", []string{"ecdsa-sha2-nistp384", "ssh-ed25519", "ecdsa-sha2-nistp256"}, ""},
+		{"sshd not reloaded", ed + "\n" + p384 + "\n" + sshdNotReloaded + "\n", []string{"ecdsa-sha2-nistp384", "ssh-ed25519"}, ""},
+		{"a file unread", unreadableMark + " /etc/ssh/ssh_host_rsa_key\n" + p384 + "\n", []string{"ecdsa-sha2-nistp384"}, "sshd serves /etc/ssh/ssh_host_rsa_key, whose public half is empty or cannot be read: not listed"},
+		{"other text", "not a key\n" + p384 + "\n", []string{"ecdsa-sha2-nistp384"}, `a host key sshd serves is not a public key ("not a key")`},
+		{"a type alone", "ssh-ed25519\n" + p384 + "\n", []string{"ecdsa-sha2-nistp384"}, `is not a public key ("ssh-ed25519")`},
+		{"a blob of another type", "ssh-ed25519 " + testP384Blob + "\n" + p384 + "\n", []string{"ecdsa-sha2-nistp384"}, "is not a public key"},
 	} {
-		k, err := hostKeyFrom([]byte(c.out), "notes-1", "", "")
-		if err != nil || k.PublicKey != "ssh-ed25519 "+testHostKeyBlob || k.PublicKeyP384 != c.p384 || (c.p384 == "") != (k.KnownHostsLineP384 == "" && k.FingerprintP384 == "") ||
-			(c.note == "") != (k.Note == "") || !strings.Contains(k.Note, c.note) || k.Retired == strings.Contains(c.out, sshdNotReloaded) {
+		k, err := in.hostKeyFrom([]byte(c.out), "notes-1", "", "")
+		var types []string
+		if k != nil {
+			for _, e := range k.HostKeys {
+				types = append(types, e.Type)
+			}
+		}
+		if err != nil || !slices.Equal(types, c.types) || (c.note == "") != (k.Note == "") || !strings.Contains(k.Note, c.note) || k.Retired == strings.Contains(c.out, sshdNotReloaded) {
 			t.Errorf("%s: %+v %v", c.name, k, err)
 		}
 	}
 	// The note joins one the host name gave.
-	k, err := hostKeyFrom([]byte(ed+"\necdsa-sha2-nistp384\n"), "", "", "no known_hosts line: x")
-	if err != nil || k.Note != "no known_hosts line: x; no P-384 key: the VM's "+ownP384Pub+" is not a P-384 public key (it holds \"ecdsa-sha2-nistp384\"); check it on the VM's console (`ssh-keygen -lf "+ownP384Pub+"`)" || k.KnownHostsLineP384 != "" {
+	k, err := in.hostKeyFrom([]byte("x\n"+p384+"\n"), "", "", "no known_hosts line: x")
+	if err != nil || k.Note != `no known_hosts line: x; a host key sshd serves is not a public key ("x"): not listed` || k.HostKeys[0].KnownHostsLine != "" {
 		t.Errorf("%+v %v", k, err)
 	}
-	// The ed25519 key is the first line's: a P-384 key alone is no answer.
-	if _, err := hostKeyFrom([]byte("ecdsa-sha2-nistp384 "+testP384Blob+"\n"+ed), "notes-1", "", ""); err == nil || !strings.Contains(err.Error(), "no ed25519 host key") {
-		t.Errorf("P-384 first: %v", err)
-	}
-	if _, err := hostKeyFrom([]byte("ssh-ed25519 "+testP384Blob+"\n"), "notes-1", "", ""); err == nil {
-		t.Error("an ed25519 line holding a P-384 key was taken")
+	// No P-384 key among them, or one whose blob is another curve's: no answer.
+	for _, out := range []string{ed + "\n", "", "ecdsa-sha2-nistp384 " + testP256Blob + "\n" + ed + "\n", p256 + "\n"} {
+		if _, err := in.hostKeyFrom([]byte(out), "notes-1", "", ""); err == nil || !strings.Contains(err.Error(), "no P-384 host key") {
+			t.Errorf("%q: %v", out, err)
+		}
 	}
 }
 
@@ -249,25 +258,28 @@ func TestTheRetirementScriptRunsAndFailsAsAList(t *testing.T) {
 	t.Parallel()
 	r, _ := testInstallerWith(t, "1.0.0", nil)
 	in := &Installer{R: r}
-	// run runs the steps; list is this boot's list of sshd's keys ("" for none written).
+	// run runs the steps against root, standing in for /etc/ssh, its files' contents given (none
+	// written for ""); list is this boot's list of sshd's keys (none written for "").
 	var root string
-	run := func(markDir, own, own384, list string) ([]byte, string, error) {
+	run := func(markDir, list string, files map[string]string) ([]byte, error) {
 		root = t.TempDir()
 		key, dropIn, retired := seedHostKeyFiles("notes")
 		script := strings.Join(in.retireSeedKeyCommand(false, filepath.Join(root, "cos")), " ")
 		for from, to := range map[string]string{
-			"/etc/ssh/ssh_host_ed25519_key.pub":  filepath.Join(root, "own.pub"),
-			"/etc/ssh/ssh_host_ecdsa384_key.pub": filepath.Join(root, "own384.pub"),
-			hostKeysList("notes"):                filepath.Join(root, "list.conf"),
-			dropIn:                               filepath.Join(root, "dropin.conf"),
-			key:                                  filepath.Join(root, "seed-key"),
-			retired:                              filepath.Join(root, markDir, "retired"),
-			"systemctl":                          "true",
+			"/etc/ssh/":           root + "/",
+			hostKeysList("notes"): filepath.Join(root, "list.conf"),
+			dropIn:                filepath.Join(root, "dropin.conf"),
+			key:                   filepath.Join(root, "seed-key"),
+			retired:               filepath.Join(root, markDir, "retired"),
+			"systemctl":           "true",
 		} {
 			script = strings.ReplaceAll(script, from, to)
 		}
-		for name, content := range map[string]string{"own.pub": own, "own384.pub": own384, "list.conf": list} {
-			if content == "" && name != "own.pub" {
+		if list != "" {
+			files["list.conf"] = strings.ReplaceAll(list, "/etc/ssh/", root+"/")
+		}
+		for name, content := range files {
+			if content == "" {
 				continue
 			}
 			if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
@@ -277,52 +289,54 @@ func TestTheRetirementScriptRunsAndFailsAsAList(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(root, "oem"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.Command("sh", "-c", script)
-		var stderr strings.Builder
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		return out, stderr.String(), err
+		return exec.Command("sh", "-c", script).Output()
 	}
 	ed := "ssh-ed25519 " + testHostKeyBlob
 	p384 := "ecdsa-sha2-nistp384 " + testP384Blob
-	listed := "# x\nHostKey /etc/ssh/ssh_host_ed25519_key\nHostKey /etc/ssh/ssh_host_rsa_key\nHostKey /etc/ssh/ssh_host_ecdsa384_key\n"
+	listed := "# x\nHostKey /etc/ssh/ssh_host_ecdsa384_key\nHostKey /etc/ssh/ssh_host_ed25519_key\nHostKey /etc/ssh/ssh_host_rsa_key\n"
 	unlisted := "# x\nHostKey /etc/ssh/ssh_host_ed25519_key\nHostKey /etc/ssh/ssh_host_rsa_key\n"
 	for _, c := range []struct {
-		name, own, own384, list, p384 string
+		name, list string
+		ed, p384   string
+		types      []string
 	}{
-		{"an older bundle's VM: no P-384 key, no list", ed + "\n", "", "", ""},
-		{"listed", ed + "\n", p384 + "\n", listed, p384},
-		{"listed, a last line end missing", ed, p384, listed, p384},
-		// A rollback to a bundle that writes no list: the key file stays, sshd does not serve it.
-		{"no list", ed + "\n", p384 + "\n", "", ""},
-		{"not listed", ed + "\n", p384 + "\n", unlisted, ""},
-		// Listed, its file giving nothing: no key, a note saying why.
-		{"listed, no file", ed + "\n", "", listed, ""},
+		{"listed", listed, ed + "\n", p384 + "\n", []string{"ecdsa-sha2-nistp384", "ssh-ed25519"}},
+		{"listed, no last line end", listed, ed, p384, []string{"ecdsa-sha2-nistp384", "ssh-ed25519"}},
+		{"listed, the ed25519 file empty", listed, "", p384 + "\n", []string{"ecdsa-sha2-nistp384"}},
 	} {
-		out, _, err := run("oem", c.own, c.own384, c.list)
-		k, rerr := hostKeyFrom(out, "notes-1", "", "")
-		note := c.name == "listed, no file"
-		if err != nil || rerr != nil || k.PublicKey != ed || k.PublicKeyP384 != c.p384 || (k.Note != "") != note || !k.Retired ||
-			note && !strings.Contains(k.Note, "it is empty or cannot be read, though sshd serves the key") {
+		out, err := run("oem", c.list, map[string]string{"ssh_host_ed25519_key.pub": c.ed, "ssh_host_ecdsa384_key.pub": c.p384})
+		k, rerr := in.hostKeyFrom(out, "notes-1", "", "")
+		var types []string
+		if k != nil {
+			for _, e := range k.HostKeys {
+				types = append(types, e.Type)
+			}
+		}
+		if err != nil || rerr != nil || !slices.Equal(types, c.types) || !k.Retired || !strings.Contains(k.Note, "ssh_host_rsa_key, whose public half is empty or cannot be read") ||
+			(c.ed == "") != strings.Contains(k.Note, "ssh_host_ed25519_key,") {
 			t.Errorf("%s: %q %v %+v %v", c.name, out, err, k, rerr)
 		}
 		if _, serr := os.Stat(filepath.Join(root, "oem", "retired")); serr != nil {
 			t.Errorf("%s: not retired: %v", c.name, serr)
 		}
 	}
-	if _, _, err := run("no-such-dir", ed+"\n", "", ""); err == nil {
+	if _, err := run("no-such-dir", listed, map[string]string{"ssh_host_ecdsa384_key.pub": p384}); err == nil {
 		t.Error("a mark not written, yet the steps succeeded")
 	}
-	// No ed25519 key of the VM's to hand back (its file's first line no ed25519 key): nothing
-	// changes, the one-time key kept, and host-key refuses naming the fix.
-	for _, own := range []string{"", "\n", "\n" + ed + "\n", p384 + "\n", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHxW\n", "ssh-ed25519 " + testP384Blob + "\n"} {
-		out, _, err := run("oem", own, "", "")
+	// No P-384 key of the VM's served (no list: an older bundle's, a rollback's; not listed; its
+	// public half empty, another curve's or no key): nothing changes, the one-time key kept, and
+	// host-key refuses naming the fix.
+	for _, c := range []struct{ list, p384 string }{
+		{"", p384 + "\n"}, {unlisted, p384 + "\n"}, {listed, ""}, {listed, "\n"}, {listed, "ecdsa-sha2-nistp256 " + testP256Blob + "\n"},
+		{listed, ed + "\n"}, {listed, "ecdsa-sha2-nistp384 AAAAE2VjZHNh\n"},
+	} {
+		out, err := run("oem", c.list, map[string]string{"ssh_host_ed25519_key.pub": ed + "\n", "ssh_host_ecdsa384_key.pub": c.p384})
 		_, serr := os.Stat(filepath.Join(root, "oem", "retired"))
-		_, rerr := hostKeyFrom(out, "notes-1", "notes-1: ", "")
+		_, rerr := in.hostKeyFrom(out, "notes-1", "notes-1: ", "")
 		if err != nil || strings.TrimSpace(string(out)) != noOwnKeyMark || serr == nil || !isRefused(rerr) ||
-			!strings.Contains(rerr.Error(), "notes-1: the VM's own ed25519 host key /etc/ssh/ssh_host_ed25519_key.pub holds no key") ||
-			refusedFix(rerr) != "write it from the private key on the VM (`sudo sh -c 'ssh-keygen -y -f /etc/ssh/ssh_host_ed25519_key > /etc/ssh/ssh_host_ed25519_key.pub'`), then run it again" {
-			t.Errorf("own %q: %q %v (mark: %v) %v", own, out, err, serr, rerr)
+			!strings.Contains(rerr.Error(), "notes-1: the VM does not serve its own P-384 host key /etc/ssh/ssh_host_ecdsa384_key, the type it is pinned by, so host-key does not retire the one-time key") ||
+			refusedFix(rerr) != "on the VM, `sudo systemctl restart notes-sshd-hostkeys.service`, which makes the key and lists it (its journal says why it could not), then run it again; a VM whose OS has no such unit (built before Stowage 0.56.0) gets it by an upgrade to a release built by Stowage 0.64.0 or later" {
+			t.Errorf("%+v: %q %v (mark: %v) %v", c, out, err, serr, rerr)
 		}
 	}
 }

@@ -237,7 +237,7 @@ func (g *Given) givenMode(mode string) string {
 
 // givenRetired says what the pinned step cannot do: a boot after an install began retires the one-time
 // host key, and ssh then refuses it, the file staying.
-const givenRetired = "If the install began and the VM rebooted since, the one-time key is retired and ssh refuses it: check the VM's own key on its console (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), run the same command without its HostKeyAlias, StrictHostKeyChecking, UserKnownHostsFile, GlobalKnownHostsFile and HashKnownHosts options, and remove the file."
+const givenRetired = "If the install began and the VM rebooted since, the one-time key is retired and ssh refuses it: check the VM's own key on its console (`ssh-keygen -lf /etc/ssh/ssh_host_ecdsa384_key.pub`), run the same command without its HostKeyAlias, StrictHostKeyChecking, UserKnownHostsFile, GlobalKnownHostsFile and HashKnownHosts options, and remove the file."
 
 // givenOldSSH says how the printed step runs on an ssh before OpenSSH 8.5.
 const givenOldSSH = "An ssh before OpenSSH 8.5 refuses the KnownHostsCommand option, which it never runs: leave that option out."
@@ -252,7 +252,7 @@ func writeGiven(path, pin string, g *Given, hostKey *seedHostKey) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	if err := writeAtomic(pin, strings.NewReader(seedHostAlias+" "+hostKey.Public+"\n"), 0o600, nil); err != nil {
+	if err := writeAtomic(pin, strings.NewReader(seedHostAlias+" "+hostKey.Key+"\n"), 0o600, nil); err != nil {
 		return err
 	}
 	return writeAtomic(path, bytes.NewReader(raw), 0o600, nil)

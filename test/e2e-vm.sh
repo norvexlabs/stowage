@@ -111,7 +111,7 @@ healthy_postgres() {
 # --json, is one Result: format 1, that result, that release installed as the run ended (before
 # the reboot its job schedules).
 vm_result() {
-	jq -se --arg r "$2" --arg v "$3" 'length == 1 and (.[0] | .format == 1 and .result == $r and .release == {version: $v, revision: 1})' "$1" >/dev/null ||
+	jq -se --arg r "$2" --arg v "$3" 'length == 1 and (.[0] | .format == 2 and .result == $r and .release == {version: $v, revision: 1})' "$1" >/dev/null ||
 		{ cat "$1"; fail "$1 is not one Result: $2, release $3"; }
 }
 # vm_status_json <file> <installed> <previous|null|->: the VM's status --json over SSH, into the
@@ -119,7 +119,7 @@ vm_result() {
 # inputs as keys alone, and no value of a recorded input or secret anywhere in it.
 vm_status_json() {
 	on_vm sudo notes-stow status --json >"$1" 2>"$1.log" || { cat "$1.log" "$1"; fail "status --json on the VM"; }
-	jq -se --arg v "$2" --arg p "$3" 'length == 1 and (.[0] | .format == 1 and .name == "notes" and .installed == {version: $v, revision: 1} and
+	jq -se --arg v "$2" --arg p "$3" 'length == 1 and (.[0] | .format == 2 and .name == "notes" and .installed == {version: $v, revision: 1} and
 		(if $p == "-" then true elif $p == "null" then .previous == null else .previous.version == $p and .previous.revision == 1 end) and
 		(.inputs | type == "array" and index("ADMIN_EMAIL") != null and index("DB_SOURCES") != null and all(.[]; test("^[A-Z][A-Z0-9_]*$"))))' "$1" >/dev/null ||
 		{ cat "$1"; fail "the VM's status --json does not show $2 installed, $3 replaced, the inputs by key"; }
@@ -449,7 +449,7 @@ step_install() {
 	# default never printed; no channel, as the OS bundle serves every channel it is tagged on);
 	# status --json the install, no release replaced yet.
 	on_vm sudo notes-stow describe --json >"$WORK/vm-describe.json" 2>"$WORK/vm-describe.log" || { cat "$WORK/vm-describe.log"; fail "describe --json on the VM"; }
-	jq -se 'length == 1 and (.[0] | .format == 1 and .name == "notes" and .short_name == "notes" and .release == {version: "1.0.0", revision: 1} and .channel == "" and
+	jq -se 'length == 1 and (.[0] | .format == 2 and .name == "notes" and .short_name == "notes" and .release == {version: "1.0.0", revision: 1} and .channel == "" and
 		(.shapes | index("kairos") != null) and (.inputs | map(.key) | index("ADMIN_EMAIL") != null and index("DB_SOURCES") != null) and
 		(.inputs[] | select(.key == "DEPLOY_TOKEN") | .secret and (has("default") | not)) and
 		.first_install_only == ["address", "registry", "registry_ca", "channel"])' "$WORK/vm-describe.json" >/dev/null ||
@@ -627,17 +627,17 @@ step_seed() {
 		--set ADMIN_EMAIL=seed@notes.test --set "DB_SOURCES=$MIRROR_IP/32" --registry "$SITE" --registry-ca "$MIRROR_CA")
 	DOCKER_CONFIG=$MIRROR_CONFIG "$CTL" vm seed --json "${SEED[@]}" >"$WORK/seed.json" 2>"$WORK/seed.log" || { cat "$WORK/seed.log"; fail "vm seed --json"; }
 	# The project's one secret input is optional: no required secret input waits, so waiting is left out.
-	jq -se --arg site "$SITE" 'length == 1 and (.[0] | .format == 1 and .platform == "truenas" and
+	jq -se --arg site "$SITE" 'length == 1 and (.[0] | .format == 2 and .platform == "truenas" and
 		(.user_data | startswith("#cloud-config") and contains("seed@notes.test")) and
-		(.known_hosts_line | startswith("vm-seed-host-key ")) and (.fingerprint | startswith("SHA256:")) and
+		(.host_keys | length == 1 and .[0].type == "ecdsa-sha2-nistp384" and (.[0].known_hosts_line | startswith("vm-seed-host-key ecdsa-sha2-nistp384 ")) and (.[0].fingerprint | startswith("SHA256:"))) and
 		(.host_key_private | startswith("-----BEGIN OPENSSH PRIVATE KEY-----")) and
 		.disk.truenas.format == "qcow2" and (.disk.truenas.image | startswith($site + "/notes-disk@sha256:")) and (has("waiting") | not))' "$WORK/seed.json" >/dev/null ||
 		{ jq 'del(.host_key_private, .user_data)' "$WORK/seed.json"; fail "vm seed --json is not the first-boot material of a truenas VM from the mirror"; }
 	[[ ! -e $XDG_STATE_HOME/$NAME/vms/$H-seed ]] || fail "vm seed wrote a VM's state"
 	# Its known_hosts line, its fingerprint and its private key are the same key.
-	jq -r .known_hosts_line "$WORK/seed.json" >"$WORK/seed.known_hosts"
+	jq -r '.host_keys[0].known_hosts_line' "$WORK/seed.json" >"$WORK/seed.known_hosts"
 	(umask 077; jq -r .host_key_private "$WORK/seed.json" >"$WORK/seed.key")
-	[[ $(ssh-keygen -lf "$WORK/seed.known_hosts" | awk '{print $2}') == "$(jq -r .fingerprint "$WORK/seed.json")" ]] ||
+	[[ $(ssh-keygen -lf "$WORK/seed.known_hosts" | awk '{print $2}') == "$(jq -r '.host_keys[0].fingerprint' "$WORK/seed.json")" ]] ||
 		{ ssh-keygen -lf "$WORK/seed.known_hosts"; fail "the seed's fingerprint is not its known_hosts line's"; }
 	[[ $(ssh-keygen -y -f "$WORK/seed.key" | awk '{print $1, $2}') == "$(awk '{print $2, $3}' "$WORK/seed.known_hosts")" ]] || fail "the seed's private key is not its known_hosts line's"
 	rm -f "$WORK/seed.key"
@@ -697,10 +697,14 @@ step_kits() {
 	rc=0; "$CTL" vm kit check "$H" second-site site-2 "${VMREACH[@]}" --known-hosts-line "$ADDR $(awk '{print $1, $2}' "$WORK/wrong-host-key.pub")" >"$WORK/kit-wrong.txt" 2>"$WORK/kit-wrong.log" || rc=$?
 	[[ $rc != 0 ]] && ! grep -q 'proven$' "$WORK/kit-wrong.txt" && grep -q 'Host key verification failed' "$WORK/kit-wrong.log" ||
 		{ cat "$WORK/kit-wrong.txt" "$WORK/kit-wrong.log"; fail "vm kit check with another key's --known-hosts-line exited $rc, not refused by ssh's host key check"; }
-	# The VM's P-384 host key, served beside its ed25519 one: a verb pinned to it alone reaches the VM.
-	VMLINE384=$(jq -r '.known_hosts_line_p384 // empty' "$STATE/host-key.json")
-	[[ $VMLINE384 == "$ADDR ecdsa-sha2-nistp384 "* ]] || { cat "$STATE/host-key.json"; fail "vm host-key gave no P-384 host key (known_hosts_line_p384)"; }
-	"$CTL" vm kit check "$H" second-site site-2 "${VMREACH[@]}" --known-hosts-line "$VMLINE384" | drained -q 'proven$' || fail "vm kit check pinned to the VM's P-384 host key"
+	# The VM's other keys host-key lists are served too: a verb pinned to its ed25519 key reaches
+	# the VM; and the ECDSA key sshd serves is the P-384 one, never a P-256 one.
+	VMLINEED=$(jq -r '.host_keys[] | select(.type == "ssh-ed25519") | .known_hosts_line' "$STATE/host-key.json")
+	[[ $VMLINEED == "$ADDR ssh-ed25519 "* ]] || { cat "$STATE/host-key.json"; fail "vm host-key listed no ed25519 host key"; }
+	"$CTL" vm kit check "$H" second-site site-2 "${VMREACH[@]}" --known-hosts-line "$VMLINEED" | drained -q 'proven$' || fail "vm kit check pinned to the VM's ed25519 host key"
+	ssh-keyscan -t ecdsa "$ADDR" 2>/dev/null >"$WORK/keyscan.txt"
+	awk '{print $2}' "$WORK/keyscan.txt" | drained -qx ecdsa-sha2-nistp384 && awk '{print $2}' "$WORK/keyscan.txt" | lacks -q nistp256 ||
+		{ cat "$WORK/keyscan.txt"; fail "the VM's sshd serves no P-384 ECDSA host key, or a P-256 one"; }
 	rc=0; "$CTL" vm kit check "$H" second-site site-unknown "${VMKIT[@]}" >/dev/null 2>&1 || rc=$?
 	[[ $rc == 2 ]] || fail "vm kit check of an unknown site exited $rc, not 2"
 	"${DOCKER_CTL[@]}" --dir "$D" --no-input --kit "$OP/vm.kit" --kit-code-file "$OP/vm.code" >"$WORK/kit-vm-docker.log" 2>&1 || { cat "$WORK/kit-vm-docker.log"; stack_logs >&2; fail "--kit of the VM's kit on Docker"; }

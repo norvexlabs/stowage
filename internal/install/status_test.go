@@ -63,7 +63,7 @@ func TestDockerStatusJSON(t *testing.T) {
 	}
 	st, out := statusOf(t, e, nil)
 	ctl := testCtl("ghcr.io/acme/notes", e.r.Manifest)
-	if !strings.HasPrefix(out, "{\n  \"format\": 1,\n") {
+	if !strings.HasPrefix(out, "{\n  \"format\": 2,\n") {
 		t.Errorf("format first: %s", out)
 	}
 	if st.Name != "notes" || *st.Installed != (StatusRelease{"1.0.0", 1, ctl}) || st.Channel != "stable" || st.Installing || st.InstallFailed != "" ||
@@ -305,7 +305,7 @@ func TestK8sStatusJSON(t *testing.T) {
 	e.f.history = []helmRevision{{Revision: 1, Status: "deployed", Chart: "notes-0.1.0"}}
 	e.stored(map[string]string{"ADMIN_EMAIL": "admin@example.org", "SESSION_SECRET": "s3cret-not-printed", "LEFT_OVER": "x"}, ours)
 	st, out := k8sStatusOf(t, e)
-	if !strings.HasPrefix(out, "{\n  \"format\": 1,\n") {
+	if !strings.HasPrefix(out, "{\n  \"format\": 2,\n") {
 		t.Errorf("format first: %s", out)
 	}
 	if st.Name != "notes" || *st.Installed != (StatusRelease{"1.0.0", 1, ctl}) || st.Channel != "stable" || st.Installing ||

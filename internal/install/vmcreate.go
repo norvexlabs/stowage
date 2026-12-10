@@ -1254,19 +1254,39 @@ func authorizedKey(path string) (string, error) {
 	return line, nil
 }
 
-// defaultKey is the operator's first public key of the usual names in home; empty when none
-// exists.
-func defaultKey(home string) string {
+// defaultKeyFiles are the operator's usual public key files, in order of preference: id_ecdsa.pub
+// counts only when it is P-384 (`ssh-keygen -t ecdsa` makes P-256 unless given -b 384).
+var defaultKeyFiles = []string{"id_ecdsa.pub", "id_ed25519.pub", "id_rsa.pub"}
+
+// defaultKeyHint is what a refused login says of the default key: a VM made with another key needs
+// it named.
+const defaultKeyHint = "the default SSH key is ~/.ssh/id_ecdsa.pub when it is P-384, before id_ed25519.pub: a VM made with another key needs --ssh-key naming it"
+
+// defaultKey is the operator's first public key of defaultKeyFiles in home; empty when none
+// exists. passed names an id_ecdsa.pub that is not P-384, with the command that makes one.
+func defaultKey(home string) (path, passed string) {
 	if home == "" {
-		return ""
+		return "", ""
 	}
-	for _, k := range []string{"id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"} {
+	for _, k := range defaultKeyFiles {
 		p := filepath.Join(home, ".ssh", k)
-		if _, err := os.Stat(p); err == nil {
-			return p
+		if _, err := os.Stat(p); err != nil {
+			continue
 		}
+		if k == "id_ecdsa.pub" {
+			line, err := authorizedKey(p)
+			switch {
+			case err != nil:
+				passed = fmt.Sprintf("note: %s is not the default SSH key: %v", p, err)
+				continue
+			case strings.Fields(line)[0] != pinnedHostKeyType:
+				passed = fmt.Sprintf("note: %s is not a P-384 key, so it is not the default SSH key: `ssh-keygen -t ecdsa -b 384` makes one", p)
+				continue
+			}
+		}
+		return p, passed
 	}
-	return ""
+	return "", passed
 }
 
 // defaultUser is the operator's own user name when the VM may take it, else "sysadmin".
@@ -1281,7 +1301,11 @@ func defaultUser(getenv func(string) string) string {
 func (in *Installer) machine(ctx context.Context, c *VMCreate, p Platform) (Machine, error) {
 	o := &in.O
 	given := map[string]string{"--hostname": c.Hostname, "--user": c.User, "--ssh-key": c.SSHKey, "--network": c.Network, "--device": c.Device, "--base-url": c.BaseURL}
-	defaults := map[string]string{"--hostname": in.R.Spec.Name, "--user": defaultUser(o.getenv), "--ssh-key": defaultKey(o.getenv("HOME")), "--network": "dhcp"}
+	defKey, passed := defaultKey(o.getenv("HOME"))
+	if c.SSHKey == "" && passed != "" {
+		o.logf("%s", passed)
+	}
+	defaults := map[string]string{"--hostname": in.R.Spec.Name, "--user": defaultUser(o.getenv), "--ssh-key": defKey, "--network": "dhcp"}
 	checkKey := func(v string) error { _, err := authorizedKey(v); return err }
 	checkNet := func(v string) error {
 		switch {
@@ -1337,7 +1361,7 @@ func (in *Installer) machine(ctx context.Context, c *VMCreate, p Platform) (Mach
 		return Machine{}, errors.New("--device is required: the disk the OS installs on, wiped")
 	}
 	if a["--ssh-key"] == "" {
-		return Machine{}, errors.New("--ssh-key is required: the administrator's SSH public key file (no ~/.ssh/id_ed25519.pub, id_ecdsa.pub or id_rsa.pub)")
+		return Machine{}, errors.New("--ssh-key is required: the administrator's SSH public key file (no ~/.ssh/id_ecdsa.pub of P-384, id_ed25519.pub or id_rsa.pub)")
 	}
 	if m.SSHKey, err = authorizedKey(a["--ssh-key"]); err != nil {
 		return Machine{}, err
