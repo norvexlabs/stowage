@@ -131,6 +131,12 @@ Chrome may move its date earlier. The leaf's own curve is not concerned.
      line. The provider pins P-384 by default once the VM reports `public_key_p384`, and keeps
      nothing else: a VM that reports no P-384 key (made before 0.56) is refused, naming the
      upgrade that adds it. The provider and the module follow in the same release (the provider's TODO 6).
+   - **Host keys as a list (agility).** `host-key --json` and `vm seed --json` report `host_keys`:
+     a list of `{type, public_key, known_hosts_line, fingerprint}`, one entry per key the VM
+     serves, replacing the per-algorithm fields (`public_key`, `public_key_p384`, …;
+     `MachineFormat` bumped, no compatibility). The provider pins the first type of one preference
+     list that the VM reports (`ecdsa-sha2-nistp384` today), so a future type, a hybrid ML-DSA key
+     among them, is a list entry and a line in that order, not a new field on each side.
    - **Operator key lookup.** The default looks for `~/.ssh/id_ecdsa.pub` first, but only when it
      is P-384. `ssh-keygen -t ecdsa` makes P-256 unless given `-b 384`, so most such files are
      P-256. Otherwise it takes `id_ed25519.pub`, then `id_rsa.pub`. A P-256 `id_ecdsa.pub` that is
@@ -161,6 +167,16 @@ Chrome may move its date earlier. The leaf's own curve is not concerned.
    distrust. A pool with CAs added may not. Check the registry client's pool (system pool plus a
    `--ca`), the install check's chain read, and the provider's fetch, then state in the docs what
    each does from 2027-02-23.
+9. **Crypto agility: one place per algorithm, and an inventory.** Each algorithm choice is one
+   constant or one ordered list in the code (the front's curves already are: `frontCurves`), read
+   wherever it applies, so a change of algorithm is one edit plus its test. DESIGN gets a
+   "Cryptography" inventory: per surface (the front, SSH, signing, checksums, age, the seed, the
+   local CA), the algorithms in use, where they are set, which upstream release would add the
+   post-quantum one, and the date checked. Its rule changes from "raised by adding, never by
+   removing" to the rule above (new installs on the stronger algorithm, old ones moved by the
+   upgrade). A test fails when a key type the code generates or accepts is missing from the
+   inventory.
+
 ### Blocked — upstream or accounts
 
 1. **Cloud images on AWS and Azure**: `ship` registers the `cloud_publish` images through
