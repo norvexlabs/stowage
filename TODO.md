@@ -99,8 +99,8 @@ Sources:
 
 **Rule.** New installs use P-384 wherever Stowage is at both ends (the seed, the provider, the
 module). Old installs get no compatibility: an upgrade moves them, and the CHANGELOG says what the
-operator does. Nothing a client
-connecting today offers is refused.connecting today offers is refused. Ruled out, each by a probe below:
+operator does. The `--tls internal` demo CA is the exception: it is warned about, never replaced.
+Nothing a client connecting today offers is refused. Ruled out, each by a probe below:
 - a P-384 leaf: a TLS 1.2 client offering only P-256 is refused, as its curve list also limits the
   certificate's curve;
 - TLS 1.3 only;
