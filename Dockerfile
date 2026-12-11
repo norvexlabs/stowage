@@ -9,7 +9,7 @@
 #                                  installer's Docker smoke test, and self-audit, the release's
 #                                  vulnerability gate)
 #   make image  → target image    (distroless runtime image)
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 
 FROM golang:${GO_VERSION}-bookworm AS base
 WORKDIR /src

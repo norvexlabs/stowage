@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/norvexlabs/stowage/internal/providers"
+	"github.com/norvexlabs/stowage/internal/registry"
 )
 
 // The provision Job's pod runs four steps of this installer (the `__k8s-hook` command), each in
@@ -512,7 +513,7 @@ func (r *hookRecorder) apiClient() (*http.Client, string, error) {
 	}
 	c := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
 		Proxy:           nil,
-		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: registry.MinTLS},
 	}}
 	return c, "https://" + net.JoinHostPort(host, port), nil
 }

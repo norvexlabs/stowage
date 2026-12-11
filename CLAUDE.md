@@ -129,7 +129,8 @@ refuses. `test/hooks.sh` (run by
 ## Commit gates
 
 Commit straight to `main`. A docs-only commit (Markdown, no code, example or gate) runs no gate:
-a self-review against the code it describes is enough. Every other commit clears these, in order,
+a self-review against the code it describes is enough. DESIGN's cryptography inventory is not
+docs-only: a test reads it, so a change to it runs `make check`. Every other commit clears these, in order,
 **before** `git commit`:
 
 1. **`make check`** green, then **`make build`** and `./bin/stowage -C examples/<name> lint`

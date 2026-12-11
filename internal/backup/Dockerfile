@@ -9,11 +9,11 @@
 # (libssl3, libcrypto3) and BusyBox (busybox, busybox-binsh, ssl_client), raised past
 # CVE-2026-4738, CVE-2026-107496, -88823, -95691, -95692, -107493, -107494, -121482, -124709 and
 # -84786, and CVE-2026-140044, which the base does not carry. Every base is pinned by digest.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS builder
 ARG TARGETOS TARGETARCH
 WORKDIR /build
 RUN go mod init build \
- && go get github.com/rclone/rclone@v1.76.0 \
+ && go get github.com/rclone/rclone@v1.76.0 golang.org/x/net@v0.64.0 \
  && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags '-s -w -X github.com/rclone/rclone/fs.Version=v1.76.0' -o /rclone github.com/rclone/rclone
 

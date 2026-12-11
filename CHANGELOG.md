@@ -59,6 +59,12 @@ follow [SemVer](https://semver.org/).
   holds a P-384 `id_ecdsa.pub` too, is reached with `--ssh-key ~/.ssh/id_ed25519.pub` (`vm
   host-key`'s and `vm kit`'s refused logins say so).
 
+### Security
+
+- Built with Go 1.27.5 (net/http, HTTP/2, mime/multipart and encoding/json fixes GO-2026-7037,
+  7038, 7039, 7049, 7051 and 7052) and golang.org/x/net 0.64.0: Stowage's own binaries, the front
+  (Caddy built from source), the backup runner and the scanner.
+
 ## [0.63.0] - 2026-12-10
 
 ### Removed

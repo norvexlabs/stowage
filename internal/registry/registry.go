@@ -66,6 +66,9 @@ type Option func(*Client)
 // WithTransport replaces the HTTP transport (tests point it at an in-process registry).
 func WithTransport(rt http.RoundTripper) Option { return func(c *Client) { c.rt = rt } }
 
+// MinTLS is the lowest TLS version Stowage's own HTTPS clients accept.
+const MinTLS = tls.VersionTLS12
+
 // WithRootCAs makes the client trust the certificate authorities of pool, and those alone: a
 // mirror's own CA together with the system's (CertPool). It applies to the client's own
 // transport; one WithTransport gives is used as it is.
@@ -142,7 +145,7 @@ func New(keychain authn.Keychain, opts ...Option) *Client {
 	}
 	if c.rt == own {
 		if c.roots != nil {
-			own.TLSClientConfig = &tls.Config{RootCAs: c.roots, MinVersion: tls.VersionTLS12}
+			own.TLSClientConfig = &tls.Config{RootCAs: c.roots, MinVersion: MinTLS}
 		}
 		c.own = own
 	}

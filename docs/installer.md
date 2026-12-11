@@ -1509,6 +1509,20 @@ refusal is the verb's Result.
   which the mode, a demo's, never replaces (`…; this front's local CA was made before Stowage 0.56,
   and --tls internal, a demo's mode, never replaces it: a new install makes a P-384 one, unless
   --secrets gives it this install's export, which carries the old root`).
+  **Which verifier checks a chain.** A registry's TLS chain is checked with Go's verifier against
+  the CAs the machine it runs on trusts, plus the CA it is given: Stowage's (a mirror's
+  `--registry-ca` added to the machine's CAs) and the OpenTofu provider's (its `registry_ca`, added
+  alike). The chain a client builds for a byo certificate (above) ends at the CA `--ca` gives or
+  the install keeps, alone, and at the machine's trusted CAs only when there is none. On
+  Linux, the host of every install (Docker, the VM, a cluster's installer), Go reads the system's CA
+  bundle (or `SSL_CERT_FILE` and `SSL_CERT_DIR`) and applies no distrust date of its own: a root
+  that Windows or Chrome distrusts stays trusted until the distribution's bundle drops it, so the
+  P-256 warnings above are Stowage's own, whatever the host trusts. On macOS (the operator's
+  `<short>-stow vm …` and `<short>-stow k8s …`, the provider) and Windows (the provider), the
+  platform's verifier checks a chain first, so it inherits the platform's distrust (on Windows, a P-256 root
+  from 2027-02-23). When that check fails and a CA was given, Go's verifier checks the chain
+  against that CA alone, with no distrust date. Setting `SSL_CERT_FILE` or `SSL_CERT_DIR` there
+  turns the platform's verifier off; Go's own then reads those files.
 
 **Backups, restore and the disk-pressure watch on Docker.** The VM's host daemon's code runs in
 the Docker installer's process for one command (no daemon stays): run by the installer the install

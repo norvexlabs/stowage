@@ -878,6 +878,33 @@ account password. TLS terminates at zot or at a Caddy in front. Harbor was
 considered and rejected as too heavy (many containers + Postgres + Redis) for a single deployment
 point.
 
+### 5.3 Cryptography inventory
+
+Every algorithm Stowage, its provider, its module or the VM uses, per surface: where it is set
+(one constant or one ordered list, so a change is one edit and its test), and the upstream release
+that would bring its post-quantum successor. The rule is in [Decisions](#12-decisions)
+("Cryptography"). `TestTheCryptographyInventoryNamesEveryAlgorithm` fails when a curve, key type,
+key prefix or TLS version a list holds is missing from the row naming that list, and when the
+code names a curve, an SSH key type or a TLS version, or makes a key, outside these lists; an edit
+of this table is not docs-only, as that test reads it. Checked 2026-12-11 against the pinned
+versions; each row's probe was run on 2026-12-03.
+
+| Surface | Algorithms | Set in | Post-quantum successor |
+|---|---|---|---|
+| The front's key exchange (TLS 1.2 and 1.3) | `x25519mlkem768` (a hybrid, picked first by Go whatever the order), `x25519`, `secp256r1`, `secp384r1` | `frontCurves` | in use (`x25519mlkem768`); `secp384r1mlkem1024` once Caddy names it (Caddy 2.11.9 refuses the name) |
+| The front's certificate | the ACME CA's chain and its P-256 leaf; `byo` as given; `internal`: a P-256 leaf signed with SHA-384 | the CA; Caddy | ML-DSA certificates, once ACME CAs issue them and browsers accept them |
+| The `internal` mode's local CA | a P-384 root made, a P-384 or P-521 root signing leaves itself; another root kept, chaining through Caddy's intermediate | `localCACurves` | ML-DSA, once Caddy makes ML-DSA roots |
+| CAs warned about | P-256 (Windows distrusts such roots from 2027-02-23, Chrome such server chains from 2027-03-15), an `internal` root Caddy made before 0.56 among them, kept | `distrustedCACurves` | — |
+| Release signatures (cosign, verified in process) | ECDSA P-384 with sha384 (a new key's curve), P-521 with sha512, P-256 with sha256 (warned) | `sigverify.KeyCurves` | ML-DSA, once cosign and sigstore-go sign and verify it |
+| Stowage's own release | its checksums signed keyless on P-384 with SHA-384 (`cosign sign-blob --signing-algorithm=ecdsa-sha2-384-nistp384`); GitHub's build attestation on P-256 | the release workflow | as Sigstore's public instance moves |
+| The module package | keyless P-256, and a P-384 `cosign sign-blob` beside it | `terraform-stowage-vm` | as release signatures |
+| The VM's SSH host keys | `ecdsa-sha2-nistp384` (P-384; pinned, the seed's one-time key too), `ssh-ed25519`, `ssh-rsa` (served for clients offering no ECDSA) | `hostKeyTypes`, `pinnedHostKeyType`, `seedHostKeyCurve`, the bundle's `<short>-sshd-hostkeys`; the provider's `HostKeyTypes` | ML-DSA host keys, once OpenSSH ships them |
+| The VM's SSH key exchange, ciphers, MACs | `mlkem768x25519-sha256`, `sntrup761x25519-sha512` first, then the classic ones; AES-256-GCM, ChaCha20-Poly1305 and AES-CTR; HMAC-SHA-2 and UMAC | kairos-init's hardening (its pinned `sshd.conf` in the tests) | in use |
+| Operator SSH keys accepted | `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `ssh-rsa`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`; a P-384 `id_ecdsa.pub` is the default key | `sshKeyTypes`, `defaultKeyFiles` | as OpenSSH's |
+| Backups and the secrets export | age: post-quantum `age1pq1…` (ML-KEM-768 + X25519) or classic `age1…` (X25519, warned about), never mixed; ChaCha20-Poly1305 | `pqRecipientPrefix`; age | in use |
+| Content addresses, checksums | SHA-256: OCI digests, the build graph's inputs, the installer's and the disks' digests | the OCI image spec | SHA-256 keeps 128-bit preimage resistance against a quantum search; SHA-512 digests once registries take them |
+| TLS clients (registry, mirror, provider) | Go's defaults, TLS 1.2 at least; the verifier per platform ([installer](installer.md), "Which verifier checks a chain") | `registry.MinTLS`; Go | Go's (its default key exchange already offers `X25519MLKEM768`) |
+
 ## 6. Operator journey
 
 1. **Bootstrap** — one line, the same for all shapes; the installer image writes a shell script to
@@ -1525,7 +1552,7 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   before it is taken. For agility, each algorithm choice is one constant or one ordered list, read
   wherever it applies, and every format another tool reads lists keys as typed entries (`type`
   beside the key) chosen by one preference order, never as a field named after an algorithm, so
-  a new algorithm (an ML-DSA hybrid once the upstream ships it) is one entry and one test. The front
+  a new algorithm (an ML-DSA hybrid once the upstream ships it) is one entry and one test. Every algorithm in use is in the [inventory](#53-cryptography-inventory), with the upstream release that would bring its post-quantum successor. The front
   adds `secp384r1` to Caddy's default key exchanges and keeps its P-256 certificate: a P-384 leaf
   refuses a TLS 1.2 client offering P-256 alone (in TLS 1.2 its curves bound the certificate's),
   TLS 1.2 stays for the clients that have nothing newer, and Go picks the post-quantum hybrid

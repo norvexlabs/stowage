@@ -86,51 +86,6 @@ Cloud alone proven.
    without link IPv6 whose front serves an IPv6 client of an overlay interface, the client's own
    address the source the front's allow list judges, and no boot wait.
 
-### Cryptography — CNSA 1.0, post-quantum for what is stored
-
-The goal is to offer CNSA 1.0 (P-384, RSA ≥ 3072, SHA-384, AES-256; RFC 9151 for TLS) beside what
-Stowage does today, and post-quantum hybrids for what it stores encrypted.
-
-Sources:
-- CNSA 2.0, NSA, 2022;
-- the joint CISA/NIST/NSA post-quantum guidance, August 2023;
-- the NSA advisory PP-26-4956 and Executive Order 14412, which were not found publicly on
-  2026-12-03: link them before citing them.
-
-**Rule.** New installs use P-384 wherever Stowage is at both ends (the seed, the provider, the
-module). Old installs get no compatibility: an upgrade moves them, and the CHANGELOG says what the
-operator does. The `--tls internal` demo CA is the exception: it is warned about, never replaced.
-Nothing a client connecting today offers is refused. Ruled out, each by a probe below:
-- a P-384 leaf: a TLS 1.2 client offering only P-256 is refused, as its curve list also limits the
-  certificate's curve;
-- TLS 1.3 only;
-- dropping `sntrup761x25519` from SSH: an OpenSSH 9.0–9.8 client would fall from post-quantum to
-  classic;
-- `secp384r1mlkem1024`: Caddy 2.11.9's `curves` refuses the name, so the front would not start;
-- a forced ACME re-issue at upgrade: it runs into Let's Encrypt's duplicate-certificate limit.
-
-Each item's probe was run on 2026-12-03 against the pinned versions. The scripts are in the plan
-notes; each item's test turns the probe into a gate.
-
-1. **The module package signed on P-384 too.** In `terraform-stowage-vm`, `cosign sign-blob
-   --signing-algorithm ecdsa-sha2-384-nistp384` signs the package's digest beside the keyless
-   P-256 signature, which keyless `cosign sign` cannot change. The module's README gives the
-   matching verify command.
-2. **The trust engine, checked and written down.** On Windows and macOS, Go verifies an
-   unmodified `x509.SystemCertPool()` through the platform verifier, so it inherits the platform's
-   distrust. A pool with CAs added may not. Check the registry client's pool (system pool plus a
-   `--ca`), the install check's chain read, and the provider's fetch, then state in the docs what
-   each does from 2027-02-23.
-3. **Crypto agility: one place per algorithm, and an inventory.** Each algorithm choice is one
-   constant or one ordered list in the code (the front's curves already are: `frontCurves`), read
-   wherever it applies, so a change of algorithm is one edit plus its test. DESIGN gets a
-   "Cryptography" inventory: per surface (the front, SSH, signing, checksums, age, the seed, the
-   local CA), the algorithms in use, where they are set, which upstream release would add the
-   post-quantum one, and the date checked. Its rule changes from "raised by adding, never by
-   removing" to the rule above (new installs on the stronger algorithm, old ones moved by the
-   upgrade). A test fails when a key type the code generates or accepts is missing from the
-   inventory.
-
 ### Blocked — upstream or accounts
 
 1. **Cloud images on AWS and Azure**: `ship` registers the `cloud_publish` images through

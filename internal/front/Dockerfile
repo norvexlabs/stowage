@@ -6,10 +6,12 @@
 # Caddy, the plugins and the modules raised past a published vulnerability by version.
 # Never Caddy 2.11.6: it cuts the response to any request that carries a body at 60 s.
 # Caddy is cross-compiled on the publisher's own platform, never under emulation.
-FROM --platform=$BUILDPLATFORM caddy:2.11.9-builder@sha256:1b828679ae08622c534d8e83ed80c6c25d343202f0586fe3b52d8e0ce33413b9 AS builder
+FROM --platform=$BUILDPLATFORM caddy:2.11.9-builder@sha256:8e55b867a920d1aa86d7889e73a4e06740443d6d8d7c85580f648af860c6169c AS builder
 ARG TARGETOS TARGETARCH
+# The builder's tag names no Go: its Go is checked, the one the other recipes' bases name.
+RUN go version | awk '$3 != "go1.27.5" { print "the Caddy builder has " $3 ", not go1.27.5: pin a builder digest built with it"; bad = 1 } END { exit bad }'
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH xcaddy build v2.11.9 --with github.com/caddy-dns/cloudflare@v0.2.4 --with github.com/mholt/caddy-l4@v0.1.2 \
-      --replace golang.org/x/net=golang.org/x/net@v0.62.0 --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@v4.1.7 \
+      --replace golang.org/x/net=golang.org/x/net@v0.64.0 --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@v4.1.7 \
       --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.2
 # A --replace raises a module past what Caddy requires, never lowers it: one Caddy now requires at
 # or past its version is dropped, as it holds Caddy back (go version -m: a `dep` line's version is

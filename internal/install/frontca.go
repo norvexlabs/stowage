@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -71,7 +72,7 @@ func frontCAWriteShell(sign, keep bool) string {
 	return s + `sync; mv "$d/.root.key" "$d/root.key"; mv "$d/.root.crt" "$d/root.crt"; sync`
 }
 
-// signsWithRoot reports whether a root's key is P-384 or P-521: its leaves are signed by it
+// signsWithRoot reports whether a root's key is on one of localCACurves: its leaves are signed by it
 // directly (sign_with_root), never through Caddy's P-256 intermediate. Any other root keeps that
 // intermediate.
 func signsWithRoot(cert []byte) bool {
@@ -84,16 +85,21 @@ func signsWithRoot(cert []byte) bool {
 		return false
 	}
 	k, ok := c.PublicKey.(*ecdsa.PublicKey)
-	return ok && (k.Curve == elliptic.P384() || k.Curve == elliptic.P521())
+	return ok && slices.Contains(localCACurves, k.Curve)
 }
 
-// newFrontCA makes a local CA root for name's front: a P-384 key (SEC 1, as Caddy writes its
-// own), its self-signed certificate with SHA-384, valid 3652 days, path length 1 (a leaf under
+// localCACurves are the curves of a local CA root that signs the front's leaves itself; a new root
+// is made on the first.
+var localCACurves = []elliptic.Curve{elliptic.P384(), elliptic.P521()}
+
+// newFrontCA makes a local CA root for name's front: a key on localCACurves[0] (SEC 1, as Caddy
+// writes its own), its self-signed certificate with the hash Go pairs with that curve (SHA-384 for
+// P-384), valid 3652 days, path length 1 (a leaf under
 // it, or Caddy's intermediate). Its name, `<name> Local CA <year> <rootID>` (the year in UTC),
 // is its own: two roots share one only when their 32-bit IDs collide. It is 63 characters at
 // most, for a 40-character name: X.509 bounds a common name to 64.
 func newFrontCA(name string, now time.Time) (*FrontCA, error) {
-	k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	k, err := ecdsa.GenerateKey(localCACurves[0], rand.Reader)
 	if err != nil {
 		return nil, err
 	}
