@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/norvexlabs/stowage/internal/spec"
+	"github.com/norvexlabs/stowage/internal/tune"
 )
 
 //go:embed Dockerfile.tmpl
@@ -64,6 +65,10 @@ const (
 
 // BackupSchedule renders BackupSchedule in the bundle's files.
 func (Params) BackupSchedule() string { return BackupSchedule }
+
+// JournalLimit renders tune.JournalLimit, docker.service's journald rate limit, in the bundle's
+// drop-in (tune writes the same on a Docker host).
+func (Params) JournalLimit() string { return strings.TrimSuffix(tune.JournalLimit, "\n") }
 
 // BackupRetry renders BackupRetry in the bundle's files.
 func (Params) BackupRetry() string { return BackupRetry }
@@ -448,7 +453,20 @@ func BundleRecipe() string {
 		raw, _ := files.ReadFile(n)
 		kv = append(kv, n, fmt.Sprintf("%o:%s", mode(n), raw))
 	}
-	return sum(kv...)
+	return sum(append(kv, rendered()...)...)
+}
+
+// rendered are the values of Params' constant methods, which the Dockerfile and the files render:
+// a change to one changes the bundle, as a change to a template does. Every such method is here
+// (TestEveryRenderedConstantIsInTheRecipe); those reading the project (Units, Enabled, Absent)
+// follow the files and the project, which their node's inputs hold.
+func rendered() []string {
+	var p Params
+	return []string{
+		"BackupSchedule", p.BackupSchedule(), "JournalLimit", p.JournalLimit(), "BackupRetry", p.BackupRetry(),
+		"BackupStartLimit", p.BackupStartLimit(), "Held", p.Held(), "PurgeBeforeInit", strings.Join(p.PurgeBeforeInit(), " "),
+		"PurgeAfterInit", strings.Join(p.PurgeAfterInit(), " "), "Own", strings.Join(p.Own(), " "),
+	}
 }
 
 // DiskRecipe is a digest of what the disk images are made with: the pinned auroraboot, the

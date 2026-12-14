@@ -470,6 +470,7 @@ with `tune` and neither a `docker` nor a `kairos` shape.
   | a NIC's rings | — | its receive and transmit rings (`ethtool -G`) grown to the driver's maximum within 1 % of RAM at 2 KiB a slot, a power of two — never shrunk, and only on a link not yet up (`IFF_UP` clear; flags that do not read count as up), as a resize resets it: the VM's first boot pass grows them; on an up link the item is `advice` with the `ethtool -G` to run while it is down (also when a driver refuses a ring it lists), `n/a` when the driver offers no larger one |
   | a TUN or TAP device made in the host's namespace | — | `tx_queue_len` 2 % of RAM at 2 KiB a packet, from 1000 to 10000; `queues/rx-0/rps_cpus` every online CPU; `rps_flow_cnt` as `rps_sock_flow_entries` |
   | Docker's `daemon.json` | not read on a Docker host; on a Kairos VM the network profile's `log-opts` (its logs share its disk) | `log-opts` `max-size` 20m, `max-file` 5: the default `json-file` driver's rotation, for the containers made from then on, a service's own logging options still valid — `n/a`, left out, when the file names another driver or has `log-opts` of its own, or dockerd runs with `--log-opt` or another `--log-driver` |
+  | Docker's journal limit (`/etc/systemd/system/docker.service.d/60-stowage-journal.conf`) | journald's (10000 lines in 30 s for the whole `docker.service`); on a Kairos VM its image's drop-in, on every profile | on a Docker host under systemd whose engine is `docker.service` (rootful; not a snap's engine, under a unit of its own): `LogRateLimitIntervalSec=30s`, `LogRateLimitBurst=1000000` for `docker.service` — dockerd writes the lines of every container using the `journald` log driver itself, so journald's limit per unit is shared by every service of the stack and one busy service would have the others' lines dropped (`Suppressed N messages from docker.service`); journald's `SystemMaxUse` still bounds the disk. `--apply` writes it and runs `systemctl daemon-reload`; Docker takes it when it restarts (`--restart-docker`, else a note), and `--revert` removes it. The VM carries the same in `/usr/lib/systemd/system/docker.service.d/20-<name>-journal.conf` |
 
   The `tun` module is checked on both (`present`).
 - **On a Kairos VM**, `<name>-tune.service` runs `<short>-stow tune-boot` at each boot, after the
@@ -477,7 +478,10 @@ with `tune` and neither a `docker` nor a `kairos` shape.
   `<name>-tune-online.service` runs it again once the network is online, before Docker starts
   (the default route's MTU is known then, and a NIC probed late is there). Its Docker file rotates
   the containers' logs on every profile (`log-opts` as the table's `network` column: the VM's
-  logs share its disk). It applies the
+  logs share its disk), and its image raises Docker's journal limit (the table's row). The VM's
+  journal is persistent and outlives an upgrade's reboot and a rollback (Kairos keeps `/var/log`
+  on its persistent partition): `sudo journalctl CONTAINER_NAME=<container>` reads the lines of a
+  service using the `journald` log driver, from every boot. It applies the
   stack's profile — the install's record, before the first install the settings file's
   (`vm create --tune-profile`), else the release's: it loads the profile's modules, writes its
   settings for this boot's RAM and CPUs over what the kernel holds (so a resized VM is tuned for
@@ -532,8 +536,15 @@ with `tune` and neither a `docker` nor a `kairos` shape.
 - On the running host `--apply` loads the modules (`modprobe`), writes the settings, runs
   `ethtool` on each NIC, on `network` spreads the NICs' interrupts and packets and sets the TUN
   devices there, and under `host.power: performance` holds the CPUs at their full speed. An interface already up takes `fq` when it next
-  comes up. Docker reads its file when it restarts, which restarts the containers: `--apply`
-  says so and leaves it to the operator, unless `--restart-docker` (`systemctl restart docker`).
+  comes up. Docker reads its file and its journal limit when it restarts, which restarts the
+  containers: `--apply` says so (`Docker takes its file|its journal limit|its file and its journal
+  limit when it restarts …`) and leaves it to the operator, unless `--restart-docker` (`systemctl
+  restart docker`); a journal limit written, or one systemd has not loaded yet (its file is not in
+  `docker.service`'s `DropInPaths`: a run cut off before its reload, or whose reload failed), is
+  followed by `systemctl daemon-reload`; `--revert` removes it and reloads too, and again while
+  `DropInPaths` still names it. No other file of the unit makes tune reload, nor an answer of
+  systemd that does not read; a reload that fails restarts nothing for the limit (`systemctl
+  daemon-reload: …: Docker's journal limit is not taken; run this again`).
   `--revert` puts back each daemon key still holding what `--apply` set (one changed since is
   left, and said), writes back the settings the first `--apply` found, and leaves the NICs'
   offload, interrupts and steering, the TUN queues and the CPUs' governor until the next boot.

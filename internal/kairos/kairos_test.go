@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -31,6 +32,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/authn"
 
 	"github.com/norvexlabs/stowage/internal/spec"
+	"github.com/norvexlabs/stowage/internal/tune"
 )
 
 var params = Params{Name: "notes", Ctl: "notes-stow", Base: "ubuntu:26.04@sha256:" + strings.Repeat("a", 64),
@@ -418,6 +420,10 @@ func TestWriteContextNamesEveryFileAfterTheProject(t *testing.T) {
 	vf, err := os.ReadFile(filepath.Join(dir, "files/usr/lib/systemd/network/00-notes-sriov.network"))
 	if err != nil || !strings.Contains(string(vf), "Virtualization=microsoft\nDriver=mlx4_en mlx4_core mlx5_core mana\n") || !strings.Contains(string(vf), "Unmanaged=yes") {
 		t.Errorf("the VF's network file: %v\n%s", err, vf)
+	}
+	// Docker's journald limit, from /usr/lib: tune writes the same on a Docker host.
+	if jl, err := os.ReadFile(filepath.Join(dir, "files/usr/lib/systemd/system/docker.service.d/20-notes-journal.conf")); err != nil || !strings.HasSuffix(string(jl), "\n"+tune.JournalLimit) {
+		t.Errorf("docker's journal drop-in: %v\n%s", err, jl)
 	}
 	// The scheduled backup: the host daemon runs it, when one is configured.
 	for unit, wants := range map[string][]string{
@@ -2834,6 +2840,33 @@ func TestBundleSharesItsInstallStepsAcrossProjects(t *testing.T) {
 	for _, step := range []string{"AS image\n", "apt-get install -y --no-install-recommends", "/kairos-init -s install", "docker-ce docker-ce-cli containerd.io docker-compose-plugin"} {
 		if !strings.Contains(common, step) {
 			t.Errorf("%q is not among the steps two projects share; the first that differs:\n%s", step, a[min(shared, len(a)-1)])
+		}
+	}
+}
+
+func TestEveryRenderedConstantIsInTheRecipe(t *testing.T) {
+	t.Parallel()
+	got := rendered()
+	ty := reflect.TypeOf(Params{})
+	for i := range ty.NumMethod() {
+		m := ty.Method(i)
+		if slices.Contains([]string{"Units", "Enabled", "Absent"}, m.Name) {
+			continue // the project's: its node's inputs
+		}
+		if m.Type.NumIn() != 1 || m.Type.NumOut() != 1 {
+			continue
+		}
+		var v string
+		switch out := m.Func.Call([]reflect.Value{reflect.ValueOf(Params{})})[0].Interface().(type) {
+		case string:
+			v = out
+		case []string:
+			v = strings.Join(out, " ")
+		default:
+			continue
+		}
+		if i := slices.Index(got, m.Name); i < 0 || i%2 != 0 || got[i+1] != v {
+			t.Errorf("Params.%s renders %q, which the bundle's recipe does not hold", m.Name, v)
 		}
 	}
 }

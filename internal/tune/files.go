@@ -24,6 +24,9 @@ const (
 	ModulesFile = "etc/modules-load.d/60-stowage-net.conf"
 	UdevFile    = "etc/udev/rules.d/60-stowage-net.rules"
 	DaemonFile  = "etc/docker/daemon.json"
+	// JournalFile is Docker's unit drop-in holding JournalLimit on a Docker host the network
+	// profile tunes; Stowage's own VM carries it in its image's /usr/lib instead.
+	JournalFile = "etc/systemd/system/docker.service.d/60-stowage-journal.conf"
 	// BootUdevFile is the udev rule Boot writes: the runtime's, gone at the next boot, which writes
 	// it again.
 	BootUdevFile = "run/udev/rules.d/60-stowage-net.rules"
@@ -86,6 +89,32 @@ func (s System) daemonWants(h Host) []daemonWant {
 			return ""
 		},
 	}}
+}
+
+// JournalLimit is docker.service's journald rate limit, the [Service] section of its drop-in.
+// dockerd writes every container's lines for the journald log driver itself, so journald's
+// per-unit limit (10000 lines in 30 s by default) is shared by every service of a stack: one busy
+// service would have the others' lines dropped. The burst stays bounded (a runaway service still
+// meets it); journald's SystemMaxUse bounds the disk. systemd sets it on the unit's cgroup when
+// the unit starts: Docker takes it when it (re)starts.
+const JournalLimit = "[Service]\nLogRateLimitIntervalSec=30s\nLogRateLimitBurst=1000000\n"
+
+// journal reports whether tune writes JournalFile: a Docker host it tunes with the network
+// profile (the host runs the stack alone), under systemd, that is not Stowage's own VM.
+func (s System) journal(h Host) bool {
+	return h.network() && !s.Owned && s.Docker != nil && !s.Docker.Rootless && !s.Docker.Desktop && s.exists("run/systemd/system") && s.dockerUnit()
+}
+
+// dockerUnit reports whether Docker's engine is systemd's docker.service, whose drop-in JournalFile
+// is: a unit file of that name in one of systemd's unit directories (not a snap's engine, under a
+// unit of its own).
+func (s System) dockerUnit() bool {
+	for _, dir := range []string{"etc/systemd/system", "usr/lib/systemd/system", "lib/systemd/system"} {
+		if s.exists(dir + "/docker.service") {
+			return true
+		}
+	}
+	return false
 }
 
 // The default log driver's rotation on the network profile.
@@ -231,7 +260,13 @@ func (s System) Plan(h Host) (*Plan, error) {
 		fmt.Fprintf(&b, "ACTION==\"add\", SUBSYSTEM==\"queues\", KERNEL==\"rx-*\", TEST==\"../../tun_flags\", ATTR{rps_cpus}=\"%s\", ATTR{rps_flow_cnt}=\"%d\"\n", h.RPSMask(), h.FlowEntries())
 	}
 	files[UdevFile] = b.String()
-	for _, name := range []string{SysctlFile, ModulesFile, UdevFile} {
+	names := []string{SysctlFile, ModulesFile, UdevFile}
+	if s.journal(h) {
+		// No host size in its header: a resized host would rewrite it, and restart Docker for nothing.
+		files[JournalFile] = fmt.Sprintf("# Written by `%s tune --apply`: `%s tune --revert` removes it.\n# The journald log driver's lines: every service of the stack shares Docker's limit.\n", s.Ctl, s.Ctl) + JournalLimit
+		names = append(names, JournalFile)
+	}
+	for _, name := range names {
 		f := File{Path: name, Content: []byte(files[name])}
 		if old, err := os.ReadFile(s.path(name)); err == nil {
 			f.Old = old
@@ -481,16 +516,60 @@ func (s System) Apply(ctx context.Context, p *Plan, o ApplyOptions) ([]string, e
 		}
 	}
 	notes = append(notes, s.live(ctx, p)...)
+	unit := slices.ContainsFunc(p.Files, func(f File) bool {
+		if f.Path != JournalFile {
+			return false
+		}
+		loaded, known := s.journalLoaded(ctx)
+		return f.Changed() || known && !loaded
+	})
+	notes = append(notes, s.restartDocker(ctx, p.Daemon != nil, unit, o.RestartDocker, "as before")...)
+	return notes, nil
+}
+
+// journalLoaded reports whether systemd has loaded JournalFile into docker.service (its
+// DropInPaths): a run that wrote or removed it and stopped before its reload, or whose reload
+// failed, leaves systemd's view and the disk apart, and the next run reloads in its place. Only
+// tune's own file decides: another change to the unit is its author's to reload. known is false
+// when systemd's answer does not read: no run reloads or restarts on it alone.
+func (s System) journalLoaded(ctx context.Context) (loaded, known bool) {
+	out, err := s.Run(ctx, "systemctl", "show", "-p", "DropInPaths", "docker.service")
+	paths, ok := strings.CutPrefix(strings.TrimSpace(string(out)), "DropInPaths=")
+	if err != nil || !ok {
+		return false, false
+	}
+	return slices.Contains(strings.Fields(paths), "/"+JournalFile), true
+}
+
+// restartDocker reloads systemd when Docker's unit drop-in changed, then restarts Docker when its
+// file or its unit changed and restart asks it, else says what Docker takes when it restarts.
+func (s System) restartDocker(ctx context.Context, file, unit, restart bool, until string) []string {
+	var notes []string
+	if unit {
+		if _, err := s.Run(ctx, "systemctl", "daemon-reload"); err != nil {
+			// Docker would restart with the unit systemd holds: the next run reloads and restarts.
+			notes = append(notes, fmt.Sprintf("systemctl daemon-reload: %v: Docker's journal limit is not taken; run this again", err))
+			unit = false
+		}
+	}
+	what := ""
 	switch {
-	case p.Daemon == nil:
-	case o.RestartDocker:
+	case file && unit:
+		what = "its file and its journal limit"
+	case file:
+		what = "its file"
+	case unit:
+		what = "its journal limit"
+	default:
+		return notes
+	}
+	if restart {
 		if _, err := s.Run(ctx, "systemctl", "restart", "docker"); err != nil {
 			notes = append(notes, fmt.Sprintf("restarting Docker: %v", err))
 		}
-	default:
-		notes = append(notes, "Docker reads its file when it restarts (`systemctl restart docker`, which restarts the containers): until then it runs as before")
+		return notes
 	}
-	return notes, nil
+	return append(notes, fmt.Sprintf("Docker takes %s when it restarts (`systemctl restart docker`, which restarts the containers): until then it runs %s", what, until))
 }
 
 // loadModules loads h's modules into the running kernel.
@@ -779,8 +858,18 @@ func (s System) Revert(ctx context.Context, restartDocker bool) ([]string, error
 			return nil, err
 		}
 	}
+	unit := false
+	switch err := os.Remove(s.path(JournalFile)); {
+	case err == nil:
+		unit = true
+	case !errors.Is(err, os.ErrNotExist):
+		return nil, err
+	default:
+		loaded, _ := s.journalLoaded(ctx)
+		unit = loaded // an earlier revert removed it, and systemd still holds it
+	}
+	changed := false
 	if len(st.Daemon) > 0 {
-		changed := false
 		byFile := map[string][]daemonRecord{}
 		for _, r := range st.Daemon {
 			f := cmp.Or(r.File, DaemonFile)
@@ -793,16 +882,8 @@ func (s System) Revert(ctx context.Context, restartDocker bool) ([]string, error
 			}
 			changed = changed || c
 		}
-		switch {
-		case !changed:
-		case restartDocker:
-			if _, err := s.Run(ctx, "systemctl", "restart", "docker"); err != nil {
-				notes = append(notes, fmt.Sprintf("restarting Docker: %v", err))
-			}
-		default:
-			notes = append(notes, "Docker reads its file when it restarts (`systemctl restart docker`, which restarts the containers): until then it runs as tuned")
-		}
 	}
+	notes = append(notes, s.restartDocker(ctx, changed, unit, restartDocker, "as tuned")...)
 	for _, k := range slices.Sorted(maps.Keys(st.Sysctls)) {
 		c := Sysctl{Key: k}
 		if err := os.WriteFile(s.path(c.Path()), []byte(st.Sysctls[k]+"\n"), 0o644); err != nil {

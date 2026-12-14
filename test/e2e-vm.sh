@@ -318,7 +318,8 @@ units_from_usr() {
 	local paths
 	paths=$(on_vm "systemctl show -p Id -p FragmentPath -p DropInPaths notes.service notes-hostd.service notes-health.service notes-tune.service notes-ssh.service notes-backup.timer ssh.service docker.service") || fail "systemctl show on the VM ($1)"
 	[[ $(grep -c '^FragmentPath=/usr/lib/systemd/system/notes' <<<"$paths") == 6 ]] && ! grep -qE '^(FragmentPath|DropInPaths)=.*/etc/systemd/system/(notes|ssh\.service\.d/10-notes|docker\.service\.d/after-nftables)' <<<"$paths" &&
-		grep -q '^DropInPaths=.*/usr/lib/systemd/system/docker.service.d/10-notes-after-nftables.conf' <<<"$paths" ||
+		grep -q '^DropInPaths=.*/usr/lib/systemd/system/docker.service.d/10-notes-after-nftables.conf' <<<"$paths" &&
+		grep -q '^DropInPaths=.*/usr/lib/systemd/system/docker.service.d/20-notes-journal.conf' <<<"$paths" ||
 		{ printf '%s\n' "$paths"; fail "systemd does not run the bundle's units from /usr/lib ($1)"; }
 }
 
@@ -890,6 +891,11 @@ step_upgrade() {
 		fail "reading the earlier bundle's files on the VM"
 	[[ ! -s $WORK/parked.txt ]] || { cat "$WORK/parked.txt"; fail "the boot into 1.0.1 did not park the earlier bundle's files"; }
 	units_from_usr "after the upgrade"
+	# Docker runs with the bundle's journal limit, and the journal kept the boot before the upgrade.
+	limit=$(on_vm "systemctl show -p LogRateLimitIntervalUSec -p LogRateLimitBurst docker.service") || fail "systemctl show docker.service after the upgrade"
+	[[ $limit == *LogRateLimitIntervalUSec=30s* && $limit == *LogRateLimitBurst=1000000* ]] || { printf '%s\n' "$limit"; fail "Docker does not run with the bundle's journal limit"; }
+	on_vm "sudo journalctl --list-boots --no-pager" >"$WORK/boots.txt" || fail "journalctl --list-boots after the upgrade"
+	grep -q "${boot//-/}" "$WORK/boots.txt" || { cat "$WORK/boots.txt"; fail "the journal lost the boot before the upgrade"; }
 	# The backup the upgrade took first survives on the host, listed as local, pulled over SSH.
 	pre_upgrade=$(on_vm notes-stow backup list | awk '/local: kept on the host/ {print $1}')
 	[[ $pre_upgrade == notes-full-*-1.0.0-r1.pgdump.age ]] || { on_vm notes-stow backup list; fail "the backup the upgrade took first is not listed as kept on the host"; }

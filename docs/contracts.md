@@ -203,7 +203,8 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   Kairos's persistent state paths (kairos-init's `PERSISTENT_STATE_PATHS`, `/etc/systemd` and
   `/etc/ssh` among them), which every boot fills from its image without deleting a file or
   overwriting a newer one, so a file there would outlive its release and reach an older one on a
-  rollback: its units, their drop-ins (`/usr/lib/systemd/system/docker.service.d/10-<name>-after-nftables.conf`,
+  rollback: its units, their drop-ins (`/usr/lib/systemd/system/docker.service.d/10-<name>-after-nftables.conf`
+  and `20-<name>-journal.conf`,
   `ssh.service.d` and `ssh.socket.d`'s `10-<name>-live.conf`), the links enabling them
   (`/usr/lib/systemd/system/multi-user.target.wants`, `getty.target.wants`), its networkd file and
   its SSH settings are in `/usr/lib`, which leaves with the image; only the alias

@@ -597,6 +597,15 @@ func (s System) Inspect(ctx context.Context, h Host) []Item {
 		// is judged in its place.
 		return append(items, Item{NA, "docker", "daemon.json", "dockerd is not visible to this user (/proc hidepid)", "run tune as root to judge its file"})
 	}
+	if s.journal(h) {
+		have, _ := s.read(JournalFile)
+		ok := strings.HasSuffix(have, strings.TrimSpace(JournalLimit))
+		now := "journald's default (10000 lines in 30 s, shared by every service)"
+		if ok {
+			now = "/" + JournalFile
+		}
+		items = append(items, Item{verdict(ok), "docker", "journal rate limit", now, "LogRateLimitBurst=1000000 in 30 s for docker.service: the journald log driver's lines"})
+	}
 	daemon := s.daemonFile(args)
 	raw, err := os.ReadFile(s.path(daemon))
 	if err != nil && !os.IsNotExist(err) {

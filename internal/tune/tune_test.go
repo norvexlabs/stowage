@@ -2243,3 +2243,294 @@ func TestStackedInterruptsAreWhereTheyRunNow(t *testing.T) {
 		t.Errorf("the never-fired interrupt judged on %q, want the asked 2", cpus)
 	}
 }
+
+func TestDockersJournalLimitOnANetworkHost(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	systemd := func(s System) System {
+		if err := os.MkdirAll(filepath.Join(s.Root, "run/systemd/system"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, s.Root, "usr/lib/systemd/system/docker.service", "[Service]\n")
+		return s
+	}
+	has := func(p *Plan) bool {
+		return slices.ContainsFunc(p.Files, func(f File) bool { return f.Path == JournalFile })
+	}
+	// Neither the default profile, Stowage's own VM (its image carries it), a host without
+	// systemd, rootless Docker, nor an engine under another unit (a snap's) writes it.
+	for name, mk := range map[string]func() System{
+		"default profile": func() System { s, _ := fakeHost(t, "1500"); return systemd(s) },
+		"owned":           func() System { s, _ := fakeHost(t, "1500"); s.Profile = Network; s.Owned = true; return systemd(s) },
+		"no systemd":      func() System { s, _ := fakeHost(t, "1500"); s.Profile = Network; return s },
+		"rootless": func() System {
+			s, _ := fakeHost(t, "1500")
+			s.Profile = Network
+			s.Docker = &Docker{Rootless: true}
+			return systemd(s)
+		},
+		"another unit": func() System {
+			s, _ := fakeHost(t, "1500")
+			s.Profile = Network
+			s = systemd(s)
+			if err := os.Remove(filepath.Join(s.Root, "usr/lib/systemd/system/docker.service")); err != nil {
+				t.Fatal(err)
+			}
+			write(t, s.Root, "etc/systemd/system/snap.docker.dockerd.service", "[Service]\n")
+			return s
+		},
+	} {
+		s := mk()
+		h, _ := s.Host()
+		p, err := s.Plan(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if has(p) || find(s.Inspect(ctx, h), "docker", "journal rate limit") != nil {
+			t.Errorf("%s: the journal limit is planned or judged", name)
+		}
+	}
+	s, ran := fakeHost(t, "1500")
+	s.Profile = Network
+	s = systemd(s)
+	loadsDropIns(&s)
+	h, _ := s.Host()
+	if it := find(s.Inspect(ctx, h), "docker", "journal rate limit"); it == nil || it.State != Differs {
+		t.Fatalf("before the apply: %+v", it)
+	}
+	p, err := s.Plan(h)
+	if err != nil || !has(p) {
+		t.Fatalf("the plan has no %s: %v", JournalFile, err)
+	}
+	notes, err := s.Apply(ctx, p, ApplyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, s.Root, JournalFile); !strings.HasSuffix(got, JournalLimit) || !strings.HasPrefix(got, "# Written by `acme-stow tune --apply`") {
+		t.Errorf("%s: %q", JournalFile, got)
+	}
+	if !slices.Contains(*ran, "systemctl daemon-reload") || slices.Contains(*ran, "systemctl restart docker") ||
+		!slices.ContainsFunc(notes, func(n string) bool { return strings.Contains(n, "its file and its journal limit when it restarts") }) {
+		t.Errorf("apply ran %q, noted %q", *ran, notes)
+	}
+	if it := find(s.Inspect(ctx, h), "docker", "journal rate limit"); it == nil || it.State != OK {
+		t.Errorf("after the apply: %+v", it)
+	}
+	// A second apply changes nothing: no reload, no restart.
+	*ran = nil
+	p, _ = s.Plan(h)
+	if _, err := s.Apply(ctx, p, ApplyOptions{RestartDocker: true}); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(*ran, "systemctl daemon-reload") || slices.Contains(*ran, "systemctl restart docker") {
+		t.Errorf("an unchanged apply ran %q", *ran)
+	}
+	*ran = nil
+	if _, err := s.Revert(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Root, JournalFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the revert left %s: %v", JournalFile, err)
+	}
+	if !slices.Contains(*ran, "systemctl daemon-reload") || !slices.Contains(*ran, "systemctl restart docker") {
+		t.Errorf("revert ran %q", *ran)
+	}
+	// The limit alone changed: the restart is the unit's.
+	s2, ran2 := fakeHost(t, "1500")
+	s2.Profile = Network
+	s2 = systemd(s2)
+	loadsDropIns(&s2)
+	write(t, s2.Root, DaemonFile, `{"log-opts": {"max-size": "20m", "max-file": "5"}}`)
+	h2, _ := s2.Host()
+	p2, _ := s2.Plan(h2)
+	if p2.Daemon != nil {
+		t.Fatalf("the daemon file is planned: %s", p2.Daemon.Content)
+	}
+	if _, err := s2.Apply(ctx, p2, ApplyOptions{RestartDocker: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(*ran2, "systemctl restart docker") {
+		t.Errorf("a changed journal limit alone restarts nothing: %q", *ran2)
+	}
+}
+
+func TestDockersJournalLimitIsReloadedByTheRunAfterOneCutOff(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, ran := fakeHost(t, "1500")
+	s.Profile = Network
+	if err := os.MkdirAll(filepath.Join(s.Root, "run/systemd/system"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, s.Root, "lib/systemd/system/docker.service", "[Service]\n")
+	// systemd's view: the drop-in as the last reload found it; reloadFails makes a reload fail.
+	loaded, reloadFails := false, false
+	run := s.Run
+	s.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "systemctl" && slices.Equal(args, []string{"show", "-p", "DropInPaths", "docker.service"}) {
+			if loaded {
+				return []byte("DropInPaths=/etc/systemd/system/docker.service.d/override.conf /" + JournalFile + "\n"), nil
+			}
+			return []byte("DropInPaths=/etc/systemd/system/docker.service.d/override.conf\n"), nil
+		}
+		if name == "systemctl" && slices.Equal(args, []string{"daemon-reload"}) {
+			*ran = append(*ran, "systemctl daemon-reload")
+			if reloadFails {
+				return nil, errors.New("timed out")
+			}
+			_, err := os.Stat(filepath.Join(s.Root, JournalFile))
+			loaded = err == nil
+			return nil, nil
+		}
+		return run(ctx, name, args...)
+	}
+	h, _ := s.Host()
+	// An earlier apply wrote the drop-in as planned, and stopped before its reload.
+	p, err := s.Plan(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range p.Files {
+		if f.Path == JournalFile {
+			write(t, s.Root, JournalFile, string(f.Content))
+			if strings.Contains(string(f.Content), "MiB") {
+				t.Errorf("the drop-in names the host's size: a resize would rewrite it\n%s", f.Content)
+			}
+		}
+	}
+	p, _ = s.Plan(h)
+	if _, err := s.Apply(ctx, p, ApplyOptions{RestartDocker: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !loaded || !slices.Contains(*ran, "systemctl daemon-reload") || !slices.Contains(*ran, "systemctl restart docker") {
+		t.Errorf("the next apply ran %q", *ran)
+	}
+	// Loaded: a further apply leaves Docker alone.
+	*ran = nil
+	p, _ = s.Plan(h)
+	if _, err := s.Apply(ctx, p, ApplyOptions{RestartDocker: true}); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(*ran, "systemctl daemon-reload") || slices.Contains(*ran, "systemctl restart docker") {
+		t.Errorf("a loaded drop-in reloaded or restarted: %q", *ran)
+	}
+	// A revert whose reload fails: systemd still holds the limit, and the next revert, with no
+	// state left, reloads it away.
+	reloadFails, *ran = true, nil
+	notes, err := s.Revert(ctx, true)
+	if err != nil || !slices.ContainsFunc(notes, func(n string) bool {
+		return strings.Contains(n, "daemon-reload: timed out: Docker's journal limit is not taken; run this again")
+	}) || !loaded {
+		t.Fatalf("revert: %v, %q, ran %q", err, notes, *ran)
+	}
+	reloadFails, *ran = false, nil
+	if _, err := s.Revert(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if loaded || !slices.Contains(*ran, "systemctl daemon-reload") || !slices.Contains(*ran, "systemctl restart docker") {
+		t.Errorf("the next revert ran %q", *ran)
+	}
+	// Neither runs for another file of the unit that systemd has not loaded: its author's.
+	*ran = nil
+	if _, err := s.Revert(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(*ran, "systemctl daemon-reload") {
+		t.Errorf("a revert with nothing of tune's reloaded: %q", *ran)
+	}
+}
+
+// loadsDropIns makes s's systemd answer DropInPaths for docker.service with JournalFile once a
+// daemon-reload found it on disk, as systemd does.
+func loadsDropIns(s *System) {
+	loaded := false
+	run := s.Run
+	root := s.Root
+	s.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "systemctl" && slices.Equal(args, []string{"show", "-p", "DropInPaths", "docker.service"}) {
+			if loaded {
+				return []byte("DropInPaths=/" + JournalFile + "\n"), nil
+			}
+			return []byte("DropInPaths=\n"), nil
+		}
+		if name == "systemctl" && slices.Equal(args, []string{"daemon-reload"}) {
+			_, err := os.Stat(filepath.Join(root, JournalFile))
+			loaded = err == nil
+		}
+		return run(ctx, name, args...)
+	}
+}
+
+// systemd's answer unread: a run whose file did not change reloads and restarts nothing.
+func TestAnUnreadSystemdAnswerRestartsNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, ran := fakeHost(t, "1500")
+	s.Profile = Network
+	if err := os.MkdirAll(filepath.Join(s.Root, "run/systemd/system"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, s.Root, "lib/systemd/system/docker.service", "[Service]\n")
+	h, _ := s.Host()
+	p, _ := s.Plan(h)
+	if _, err := s.Apply(ctx, p, ApplyOptions{}); err != nil { // fakeHost's systemd answers nothing
+		t.Fatal(err)
+	}
+	*ran = nil
+	p, _ = s.Plan(h)
+	if _, err := s.Apply(ctx, p, ApplyOptions{RestartDocker: true}); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(*ran, "systemctl daemon-reload") || slices.Contains(*ran, "systemctl restart docker") {
+		t.Errorf("an unread answer reloaded or restarted: %q", *ran)
+	}
+}
+
+// A host tuned with the network profile takes the default one only through --revert, which
+// removes the journal limit: no apply leaves it behind.
+func TestTheDefaultProfileAfterTheNetworkOneRevertsFirst(t *testing.T) {
+	t.Parallel()
+	s, _ := fakeHost(t, "1500")
+	s.Profile = Network
+	if err := os.MkdirAll(filepath.Join(s.Root, "run/systemd/system"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, s.Root, "lib/systemd/system/docker.service", "[Service]\n")
+	h, _ := s.Host()
+	p, _ := s.Plan(h)
+	if _, err := s.Apply(context.Background(), p, ApplyOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	s.Profile = Default
+	h, _ = s.Host()
+	if _, err := s.Plan(h); err == nil || !strings.Contains(err.Error(), "tune --revert` first") {
+		t.Errorf("the default profile's plan on a network-tuned host: %v", err)
+	}
+}
+
+// A reload that fails restarts nothing for the journal limit alone: Docker would take the unit
+// systemd still holds.
+func TestAFailedReloadRestartsNothingForTheLimitAlone(t *testing.T) {
+	t.Parallel()
+	s, ran := fakeHost(t, "1500")
+	s.Profile = Network
+	if err := os.MkdirAll(filepath.Join(s.Root, "run/systemd/system"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, s.Root, "lib/systemd/system/docker.service", "[Service]\n")
+	write(t, s.Root, DaemonFile, `{"log-opts": {"max-size": "20m", "max-file": "5"}}`)
+	run := s.Run
+	s.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "systemctl" && slices.Equal(args, []string{"daemon-reload"}) {
+			*ran = append(*ran, "systemctl daemon-reload")
+			return nil, errors.New("timed out")
+		}
+		return run(ctx, name, args...)
+	}
+	h, _ := s.Host()
+	p, _ := s.Plan(h)
+	notes, err := s.Apply(context.Background(), p, ApplyOptions{RestartDocker: true})
+	if err != nil || slices.Contains(*ran, "systemctl restart docker") || !slices.ContainsFunc(notes, func(n string) bool { return strings.Contains(n, "run this again") }) {
+		t.Errorf("%v: ran %q, noted %q", err, *ran, notes)
+	}
+}

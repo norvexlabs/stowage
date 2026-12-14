@@ -3,6 +3,17 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.65.0]
+
+### Added
+
+- A stack whose services use Docker's `journald` log driver keeps their lines under load: the VM
+  raises journald's rate limit for Docker (30 s, a burst of 1000000 lines), which every service
+  of the stack shares, so one busy service no longer has the others' lines dropped; `tune
+  --apply` with the network profile does the same on a Docker host under systemd (Docker takes it
+  when it restarts: `--restart-docker`), `tune` judges it and `--revert` removes it. The docs
+  say the VM's journal outlives an upgrade and how to read a service's lines.
+
 ## [0.64.0] - 2026-12-11
 
 ### Added
