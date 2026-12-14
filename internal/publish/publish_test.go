@@ -1285,6 +1285,27 @@ func TestReleasesSkipsAForeignTag(t *testing.T) {
 	eq(t, "seq still counted", e.mustShip("stable", 1).Manifest.ReleaseSeq, 2)
 }
 
+// A release a later Stowage published, needing a feature this one lacks, fails the listing: its
+// release_seq is never handed out again.
+func TestReleasesRefuseAReleaseNeedingAFeatureTheyLack(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.mustShip("stable", 1)
+	p, _ := e.publisher()
+	ref, err := p.Registry.Tag(p.releaseRepo(), "9.0.0-stable-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Registry.PutArtifact(context.Background(), ref, registry.Artifact{Type: release.MediaType,
+		Data: []byte(`{"schemaVersion": 2, "needs": ["a-later-feature"], "stowage_version": "9.1.0", "release_seq": 2}`)}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Releases(context.Background(), "")
+	if !errors.As(err, new(*release.NeedsError)) || !strings.Contains(err.Error(), "stowage lock --update") {
+		t.Errorf("listing: %v", err)
+	}
+}
+
 func TestASeqIsNeverReusedAfterAPrune(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

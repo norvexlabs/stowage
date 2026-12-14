@@ -34,7 +34,7 @@ func exit(err error, stderr io.Writer) int {
 		return int(code) // the installer it ran printed its error
 	}
 	fmt.Fprintln(stderr, "error:", err)
-	if _, ok := install.Refusal(err); ok {
+	if _, ok := install.ExitRefusal(err); ok {
 		return install.ExitRefused
 	}
 	return 1

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,10 +31,32 @@ const MediaType = "application/vnd.stowage.release.v1+json"
 // SchemaVersion is the only manifest format this build reads and writes.
 const SchemaVersion = 2
 
+// Reads are the features this build reads in a release manifest beyond its schema version,
+// sorted: a manifest's Needs names the ones its reader must have. A name is added with the change
+// a reader without it would misread or half-apply, and never removed.
+var Reads = []string{}
+
+// featureName is the form of a feature's name in Needs.
+var featureName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+
+// stowageVersion is the form of a Stowage release's version a refusal names (its hint alone:
+// never ordered).
+var stowageVersion = regexp.MustCompile(`^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-[0-9A-Za-z.-]{1,40})?$`)
+
+// maxNamed is how many missing features a refusal names.
+const maxNamed = 8
+
 // Manifest describes one published release.
+//
+// Its envelope — SchemaVersion, Needs and StowageVersion — is what every reader decodes before
+// the rest, leniently (decode): it is frozen, and a change to its meaning raises the media type.
 type Manifest struct {
-	SchemaVersion int    `json:"schemaVersion"`
-	Name          string `json:"name"`
+	SchemaVersion int `json:"schemaVersion"`
+	// Needs are the features (Reads) a reader of this manifest must have, sorted; a reader that
+	// lacks one refuses it before it reads the rest (NeedsError). Encode writes them from the
+	// manifest's content (needed).
+	Needs []string `json:"needs,omitempty"`
+	Name  string   `json:"name"`
 	// ShortName names the release's installer, <short_name>-stow.
 	ShortName      string `json:"short_name"`
 	ProjectVersion string `json:"project_version"`
@@ -227,8 +250,55 @@ type Yank struct {
 	Date   time.Time `json:"date"`
 }
 
-// Encode serialises m after checking it.
+// needed are the features m's content needs of its reader, sorted: none in this build.
+func (m *Manifest) needed() []string { return nil }
+
+// NeedsError is a manifest this build does not read: it needs features (Missing) this build
+// lacks. Stowage is the Stowage that published it, which reads it.
+type NeedsError struct {
+	Missing []string
+	Stowage string
+}
+
+func (e *NeedsError) Error() string {
+	if e.Stowage == "" {
+		return fmt.Sprintf("the release needs %s, which this Stowage does not read", strings.Join(e.Missing, ", "))
+	}
+	return fmt.Sprintf("the release needs %s, which this Stowage does not read (Stowage %s published it)", strings.Join(e.Missing, ", "), e.Stowage)
+}
+
+// Fix is what to run instead: a Stowage that reads the release.
+func (e *NeedsError) Fix() string {
+	if e.Stowage == "" {
+		return "read it with a later Stowage: a later stowage command, or the release's own installer"
+	}
+	return "read it with Stowage " + e.Stowage + " or later: its stowage command, or the release's own installer"
+}
+
+// VMFix is Fix on a VM, whose OS's installer reads every release it moves to: the VM crosses a
+// release that installer reads and a Stowage reading this one published.
+func (e *NeedsError) VMFix() string {
+	by := "a later Stowage"
+	if e.Stowage != "" {
+		by = "Stowage " + e.Stowage + " or later"
+	}
+	return "upgrade the VM first to a release " + by + " published that this VM still reads (upgrade --version <it>), then to this one"
+}
+
+// missing are the names of needs that reads lacks, in needs' order.
+func missing(needs, reads []string) []string {
+	var out []string
+	for _, n := range needs {
+		if !slices.Contains(reads, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// Encode serialises m after checking it, with the features its content needs.
 func (m *Manifest) Encode() ([]byte, error) {
+	m.Needs = m.needed()
 	if err := m.check(); err != nil {
 		return nil, err
 	}
@@ -244,6 +314,7 @@ func Decode(raw []byte) (*Manifest, error) { return decode(raw, (*Manifest).chec
 // since the bundle is built before the release is published and serves every channel it is
 // promoted to.
 func (m *Manifest) EncodeBundled() ([]byte, error) {
+	m.Needs = m.needed()
 	if err := m.checkBundled(); err != nil {
 		return nil, err
 	}
@@ -257,11 +328,40 @@ func DecodeBundled(raw []byte) (*Manifest, error) { return decode(raw, (*Manifes
 func (m *Manifest) Bundled() bool { return m.Channel == "" && m.Tag == "" }
 
 func decode(raw []byte, check func(*Manifest) error) (*Manifest, error) {
+	// The envelope, read leniently: a manifest needing what this build lacks is refused before its
+	// body, whose fields this build may not know.
 	var probe struct {
-		SchemaVersion int `json:"schemaVersion"`
+		SchemaVersion  int    `json:"schemaVersion"`
+		Needs          []any  `json:"needs"`
+		StowageVersion string `json:"stowage_version"`
 	}
 	if err := json.Unmarshal(raw, &probe); err != nil {
 		return nil, fmt.Errorf("release manifest: %w", err)
+	}
+	// The envelope is read before any signature is checked: what a refusal says of it is only
+	// names and a version of their own forms, a few of them.
+	var needs []string
+	other := false
+	for _, n := range probe.Needs {
+		if name, ok := n.(string); ok && featureName.MatchString(name) {
+			needs = append(needs, name)
+		} else {
+			other = true
+		}
+	}
+	lack := missing(needs, Reads)
+	if len(lack) > maxNamed {
+		lack = append(lack[:maxNamed], fmt.Sprintf("%d more", len(lack)-maxNamed))
+	}
+	if other {
+		lack = append(lack, "a feature of another form")
+	}
+	if len(lack) > 0 {
+		stowage := probe.StowageVersion
+		if !stowageVersion.MatchString(stowage) {
+			stowage = ""
+		}
+		return nil, &NeedsError{Missing: lack, Stowage: stowage}
 	}
 	if probe.SchemaVersion != SchemaVersion {
 		return nil, fmt.Errorf("release manifest schemaVersion %d is not supported (this stowage reads %d); upgrade stowage", probe.SchemaVersion, SchemaVersion)
@@ -327,6 +427,13 @@ func (m *Manifest) check() error {
 		return fmt.Errorf("release manifest: release_seq %d", m.ReleaseSeq)
 	case m.Scheme.Provider == "":
 		return errors.New("release manifest: scheme.provider is required")
+	case !slices.IsSorted(m.Needs) || len(slices.Compact(slices.Clone(m.Needs))) != len(m.Needs):
+		return fmt.Errorf("release manifest: needs %q is not sorted, or repeats a name", m.Needs)
+	}
+	for _, n := range m.Needs {
+		if !featureName.MatchString(n) {
+			return fmt.Errorf("release manifest: needs: %q is no feature name", n)
+		}
 	}
 	for k := range m.Artifacts.Images {
 		if m.Artifacts.Configs[k] == "" || m.Artifacts.Manifests[k] == "" {

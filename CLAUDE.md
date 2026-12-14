@@ -299,6 +299,16 @@ asks for one:
 - **Versions are opaque**: only a `version.Scheme` validates, orders or renders a version. Never
   parse, compare or sort versions or tags as strings anywhere else; consumers order releases by the
   scheme recorded in the manifest, never by tag.
+- **A reader tests named features, never versions**: every Stowage tool that reads a release (the
+  operator's `stowage`, each installer, the provider, stowage-deploy) offers the features it has
+  (`capabilities`), and a release requires the ones its reader needs (`needs`, in the release
+  manifest's envelope: decoded before the strict body, and frozen — a change to it raises its
+  format). A reader that lacks one refuses before it acts, exit 3, naming the feature and the
+  Stowage release that brings it; a consumer relays that refusal, never decides it. A change that
+  a reader older than it would misread or half-apply adds its feature name to `needs` in the same
+  change; a version appears only in a refusal's hint. A tool that is not release-specific is pinned
+  by its own lock (`stowage.lock`, OpenTofu's `required_version` and `.terraform.lock.hcl`), never
+  by a file of ours.
 - **Inputs digests are complete**: anything that can change an artifact enters its node's digest,
   and nothing else does (the version only where the artifact embeds it). A change to what a node
   reads updates `internal/graph` and its tests together.

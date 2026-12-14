@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/norvexlabs/stowage/internal/release"
 )
 
 // Refused is a refusal: a rule of the installer said no before the run changed anything. Its
@@ -64,6 +66,20 @@ func Refusal(err error) (Refused, bool) {
 		return Refused{}, false
 	}
 	return r, true
+}
+
+// ExitRefusal is Refusal where a command or the host daemon answers: there a release manifest
+// needing a feature this build lacks (release.NeedsError) is a refusal too — nothing was read of
+// it — its fix naming the Stowage that reads it. Inside a run it stays a failure (Refusal), so a
+// read that passes over refusals fails closed on it.
+func ExitRefusal(err error) (Refused, bool) {
+	if r, ok := Refusal(err); ok || err == nil || errors.As(err, new(changedErr)) {
+		return r, ok
+	}
+	if ne, ok := errors.AsType[*release.NeedsError](err); ok {
+		return Refused{Reason: err.Error(), Fix: ne.Fix(), cause: err}, true
+	}
+	return Refused{}, false
 }
 
 // sameArgs is the fix of a refusal another installer answers: run ctl in this one's place with
@@ -219,7 +235,7 @@ type StatusRefused struct {
 // printStatusRefused prints the StatusRefused of err when it is a refusal, and returns err: a
 // failure prints nothing.
 func printStatusRefused(out io.Writer, err error) error {
-	r, ok := Refusal(err)
+	r, ok := ExitRefusal(err)
 	if !ok {
 		return err
 	}
@@ -298,7 +314,7 @@ func (in *Installer) printResult(ctx context.Context, out io.Writer, kind verbKi
 // nothing to do, and returns err: a failure prints none. release is the release installed after
 // the run, done telling whether it changed the install.
 func printMachineResult(out io.Writer, err error, nothing bool, release func(done bool) *Version) error {
-	refused, ok := Refusal(err)
+	refused, ok := ExitRefusal(err)
 	if err != nil && !ok {
 		return err
 	}

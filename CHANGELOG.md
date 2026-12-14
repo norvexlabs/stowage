@@ -13,6 +13,11 @@ follow [SemVer](https://semver.org/).
   --apply` with the network profile does the same on a Docker host under systemd (Docker takes it
   when it restarts: `--restart-docker`), `tune` judges it and `--revert` removes it. The docs
   say the VM's journal outlives an upgrade and how to read a service's lines.
+- A release names the features its reader needs (`needs` in its manifest, read before the rest),
+  so a `stowage` or an installer too old for a release refuses it up front (exit 3), naming the
+  features and the Stowage release that reads it — `resolve`, `fetch`, `updates` and `upgrade
+  --version` alike — rather than failing on a manifest it cannot decode. This release needs
+  nothing new: releases it publishes stay readable by earlier installers.
 
 ## [0.64.0] - 2026-12-11
 

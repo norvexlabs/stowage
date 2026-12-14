@@ -514,6 +514,18 @@ The release manifest (artifact type `application/vnd.stowage.release.v1+json`) h
 - `release_seq`: the channel's publication number, never reused;
 - `inputs`: the release's inputs digest;
 - `scheme`: the provider and its config, so a consumer orders releases without the spec;
+- `needs` (left out when empty): the features a reader of the manifest must have, sorted — the
+  `stowage` command, an installer reading another release (`updates`, `upgrade --version`), a
+  mirror. Every reader decodes `schemaVersion`, `needs` and `stowage_version` first, leniently,
+  and refuses a release needing a feature it lacks before it reads the rest (exit 3: `the release
+  needs <features>, which this Stowage does not read (Stowage <stowage_version> published it)`,
+  fix `read it with Stowage <stowage_version> or later: its stowage command, or the release's own
+  installer`; only a name of the feature form, at most 8 of them, and a version of a release's
+  form are repeated: the envelope is read before any signature). `ship`, `promote`, `yank` and
+  `prune` meeting one in the repository fail, never pass over it (its `release_seq` counts): `<tag>:
+  the release needs …: move stowage.lock to the Stowage that reads it (stowage lock --update)`.
+  `ship` writes it from what the release holds; a Stowage adds a feature to it with the change an
+  older reader would misread. This Stowage writes none;
 - `stowage_version`: the `stowage` that published it, the version `stowage.lock` pins;
 - `artifacts`:
   - `images`: each image's digest, keyed by the spec's image key, plus `front` (the front

@@ -578,6 +578,11 @@ func readRelease(ctx context.Context, c *registry.Client, repo, tag string) (*re
 	if err == nil {
 		_, err = scheme(m)
 	}
+	if ne, ok := errors.AsType[*release.NeedsError](err); ok {
+		// Never passed over as another Stowage's format: the release is this project's, and every
+		// read fails closed on it, refused where the command answers (ExitRefusal).
+		return nil, v1.Hash{}, fmt.Errorf("release manifest %s: %w", tag, ne)
+	}
 	if err != nil {
 		return nil, v1.Hash{}, foreignManifest{tag, err}
 	}

@@ -229,6 +229,23 @@ says which `stowage` to run.
 change. A consumer that meets an unknown major refuses with an actionable error ("this release needs
 installer ≥ 2 — re-run the bootstrap one-liner" / "upgrade `<short>-stow` first").
 
+Within a schema, **readers test named features, never versions**, in both directions. A reader
+offers what it has (`capabilities`: `stowage capabilities`, `describe`, the seed); a release
+requires what its reader needs (`needs`, in the manifest's envelope). The envelope —
+`schemaVersion`, `needs`, `stowage_version` — is decoded first and leniently, so a reader older
+than the release still reads it and refuses before the strict body (exit 3), naming the feature
+and the Stowage that published it; it is frozen, and changes only with the media type. The
+refusal is the reader's, never a consumer's: the operator's `stowage`, an installer reading the
+next release, the provider and stowage-deploy all reach a release through Stowage, so one check
+serves them, the `stowage` run by hand included. A tool that is not release-specific is pinned
+by its own ecosystem's lock (`stowage.lock` for the publisher, OpenTofu's `required_version` and
+`.terraform.lock.hcl`), never by a file of ours. Precedents: ZFS feature flags, git's
+`repositoryformatversion` and `extensions.*`, go.mod's `go` line; Kubernetes' version skew for the
+consumers, which read machine formats N and N-1. The envelope is read before any signature is
+checked: a manifest pushed without the release key fails a read that meets it (closed, as a
+manifest that does not decode does: it could be the release asked), and the Stowage its hint
+names is only of a release's form, unverified; the release read is always the signed one.
+
 ### 3.4 Release identity = project version + package revision
 
 Every channel writes into the same repositories, so no tag one channel can write may be a tag
@@ -530,8 +547,8 @@ so a field an older one does not know makes it refuse the release, and an instal
 never read an upgrade. A record a later Stowage adds goes in the release artifact's OCI manifest
 annotations instead, which the same signature covers (its subject is that manifest's digest) and
 an older installer ignores: `dev.stowage.opentofu`, the OpenTofu package's digest for a project
-that declares `opentofu` (absent otherwise). A change no older installer may ignore raises
-`schemaVersion`.
+that declares `opentofu` (absent otherwise). A change no older installer may ignore adds a feature
+name to `needs` (§ 3.3), or raises `schemaVersion` when the envelope itself changes.
 
 A release shipped without disks records `"boot_disks": {"release": "<tag>", "stowage_version":
 "…", "disks": {…}}` in their place: the disk set its installs boot.

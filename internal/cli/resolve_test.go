@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -624,5 +625,36 @@ func TestResolveAfterAcrossSchemes(t *testing.T) {
 	e.publish(t, "one", 1, "other", func(m *release.Manifest) { m.Scheme = release.Scheme{Provider: "command"} })
 	if _, stderr, code := e.resolve(t, "--after", "one", "--channel", "stable", "--key", key); code != 3 || !strings.Contains(stderr, "one: not a version of notes by the scheme of any of its signed releases on stable") {
 		t.Errorf("V no signed scheme takes: exit %d: %s", code, stderr)
+	}
+}
+
+func TestAReleaseNeedingAFeatureThisStowageLacksIsRefused(t *testing.T) {
+	t.Parallel()
+	e := newResolveEnv(t)
+	key := keyFile(t, e.signer)
+	m := e.publish(t, "1.0.0", 1, "stable", nil, e.signer)
+	raw, err := m.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A later Stowage's release: a feature this build lacks, and a field it does not know.
+	later := strings.Replace(string(raw), `"schemaVersion": 2,`, `"schemaVersion": 2, "needs": ["a-later-feature"], "a_later_field": true,`, 1)
+	later = strings.Replace(later, `"tag": "1.0.0-stable-1"`, `"tag": "2.0.0-stable-1"`, 1)
+	later = strings.Replace(later, `"project_version": "1.0.0"`, `"project_version": "2.0.0"`, 1)
+	later = regexp.MustCompile(`"stowage_version": "[^"]*"`).ReplaceAllString(later, `"stowage_version": "9.1.0"`)
+	e.put(t, "2.0.0-stable-1", []byte(later), e.signer)
+	want := []string{"the release needs a-later-feature, which this Stowage does not read (Stowage 9.1.0 published it)",
+		"stowage: to go on: read it with Stowage 9.1.0 or later: its stowage command, or the release's own installer"}
+	for name, args := range map[string][]string{
+		"resolve":         {"2.0.0", "--key", key},
+		"resolve --after": {"--after", "1.0.0", "--channel", "stable", "--key", key},
+	} {
+		_, stderr, code := e.resolve(t, args...)
+		if code != 3 || !strings.Contains(stderr, want[0]) || !strings.Contains(stderr, want[1]) {
+			t.Errorf("%s: exit %d: %s", name, code, stderr)
+		}
+	}
+	if _, stderr, code := e.fetch(t, "2.0.0", "opentofu", filepath.Join(t.TempDir(), "o"), "--key", key); code != 3 || !strings.Contains(stderr, want[1]) {
+		t.Errorf("fetch: exit %d: %s", code, stderr)
 	}
 }

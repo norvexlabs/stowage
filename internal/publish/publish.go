@@ -208,6 +208,10 @@ func (p *Publisher) readRelease(ctx context.Context, tag string) (*Ref, error) {
 	if err == nil {
 		err = m.Annotated(a.Annotations)
 	}
+	if ne, ok := errors.AsType[*release.NeedsError](err); ok {
+		// A later Stowage published it: never passed over, as its release_seq and its tag count.
+		return nil, fmt.Errorf("%s: %w: move stowage.lock to the Stowage that reads it (stowage lock --update)", t, ne)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w: %w", t, registry.ErrNotArtifact, err)
 	}

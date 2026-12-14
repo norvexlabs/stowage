@@ -170,7 +170,7 @@ func (o *options) loginClient(ca string) (*registry.Client, error) {
 // refusedExit prints a refusal (install.Refused) with its fix and exits with ExitRefused; any
 // other error is returned as is.
 func refusedExit(o *options, err error) error {
-	r, ok := install.Refusal(err)
+	r, ok := install.ExitRefusal(err)
 	if !ok {
 		return err
 	}

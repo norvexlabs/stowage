@@ -916,7 +916,7 @@ func replyErr(w http.ResponseWriter, err error) {
 		code = he.code
 	}
 	body := map[string]any{"error": err.Error()}
-	if r, ok := Refusal(err); ok {
+	if r, ok := ExitRefusal(err); ok {
 		body["refused"] = true
 		if r.Fix != "" {
 			body["fix"] = r.Fix
@@ -931,8 +931,12 @@ func replyErr(w http.ResponseWriter, err error) {
 // failAs is err answered with code, a refusal kept one, with its fix or without.
 func failAs(code int, err error) error {
 	he := httpError{code, err.Error()}
+	// The daemon's answer: a release needing a feature it lacks is a refusal here, its fix the VM's.
 	if r, ok := Refusal(err); ok {
 		return Refused{Reason: he.msg, Fix: r.Fix, Absent: r.Absent, cause: he}
+	}
+	if ne, ok := errors.AsType[*release.NeedsError](err); ok && !errors.As(err, new(changedErr)) {
+		return Refused{Reason: he.msg, Fix: ne.VMFix(), cause: he}
 	}
 	return he
 }

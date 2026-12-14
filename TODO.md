@@ -146,6 +146,14 @@ Cloud alone proven.
 
 ## Should
 
+- **The operator's release-specific verbs run by the pinned release's own installer**: the same
+  rule as on the box ("a release is run by the installer it carries"): the
+  operator's release-specific verbs run by the pinned release's own `<short>-stow` (published for
+  linux and darwin, which already runs the operator's verbs), fetched by digest into a cache
+  shared by every operator directory, so the `stowage` on `PATH` shrinks to a resolver (find the
+  signed release, check it, fetch by digest) and two directories on different pins never share a
+  release-specific tool.
+
 - **An L4 route's sources for the chart on Kubernetes** (beyond parity: today lint warns of a
   route with an `allow_input` the chart publishes until `shapes.kubernetes.guarded` or `unserved`
   lists it, and the chart reads the input as any other): `k8s install` and `k8s upgrade` give the

@@ -349,7 +349,8 @@ real `describe --json`, of [examples/full](../examples/full), is
   channel or in the repository, `latest` without `--channel`, a channel without a pointer, a
   pointer no key given signs, a yanked pointer, `--revision` with `latest`, a version signed on several channels without `--channel`, a
   `--channel` that is no channel name, a version no scheme of the repository's releases takes, a yanked release without `--allow-yanked`, a release published
-  without an installer); `1` failed (the registry not read, a release manifest of the repository
+  without an installer, a release manifest of the repository needing a feature this `stowage` lacks
+  ([A release's needs](#a-releases-needs))); `1` failed (the registry not read, a release manifest of the repository
   that does not decode (from a newer Stowage: resolve with that one), the installer not in the registry, a signature that could not be checked (a referrer not
   read, or one gone between two reads of it), a pointer its release's tag no longer holds (a yank or a
   rebuild under way: try again once it ends), a pointer naming another project's or channel's release, a `--key` or `--registry-ca` file that cannot be read
@@ -550,6 +551,23 @@ new install's file, is a breaking change.
   `--ca`, the chain read from the front, the client CA), as `status` prints it
   after `warning: ` ([installer](installer.md), "P-256 CAs").
 
+## A release's needs
+
+A release manifest names the features its reader must have (`needs`, [publisher](publisher.md)):
+the reader that lacks one refuses the release before it reads the rest, so a consumer never
+compares Stowage versions. `stowage resolve` (`--after` included) and `stowage fetch` exit `3`, and
+an installer's `updates` and `upgrade --version` refuse it (exit `3`; `refused` under `--json`):
+the reason `the release needs <features>, which this Stowage does not read (Stowage <version>
+published it)` and the fix `read it with Stowage <version> or later: its stowage command, or the
+release's own installer` (on a VM, whose OS's installer reads every release it moves to: `upgrade
+the VM first to a release Stowage <version> or later published that this VM still reads (upgrade
+--version <it>), then to this one`). A program running them relays that refusal as it relays any other.
+The installer's own manifest, or the kept installer's, needing a feature is no refusal: that
+installer runs it, and this one fails (exit `1`: `its release manifest needs …, which this installer
+does not read: run that installer`). A
+reader before Stowage 0.65.0 does not read `needs`: it fails on such a manifest as on any it does
+not decode (exit `1`).
+
 ## Exit status
 
 - **Exit status** of every `<short>-stow` run: `0` done, or nothing to do; `3` refused — a rule
@@ -560,7 +578,8 @@ new install's file, is a breaking change.
   a failure (`1`), as is a rollback whose start fails after the files went back, and `tune
   --apply`'s start of the stack after its consent: the install changed. A kept installer that cannot be read, whose manifest this installer cannot decode, or whose
   probe gives no answer (it timed out, did not start, or exited otherwise than 1) fails (`1`);
-  one that carries another release, or carries none, or exits 1 on reading its own, is refused. The refusals (each exits 3): the
+  one that carries another release, or carries none, or exits 1 on reading its own, is refused. The refusals (each exits 3): a
+  release needing a feature this installer lacks ([A release's needs](#a-releases-needs)); the
   directory holds no install (`upgrade`, `rollback`, `uninstall`, `status`, `secrets export`), or another project's install, or one kept by another installer name; another
   lifecycle run holds the install's lock, or a hook's or a check's container an earlier run left
   is there (a refused first install may leave the directory it made, empty but for its lock

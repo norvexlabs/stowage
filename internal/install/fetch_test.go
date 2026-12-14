@@ -1161,3 +1161,76 @@ func TestUnorderedWithoutVersionIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// upgrade --version to a release needing a feature this installer lacks is its refusal, before
+// anything runs, naming the Stowage that reads it.
+func TestUpgradeVersionRefusesAReleaseNeedingAFeatureItLacks(t *testing.T) {
+	t.Parallel()
+	p := published(t, spec.Provider{Name: "none"}, nil)
+	ref, _ := registry.New(authn.NewMultiKeychain()).Tag(p.prefix+"/notes-release", "2.0.0-1")
+	if _, err := registry.New(authn.NewMultiKeychain()).PutArtifact(context.Background(), ref, registry.Artifact{Type: release.MediaType,
+		Data: []byte(`{"schemaVersion": 2, "needs": ["a-later-feature"], "stowage_version": "9.1.0", "a_later_field": 1}`)}); err != nil {
+		t.Fatal(err)
+	}
+	p.ran = nil
+	err := p.upgradeTo("2.0.0", nil, nil)
+	r, refused := ExitRefusal(err)
+	if !refused || !strings.Contains(err.Error(), "the release needs a-later-feature") || !strings.Contains(r.Fix, "Stowage 9.1.0 or later") || len(p.ran) != 0 {
+		t.Errorf("refused %v (%q): %v, ran %q", refused, r.Fix, err, p.ran)
+	}
+}
+
+// A plain upgrade meeting a later revision it cannot read for want of a feature fails (exit 3 at
+// the command), never says the install runs the latest release.
+func TestAPlainUpgradeFailsOnARevisionNeedingAFeatureItLacks(t *testing.T) {
+	t.Parallel()
+	p := published(t, spec.Provider{Name: "none"}, nil)
+	ref, _ := registry.New(authn.NewMultiKeychain()).Tag(p.prefix+"/notes-release", "1.0.0-2")
+	if _, err := registry.New(authn.NewMultiKeychain()).PutArtifact(context.Background(), ref, registry.Artifact{Type: release.MediaType,
+		Data: []byte(`{"schemaVersion": 2, "needs": ["a-later-feature"], "stowage_version": "9.1.0"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	in := p.installer(nil)
+	in.R = p.r
+	done, err := in.UpgradeRevision(context.Background(), nil)
+	if _, inside := Refusal(err); done || err == nil || inside || !strings.Contains(err.Error(), "the release needs a-later-feature") {
+		t.Fatalf("%v %v (a refusal inside the run: %v)", done, err, inside)
+	}
+	if r, ok := ExitRefusal(err); !ok || !strings.Contains(r.Fix, "Stowage 9.1.0 or later") {
+		t.Errorf("at the command: %v %q", ok, r.Fix)
+	}
+}
+
+// An installer's own manifest needing a feature this one lacks is that installer's to run: a
+// failure, never a refusal naming another Stowage.
+func TestAnInstallersOwnManifestNeedingAFeatureFails(t *testing.T) {
+	t.Parallel()
+	_, err := payloadRelease(payload.Files{payload.Release: []byte(`{"schemaVersion": 2, "needs": ["a-later-feature"], "stowage_version": "9.1.0"}`)})
+	if _, ok := ExitRefusal(err); err == nil || ok || !strings.Contains(err.Error(), "needs a-later-feature, which this installer does not read: run that installer") {
+		t.Errorf("%v (refused %v)", err, ok)
+	}
+}
+
+// A release needing a feature this build lacks is never passed over as another Stowage's format:
+// the channel's read fails on it, so a mirror's yanks, a seed's channel and a disk set's pointer
+// fail closed; the host daemon answers it refused, with the fix.
+func TestAReleaseNeedingAFeatureFailsTheChannelsRead(t *testing.T) {
+	t.Parallel()
+	p := published(t, spec.Provider{Name: "none"}, nil)
+	ref, _ := registry.New(authn.NewMultiKeychain()).Tag(p.prefix+"/notes-release", "1.0.0-2")
+	if _, err := registry.New(authn.NewMultiKeychain()).PutArtifact(context.Background(), ref, registry.Artifact{Type: release.MediaType,
+		Data: []byte(`{"schemaVersion": 2, "needs": ["a-later-feature"], "stowage_version": "9.1.0"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	read, err := readChannel(context.Background(), registry.New(authn.NewMultiKeychain()), p.prefix, "notes", "stable")
+	if err == nil {
+		err = read.failed()
+	}
+	if !errors.As(err, new(*release.NeedsError)) || errors.As(err, new(foreignManifest)) {
+		t.Errorf("the channel's read: %v", err)
+	}
+	r, ok := Refusal(failAs(http.StatusBadGateway, err))
+	if !ok || r.Fix != "upgrade the VM first to a release Stowage 9.1.0 or later published that this VM still reads (upgrade --version <it>), then to this one" {
+		t.Errorf("the daemon's answer: refused %v, fix %q", ok, r.Fix)
+	}
+}

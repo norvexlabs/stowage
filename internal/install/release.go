@@ -159,11 +159,21 @@ func payloadRelease(files payload.Files) (*release.Manifest, error) {
 	case pok && bok:
 		return nil, fmt.Errorf("the installer's payload has both %s and %s", payload.Release, payload.Bundled)
 	case pok:
-		return release.Decode(published)
+		return ownManifest(release.Decode(published))
 	case bok:
-		return release.DecodeBundled(bundled)
+		return ownManifest(release.DecodeBundled(bundled))
 	}
 	return nil, fmt.Errorf("the installer's payload has no %s", payload.Release)
+}
+
+// ownManifest is an installer's own manifest as payloadRelease reads it: one needing a feature
+// this build lacks is that installer's to run, a failure here (exit 1) as one that does not decode,
+// never a refusal naming another Stowage.
+func ownManifest(m *release.Manifest, err error) (*release.Manifest, error) {
+	if ne, ok := errors.AsType[*release.NeedsError](err); ok {
+		return nil, fmt.Errorf("its release manifest needs %s, which this installer does not read: run that installer", strings.Join(ne.Missing, ", "))
+	}
+	return m, err
 }
 
 // payloadKeys are the trusted public keys an installer's payload carries, by file name.
