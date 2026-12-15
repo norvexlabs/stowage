@@ -53,10 +53,11 @@ Cloud alone proven.
    - The audit allowances in `examples/full/audit-allow.yaml` (the OS bundle's containerd,
      containerd-shim-runc-v2, ctr and runc, until 2027-01-31, each narrowed to its package and
      binary; every project with the kairos shape and `audit` needs the same): removed once Docker
-     ships fixed builds. Those builds do not link x/net's HTTP/2 server, where GO-2026-6612's bug
-     is, but the scanner matches on the module's version. Checked
-     2026-12-02: Docker's containerd.io 2.4.2-4 (a Go 1.27.4 rebuild) is containerd v2.4.2 (x/net
-     0.58.0) with runc v1.5.2 (x/net 0.55.0), upstream's latest: no fix yet.
+     ships fixed builds. govulncheck in binary mode finds the vulnerable symbols in them: they are
+     affected, not only matched by version. Checked 2026-12-15: Docker's containerd.io 2.4.3-1 for
+     Ubuntu 26.04 carries runc v1.5.3 (x/net 0.55.0, Go 1.27.5); runc v1.6.0 (2026-11-27, x/net
+     0.63.0) fixes GO-2026-6612 and the others, but no containerd.io ships it yet; containerd
+     v2.4.3 still requires x/net 0.60.0 (its main 0.63.0), Compose v5.8.1 and its main 0.60.0.
 
    How: `make self-audit` fails on a stale stopgap: an override the release the recipe builds
    already requires at that version or past it, a raise (the recipes' and the examples'
@@ -65,6 +66,15 @@ Cloud alone proven.
    Caddy, grype or rclone carrying the module: move the recipe, then drop the override; a base
    build carrying the package: repin it, then drop the raise), the `apk upgrade` and any module the
    release does not require it leaves to judge, base repins, and the findings with no fix yet.
+
+2. **A Go finding is judged by the code the binary links, not only by its module's version**: at
+   publish, govulncheck in binary mode runs on each Go binary an artifact's SBOM lists, and its
+   result is attached beside the SBOM as a signed OpenVEX attestation (`not_affected`,
+   `vulnerable_code_not_present`, for each finding whose symbols the binary does not hold).
+   `audit` reads it and applies it, its JSON showing the finding with its VEX status, never
+   dropping it; the gate and the allowances then hold only the findings that are affected. A Go
+   binary an upstream pins to an old toolchain on purpose (a base image's helper) otherwise holds
+   dozens of stdlib findings no rebuild will ever clear, though none of their code is linked.
 
 ### Networking
 
