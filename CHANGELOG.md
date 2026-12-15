@@ -29,6 +29,9 @@ follow [SemVer](https://semver.org/).
 
 ### Fixed
 
+- The installer's `audit` now audits the installer itself too (each of its platforms' images):
+  its copy of the release names no installer, so it reads the release's manifest as published,
+  signed and the same build, for it.
 - A signing key added after a release shipped now attests that release's VEX at its next ship,
   as it attests its SBOMs: before, it did not when another key's VEX was already there, so a
   reader trusting only the new key judged the release's Go findings without it.

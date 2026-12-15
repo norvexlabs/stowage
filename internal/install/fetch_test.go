@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1232,5 +1233,77 @@ func TestAReleaseNeedingAFeatureFailsTheChannelsRead(t *testing.T) {
 	r, ok := Refusal(failAs(http.StatusBadGateway, err))
 	if !ok || r.Fix != "upgrade the VM first to a release Stowage 9.1.0 or later published that this VM still reads (upgrade --version <it>), then to this one" {
 		t.Errorf("the daemon's answer: refused %v, fix %q", ok, r.Fix)
+	}
+}
+
+// An audit of the release an install runs, or an installer carries, takes its installer's digest
+// from the manifest under its own tag (signed by a trusted key, the same build) when its own copy
+// names none: the installer's SBOM and its gate record are on that digest. Unsigned, another
+// build, or another artifact: it goes on without them, logged — but --fail-on gate, which needs
+// the record, fails. Yanked since, or beside a tag that does not read, it is taken.
+func TestAnAuditReadsTheReleasesInstallerFromItsPublishedManifest(t *testing.T) {
+	t.Parallel()
+	k := testutil.NewKeySigner(t)
+	p := publishedWith(t, spec.Provider{Name: "none"}, nil, payload.Files{payload.KeysDir + "release.pub": k.PEM})
+	in := p.installer(nil)
+	src, err := in.auditRelease(context.Background(), AuditOptions{})
+	if err != nil || src.m.Artifacts.Installer != "" {
+		t.Fatalf("an unsigned release: %v, installer %q", err, src.m.Artifacts.Installer)
+	}
+	if !strings.Contains(p.log.String(), "the installer is not audited, and no gate record is read") {
+		t.Errorf("not logged:\n%s", p.log)
+	}
+	if _, err := in.auditRelease(context.Background(), AuditOptions{Gate: true}); err == nil || !strings.Contains(err.Error(), "--fail-on gate: notes 1.0.0 (revision 1) as published in ") {
+		t.Fatalf("--fail-on gate, unsigned: %v", err)
+	}
+	if p.r.Manifest.Artifacts.Installer != "" {
+		t.Fatal("the installer's own release was changed")
+	}
+	// The cases below are the published manifest, read back, put again changed and signed.
+	c := registry.New(authn.NewMultiKeychain())
+	orig, _, err := readRelease(context.Background(), c, p.prefix+"/notes-release", "1.0.0-1")
+	if err != nil || orig == nil || orig.Artifacts.Installer == "" {
+		t.Fatalf("the published manifest: %v", err)
+	}
+	put := func(f func(m *release.Manifest)) {
+		m := *orig
+		m.Artifacts.Images = maps.Clone(orig.Artifacts.Images)
+		f(&m)
+		p.putRelease("1.0.0-1", &m)
+		p.signRelease("1.0.0-1", k)
+	}
+	// Yanked since it was installed, with an OpenTofu package (which only the published
+	// manifest's annotations carry), beside a tag of another release that does not read.
+	tofu := "sha256:" + strings.Repeat("d", 64)
+	put(func(m *release.Manifest) {
+		m.Yanked, m.Artifacts.OpenTofu = &release.Yank{Reason: "a finding", Date: time.Now()}, tofu
+	})
+	if full, _, err := readRelease(context.Background(), c, p.prefix+"/notes-release", "1.0.0-1"); err != nil || full.Artifacts.OpenTofu != tofu || full.Yanked == nil {
+		t.Fatalf("the published manifest carries no OpenTofu package or yank (%v): the case proves nothing", err)
+	}
+	p.publish("2.0.0", 1, nil, nil)
+	unread := "2.0.0-1"
+	p.downFor.Store(&unread)
+	src, err = in.auditRelease(context.Background(), AuditOptions{Gate: true})
+	if err != nil || src.m.Artifacts.Installer != orig.Artifacts.Installer || src.m.Yanked != nil {
+		t.Fatalf("signed, yanked since, with an OpenTofu package: %v, %+v", err, src.m)
+	}
+	// On an operator's machine (no install there), the installer's own release: read, not changed.
+	op := p.installer(func(o *Options) { o.Dir = t.TempDir() })
+	if src, err := op.auditRelease(context.Background(), AuditOptions{Gate: true}); err != nil || src.m.Artifacts.Installer != orig.Artifacts.Installer || op.R.Manifest.Artifacts.Installer != "" {
+		t.Fatalf("on an operator's machine: %v, installer %q, its own release's %q", err, src.m.Artifacts.Installer, op.R.Manifest.Artifacts.Installer)
+	}
+	for what, c := range map[string]struct {
+		f    func(*release.Manifest)
+		want string
+	}{
+		"another build":    {func(m *release.Manifest) { m.Inputs = "sha256:" + strings.Repeat("b", 64) }, "is another build"},
+		"another artifact": {func(m *release.Manifest) { m.Artifacts.Images["web"] = "sha256:" + strings.Repeat("c", 64) }, "is another build"},
+		"no installer":     {func(m *release.Manifest) { m.Artifacts.Installer = "" }, "names no installer"},
+	} {
+		put(c.f)
+		if _, err := in.auditRelease(context.Background(), AuditOptions{Gate: true}); err == nil || !strings.Contains(err.Error(), "the manifest under 1.0.0-1 "+c.want) {
+			t.Fatalf("%s: %v", what, err)
+		}
 	}
 }

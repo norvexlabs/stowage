@@ -108,7 +108,7 @@ func (in *Installer) auditRelease(ctx context.Context, o AuditOptions) (*auditSo
 		return nil, err
 	}
 	if o.Version == "" {
-		return src, nil
+		return src, in.withInstaller(ctx, src, o.Gate)
 	}
 	channel = cmp.Or(o.Channel, channel)
 	if channel == "" {
@@ -118,6 +118,64 @@ func (in *Installer) auditRelease(ctx context.Context, o AuditOptions) (*auditSo
 		return nil, err
 	}
 	return src, nil
+}
+
+// withInstaller gives src's release the digest of its installer when its copy names none: an
+// installer carries its release's manifest less its own digest (as does an install's copy of
+// it), and the installer's SBOM and the gate record are on that digest. It is read from the
+// release's own tag (whatever channel the install follows now, and yanked or not: the audit is
+// of the release it runs), signed by a key of src's trust, and taken only when that manifest is
+// the same build (sameBuild, as an upgrade checks the installer it fetches). One that
+// cannot be read or is another is logged, and the audit goes on without the installer — unless
+// gate (--fail-on gate), which needs its record.
+func (in *Installer) withInstaller(ctx context.Context, src *auditSource, gate bool) error {
+	m := src.m
+	if m.Artifacts.Installer != "" {
+		return nil
+	}
+	installer, err := publishedInstaller(ctx, src)
+	if err != nil {
+		err = fmt.Errorf("%s %s (revision %d) as published in %s, which names its installer: %w", m.Name, m.ProjectVersion, m.Revision, src.prefix, err)
+		if gate {
+			return fmt.Errorf("--fail-on gate: %w", err)
+		}
+		in.O.logf("%v: the installer is not audited, and no gate record is read", err)
+		return nil
+	}
+	own := *m
+	own.Artifacts.Installer = installer
+	src.m = &own
+	return nil
+}
+
+// publishedInstaller is the installer's digest the manifest under src's release tag names, once
+// that manifest is signed by a key of src's trust and is src's release, the same build.
+func publishedInstaller(ctx context.Context, src *auditSource) (string, error) {
+	m := src.m
+	repo, err := src.c.Repo(src.prefix + "/" + m.Name + "-release")
+	if err != nil {
+		return "", err
+	}
+	full, h, err := readRelease(ctx, src.c, repo.String(), m.Tag)
+	switch {
+	case err != nil:
+		return "", err
+	case full == nil:
+		return "", fmt.Errorf("no release manifest under %s", m.Tag)
+	}
+	if err := src.trust.Verify(ctx, src.c, repo.Digest(h.String())); err != nil {
+		return "", fmt.Errorf("its manifest under %s: %w", m.Tag, err)
+	}
+	switch same, err := sameBuild(m, full); {
+	case err != nil:
+		return "", err
+	case !same:
+		return "", fmt.Errorf("the manifest under %s is another build", m.Tag)
+	}
+	if full.Artifacts.Installer == "" {
+		return "", fmt.Errorf("the manifest under %s names no installer", m.Tag)
+	}
+	return full.Artifacts.Installer, nil
 }
 
 // attested reads a target's SBOM, attested by a key of trust.

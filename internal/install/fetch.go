@@ -839,20 +839,32 @@ func carries(files payload.Files, m *release.Manifest) error {
 	if err != nil {
 		return err
 	}
-	want := *m
-	want.Artifacts.Installer, want.Yanked = "", nil
-	a, err := want.Encode()
+	same, err := sameBuild(got, m)
 	if err != nil {
 		return err
 	}
-	b, err := got.Encode()
-	if err != nil {
-		return err
-	}
-	if !bytes.Equal(a, b) {
+	if !same {
 		return fmt.Errorf("the installer carries %s %s (revision %d, %s), not the release %s", got.Name, got.ProjectVersion, got.Revision, got.Tag, m.Tag)
 	}
 	return nil
+}
+
+// sameBuild: copy, the release as an installer (or an install) carries it, is the release m
+// publishes: their encodings alike but the installer's digest, which the copy cannot hold, and
+// the yank, which comes later. What only annotations carry (the OpenTofu package) is in neither
+// encoding.
+func sameBuild(copy, m *release.Manifest) (bool, error) {
+	var enc [2][]byte
+	for i, x := range []*release.Manifest{copy, m} {
+		y := *x
+		y.Artifacts.Installer, y.Yanked = "", nil
+		b, err := y.Encode()
+		if err != nil {
+			return false, err
+		}
+		enc[i] = b
+	}
+	return bytes.Equal(enc[0], enc[1]), nil
 }
 
 // exec runs an installer as a child on this run's terminal. An interrupt reaches it (a terminal

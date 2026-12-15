@@ -110,7 +110,11 @@ refusal is the verb's Result.
   newest VEX by a trusted key says of them (read from the same registry, beside its SBOM: no Go
   vulnerability database and no govulncheck on the install; see "VEX" in [publisher](publisher.md)),
   and the findings the release's gate accepted marked so, from the gate record its installer
-  index carries by a trusted key (read from the same registry, a mirror's included: an export
+  index carries by a trusted key (an installer's copy of its release, and an install's, name no
+  installer digest: the audit takes it from the manifest under the release's own tag — whatever
+  channel the install follows now, yanked or not — signed by a trusted key and the same build,
+  every other artifact alike; one it cannot read, or another build, leaves the installer
+  unaudited and no record read, logged — under `--fail-on gate`, an error) (read from the same registry, a mirror's included: an export
   carries it with the installer): `accepted until <date>: <reason>`, still counted by `--fail-on
   <severity>` (the operator's own level), and `--fail-on gate` exits 1 where the release's gate,
   run now, would refuse —
