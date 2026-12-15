@@ -428,9 +428,6 @@ Cloud alone proven.
 - **Kairos at-rest encryption**: the persistent partition encrypted with a TPM-sealed key
   (Kairos kcrypt), or the sealed secrets' deployment key sealed by the TPM; later a key server or
   a cloud KMS releasing it at boot after attestation. The boot flow stays the same.
-- **Hook ship with submodules**: refused today (a checkout has no submodule content). Fetch them
-  into the checkout from the repository's own `.git/modules` (no network, no change to the
-  repository's configuration).
 
 - **The lock pins a version label, not bytes**: a `stowage` built between two of its releases
   reports the top CHANGELOG version, so it passes the pin with another installer or front. An
@@ -551,12 +548,6 @@ Cloud alone proven.
   `l4.routes[].tls` domain is not, so a service of the stack dialing `<domain>:<port>` leaves
   through the host's public address (hairpin NAT) rather than straight to the front.
 
-
-- **A pre-commit hook running `lint`**: `hook install` writes git's post-commit hook alone; a
-  project wanting `lint`'s allowance checks (an artifact the release cannot carry, an entry
-  expired or ending within 30 days) before a version bump is committed adds its own pre-commit
-  hook running `stowage lint`. `hook install --pre-commit` could write it.
-
 - **networkd's router solicitations, upstream**: networkd (systemd v259, `sd-ndisc.c`,
   `ndisc_handle_router`) stops soliciting on any router's advertisement, a lifetime-0 one
   included, where RFC 4861 § 6.3.7 desists only on a non-zero lifetime; Stowage solicits itself
@@ -639,11 +630,6 @@ Cloud alone proven.
   official signed extensions, with Kairos enforcing an extension's signature on a GRUB install
   (today on Trusted Boot alone) and tying an enabled extension to its boot entry, so a rollback
   takes it back.
-
-- **HSTS `includeSubDomains` opt-out** (security review, Low): the front sends it on every route,
-  as the reference deployment does, binding the names under a route's to HTTPS for a year. A spec
-  key (`front.hsts_subdomains: false`) for an operator whose route name has other services
-  under it.
 
 - **`k8s install --unsafe-sysctls` on a kubelet that refuses them**: the pods fail at once
   (`SysctlForbidden`), yet helm waits out `--timeout` before it rolls back. Failing early needs to
@@ -744,8 +730,6 @@ Cloud alone proven.
   pulls, disk images and waits (a ship's steps as a live checklist); tables for `plan`,
   `releases`, `status` and `verify`; huh for every prompt. Plain, uncoloured output when not on a
   terminal, under `--json` and in accessible mode. Docker's own progress output streams as is.
-- **Accessible mode: back to a default** after "Change an answer" (Enter keeps the answer
-  given; the full form lets the operator clear it).
 
 - **Yank freshness**: a yank writes a new signed manifest, but the earlier, un-yanked one stays
   validly signed, so someone with registry write access and without the key can re-tag it back.

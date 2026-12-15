@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/authn"
 
+	"github.com/norvexlabs/stowage/internal/digest"
 	"github.com/norvexlabs/stowage/internal/gitcmd"
 	"github.com/norvexlabs/stowage/internal/hook"
 	"github.com/norvexlabs/stowage/internal/project"
@@ -247,16 +248,48 @@ func TestHookShip(t *testing.T) {
 	if _, err := ship("--ship", "1.0.0", "--commit", "^HEAD"); err == nil || err.Error() != "^HEAD is not a commit of this repository" {
 		t.Fatalf("--commit ^HEAD: %v", err)
 	}
-	// Submodule content would not be in the checkout: refused, naming them.
+	// A submodule's content is checked out from the repository's own module, with the `.git`
+	// file a working tree's submodule holds: a context that does not exclude it is refused as
+	// stowage ship refuses it from the working tree.
 	lib := t.TempDir()
 	testutil.Write(t, lib, "proto.txt", "shared")
 	testutil.GitRepo(t, lib)
 	testutil.Git(t, root, "submodule", "add", "-q", lib, "api/lib")
 	testutil.Git(t, root, "commit", "-qm", "lib")
 	withLib := strings.TrimSpace(testutil.Git(t, root, "rev-parse", "HEAD"))
+	libHead := strings.TrimSpace(testutil.Git(t, lib, "rev-parse", "HEAD"))
 	n := b.n
-	if _, err := ship("--ship", "1.0.0", "--commit", withLib); err == nil || err.Error() != "1.0.0 is not shipped: the project holds submodules (api/lib), which a hook ship does not check out; publish with stowage ship" || b.n != n {
-		t.Fatalf("submodules: %v", err)
+	if out, err := ship("--ship", "1.0.0", "--commit", withLib); err == nil || !strings.Contains(err.Error(), "lint: 2 error(s)") ||
+		!strings.Contains(out, "error: images.api.context: api/lib/.git: "+digest.ErrGitInContext.Error()) || b.n != n {
+		t.Fatalf("submodule's .git in the context: %v\n%s", err, out)
+	}
+	testutil.Write(t, root, "api/.dockerignore", "**/.git\n")
+	testutil.Git(t, root, "add", "api/.dockerignore")
+	testutil.Git(t, root, "commit", "-qm", "ignore")
+	withLib = strings.TrimSpace(testutil.Git(t, root, "rev-parse", "HEAD"))
+	b.seen = func(p *project.Project) {
+		if got, err := os.ReadFile(filepath.Join(p.Root, "api", "lib", "proto.txt")); err != nil || string(got) != "shared" {
+			t.Errorf("submodule content in the build: %q %v", got, err)
+		}
+	}
+	if out, err := ship("--ship", "1.0.0", "--commit", withLib, "--channel", "stable"); err != nil ||
+		!strings.Contains(out, "stowage hook: submodule api/lib checked out at "+libHead+"\n") || b.n == n {
+		t.Fatalf("ship with a submodule: %v\n%s", err, out)
+	}
+	// A commit the module lacks is refused at the commit, naming the fix.
+	testutil.Write(t, lib, "proto.txt", "later")
+	testutil.Git(t, lib, "commit", "-qam", "later")
+	later := strings.TrimSpace(testutil.Git(t, lib, "rev-parse", "HEAD"))
+	testutil.Git(t, root, "update-index", "--cacheinfo", "160000,"+later+",api/lib")
+	testutil.Write(t, root, "VERSION", "1.0.1\n")
+	testutil.Git(t, root, "add", "VERSION")
+	testutil.Git(t, root, "commit", "-qm", "1.0.1")
+	if _, logs, l, err := runHook(t, b, env, "-C", root, "hook", "post-commit"); err != nil || len(l) != 0 ||
+		!strings.Contains(logs, "stowage hook: submodule api/lib: "+filepath.Join(r.CommonDir, "modules", "api", "lib")+" does not hold its commit "+later+" (git submodule update --init --recursive in "+r.Top+" fetches it); 1.0.1 not shipped") {
+		t.Fatalf("missing submodule commit: %v %+v\n%s", err, l, logs)
+	}
+	if _, err := os.Stat(r.StagedDir(strings.TrimSpace(testutil.Git(t, root, "rev-parse", "HEAD")))); !os.IsNotExist(err) {
+		t.Fatalf("untracked files staged for a refused commit: %v", err)
 	}
 	// A spec outside the repository has no commit to check out.
 	outside := filepath.Join(t.TempDir(), "stowage.yaml")
@@ -336,6 +369,39 @@ func TestHookInstall(t *testing.T) {
 	}
 	if _, _, _, err := runHook(t, nil, nil, "-C", root, "hook", "install", "--channel", "nope"); err == nil || !strings.Contains(err.Error(), `channel "nope" is not declared`) {
 		t.Fatalf("undeclared channel: %v", err)
+	}
+	// --pre-commit also writes the pre-commit hook, running lint on the same project and spec.
+	preFile := filepath.Join(dir, ".githooks", "pre-commit")
+	out, _, _, err = runHook(t, nil, nil, "-C", root, "-f", filepath.Join(root, "stowage.yaml"), "hook", "install", "--pre-commit")
+	if err != nil || out != "updated "+hookFile+"\nwrote "+preFile+"\n" {
+		t.Fatalf("install --pre-commit: %v %q", err, out)
+	}
+	if b, _ := os.ReadFile(preFile); !strings.HasSuffix(string(b), "\n[ ! -e sub/proj ] || [ ! -e sub/proj/stowage.yaml ] || /usr/local/bin/stowage -C sub/proj -f sub/proj/stowage.yaml lint || exit 1\n") {
+		t.Fatalf("pre-commit hook:\n%s", b)
+	}
+	if out, _, _, err := runHook(t, nil, nil, "-C", root, "hook", "install", "--pre-commit"); err != nil || out != "updated "+hookFile+"\nupdated "+preFile+"\n" {
+		t.Fatalf("install --pre-commit again: %v %q", err, out)
+	}
+	// Without the flag, the pre-commit hook is left as it is.
+	if out, _, _, err := runHook(t, nil, nil, "-C", root, "hook", "install", "--channel", "beta"); err != nil || out != "updated "+hookFile+"\n" {
+		t.Fatalf("install without --pre-commit: %v %q", err, out)
+	}
+	if b, _ := os.ReadFile(preFile); !strings.HasSuffix(string(b), "\n[ ! -e sub/proj/stowage.yaml ] || /usr/local/bin/stowage -C sub/proj lint || exit 1\n") {
+		t.Fatalf("pre-commit hook changed:\n%s", b)
+	}
+	// A pre-commit hook stowage did not write is refused, naming the line, and the post-commit
+	// hook is not written either.
+	testutil.Write(t, dir, ".githooks/pre-commit", "#!/bin/sh\nmine\n")
+	post, _ := os.ReadFile(hookFile)
+	if _, _, _, err := runHook(t, nil, nil, "-C", root, "hook", "install", "--pre-commit", "--disks"); err == nil ||
+		err.Error() != preFile+" exists and was not written by stowage: add this line to it instead:\n  [ ! -e sub/proj/stowage.yaml ] || /usr/local/bin/stowage -C sub/proj lint || exit 1" {
+		t.Fatalf("foreign pre-commit hook: %v", err)
+	}
+	if b, _ := os.ReadFile(hookFile); string(b) != string(post) {
+		t.Fatalf("post-commit hook written beside a refused pre-commit one:\n%s", b)
+	}
+	if b, _ := os.ReadFile(preFile); string(b) != "#!/bin/sh\nmine\n" {
+		t.Fatalf("foreign pre-commit hook changed:\n%s", b)
 	}
 }
 

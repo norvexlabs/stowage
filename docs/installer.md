@@ -385,8 +385,10 @@ refusal is the verb's Result.
   (Shift+Tab), and a review screen then offers to install, change an answer or quit writing
   nothing. A secret input is never echoed. With no terminal, or `--no-input`, nothing is asked; every missing required input is
   then reported at once. `--accessible` (or `ACCESSIBLE` set, or `TERM=dumb`) asks with plain line
-  prompts for screen readers; there, Enter keeps the answer already given (or takes the default),
-  and end of input aborts like Ctrl-C. Before that form, the install directory is asked on its
+  prompts for screen readers; there, Enter takes the default, a question already answered (an
+  earlier pass after "Change an answer", or an answer given) shows its answer (a secret as `(set,
+  hidden)`) and offers `1. Keep it` (Enter) or `2. Answer again`, where Enter goes back to the
+  default (or leaves it empty), and end of input aborts like Ctrl-C. Before that form, the install directory is asked on its
   own (unless `--dir` was given; `~/` is expanded), the host is checked (Docker, Compose, the
   directory), then how the front serves is chosen (unless given) and its ports checked, so a
   refusal never discards answers; ports are checked again after the form, whose review can also
@@ -1470,7 +1472,7 @@ refusal is the verb's Result.
   50 letters, digits, `-` or `_`, or `cfut_` / `cfat_` and at least 32 more — recorded in `.env`
   and given to the front's container as `CLOUDFLARE_API_TOKEN`; the project's services and the
   provision hook are not given it, though a stack that reads `.env` itself — an `env_file` or a
-  mount of the install directory — sees it like every recorded value). HSTS is sent except with `internal`.
+  mount of the install directory — sees it like every recorded value). HSTS is sent except with `internal`: `Strict-Transport-Security: max-age=31536000; includeSubDomains`, or `max-age=31536000` alone when the spec's `front.hsts_subdomains` is `false`.
   **Key exchanges**: in every TLS mode, each site and each L4 route the front terminates TLS on
   offers `x25519mlkem768` (the X25519 + ML-KEM-768 post-quantum hybrid, chosen first by any
   client offering it), `x25519`, `secp256r1` and `secp384r1` (for a client held to CNSA's P-384).

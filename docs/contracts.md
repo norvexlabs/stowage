@@ -623,7 +623,7 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   `docker-config`'s `config`: a Docker config directory, the one holding `config.json`, on the
   publisher's machine).
 - **Build contexts** that contain `.git` exclude it in their `.dockerignore` (`**/.git` also covers
-  submodules).
+  submodules, whose `.git` file a hook ship's checkout holds too).
 - **The front** routes by hostname, then by path: each route maps a `domain_input` (and, for
   routes sharing one, a `path` prefix) to `<service>:<port>`; `front.portal` names the route whose
   URL the installer prints at the end.

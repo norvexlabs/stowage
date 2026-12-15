@@ -406,7 +406,13 @@ type Front struct {
 	// firewall, and a Docker host's once consented, hold its ports to them alone; none, every
 	// interface.
 	Interfaces []string `yaml:"interfaces"`
+	// HSTSSubdomains is whether the front's HSTS header covers the names under each route's
+	// (includeSubDomains); nil is true.
+	HSTSSubdomains *bool `yaml:"hsts_subdomains"`
 }
+
+// HSTSIncludesSubdomains is whether the front's HSTS header carries includeSubDomains.
+func (f Front) HSTSIncludesSubdomains() bool { return f.HSTSSubdomains == nil || *f.HSTSSubdomains }
 
 // L4 is the stack's layer-4 routes: host ports published to a service as they are, TCP or UDP,
 // beside the front and never through it.

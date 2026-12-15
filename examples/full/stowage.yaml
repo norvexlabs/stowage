@@ -85,6 +85,7 @@ host:                                                          # written into th
 front:
   tls_modes: [acme, dns-cloudflare, byo, internal, none]
   interfaces: [uplink]                                         # the front answers there alone: the VM's firewall, a Docker host's once consented
+  hsts_subdomains: true                                        # the default: HSTS binds the names under each route's to HTTPS too
   routes:
     - name: console
       domain_input: CONSOLE_DOMAIN

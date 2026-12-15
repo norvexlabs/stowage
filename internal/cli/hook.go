@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -130,6 +131,11 @@ func (o *options) postCommit(channel string, disks bool) error {
 	if err != nil {
 		return fmt.Errorf("%w; %s not shipped", err, d.Version)
 	}
+	// Said at the commit: the background ship checks the submodules out from the repository's
+	// modules, which must hold the commits HEAD records.
+	if _, err := r.CheckoutSubmodules(d.Commit, rel, ""); err != nil {
+		return fmt.Errorf("%w; %s not shipped", err, d.Version)
+	}
 	if _, err := os.Stat(r.StagedDir(d.Commit)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("the untracked files staged for %s: %w; %s not shipped", d.Commit, err, d.Version)
 	} else if err == nil && declaresUntracked(s) {
@@ -189,13 +195,6 @@ func (o *options) hookShip(ctx context.Context, channel, v, commit string, disks
 	if err != nil {
 		return err
 	}
-	// A checkout has no submodule content unless it is fetched again, which would also activate
-	// the submodules in the repository's own configuration.
-	if subs, err := r.Submodules(id, rel); err != nil {
-		return err
-	} else if len(subs) > 0 {
-		return fmt.Errorf("%s is not shipped: the project holds submodules (%s), which a hook ship does not check out; publish with stowage ship", v, strings.Join(subs, ", "))
-	}
 	unlock, err := hook.Lock(r.LockPath(), func() {
 		fmt.Fprintln(o.out, "stowage hook: waiting for the hook ship running in this repository")
 	})
@@ -212,6 +211,15 @@ func (o *options) hookShip(ctx context.Context, channel, v, commit string, disks
 			err = fmt.Errorf("remove the checkout of %s: %w", id, rerr)
 		}
 	}()
+	// The submodules' content, which a checkout leaves out, from the repository's own modules;
+	// before the untracked files, so one a submodule's commit records is refused as any other.
+	subs, err := r.CheckoutSubmodules(id, rel, top)
+	if err != nil {
+		return fmt.Errorf("%s is not shipped: %w", v, err)
+	}
+	for _, s := range subs {
+		fmt.Fprintf(o.out, "stowage hook: submodule %s checked out at %s\n", s.Path, s.Commit)
+	}
 	// The untracked files the working tree held at the commit, into the checkout. Under the lock:
 	// a ship of the commit that ran first and published removed them, and a ship without the files
 	// a commit declares is never made.
@@ -317,10 +325,10 @@ func (o *options) inCheckout(top, rel, spec, root string) *options {
 
 func hookInstallCmd(o *options) *cobra.Command {
 	var channel string
-	var disks bool
+	var disks, preCommit bool
 	c := &cobra.Command{
 		Use:   "install",
-		Short: "Write git's post-commit hook so it runs stowage hook post-commit for this project",
+		Short: "Write git's post-commit hook so it runs stowage hook post-commit for this project (and with --pre-commit, the pre-commit hook running stowage lint)",
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			p, err := o.open()
@@ -351,31 +359,54 @@ func hookInstallCmd(o *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			argv := []string{exe, "-C", rel}
+			projectArgv := []string{exe, "-C", rel}
 			if spec != "" {
-				argv = append(argv, "-f", spec)
+				projectArgv = append(projectArgv, "-f", spec)
 			}
-			argv = append(argv, "hook", "post-commit")
+			argv := append(slices.Clone(projectArgv), "hook", "post-commit")
 			if channel != "" {
 				argv = append(argv, "--channel", channel)
 			}
 			if disks {
 				argv = append(argv, "--disks")
 			}
-			replaced, err := hook.Install(r.HookFile, argv)
-			if err != nil {
-				return err
+			type write struct {
+				h    hook.Hook
+				path string
+				argv []string
 			}
-			verb := "wrote"
-			if replaced {
-				verb = "updated"
+			hooks := []write{{hook.PostCommit, r.HookFile, argv}}
+			if preCommit {
+				// Only where the project is: git runs the hook in every working tree and branch.
+				when := []string{path.Join(filepath.ToSlash(rel), project.SpecFile)}
+				if spec != "" {
+					when = []string{filepath.ToSlash(rel), filepath.ToSlash(spec)}
+				}
+				hooks = append(hooks, write{hook.PreCommit.When(when...), r.PreCommitFile, append(slices.Clone(projectArgv), "lint")})
 			}
-			fmt.Fprintf(o.out, "%s %s\n", verb, r.HookFile)
+			// Each refusal before any write: a refused hook leaves the other as it was.
+			for _, w := range hooks {
+				if _, err := w.h.Check(w.path, w.argv); err != nil {
+					return err
+				}
+			}
+			for _, w := range hooks {
+				replaced, err := w.h.Install(w.path, w.argv)
+				if err != nil {
+					return err
+				}
+				verb := "wrote"
+				if replaced {
+					verb = "updated"
+				}
+				fmt.Fprintf(o.out, "%s %s\n", verb, w.path)
+			}
 			return nil
 		},
 	}
 	c.Flags().StringVar(&channel, "channel", "", "channel the hook ships to (default: the one that moves latest, else the first)")
 	c.Flags().BoolVar(&disks, "disks", false, "every release the hook ships publishes its disks (without it, a commit made with STOWAGE_SHIP_DISKS=1 does)")
+	c.Flags().BoolVar(&preCommit, "pre-commit", false, "also write git's pre-commit hook, which refuses a commit while stowage lint reports an error")
 	return c
 }
 

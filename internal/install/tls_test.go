@@ -90,6 +90,34 @@ func TestDomainsServeHTTPSFromLetsEncryptWithTheSafeDefaults(t *testing.T) {
 	}
 }
 
+// HSTS covers the names under each domain unless the front's hsts_subdomains is false; true says
+// what leaving it out says.
+func TestHSTSSubdomainsIsTheFrontsChoice(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		set        *bool
+		want, lack string
+	}{{nil, hsts, hstsOwn + "\n"}, {new(true), hsts, hstsOwn + "\n"}, {new(false), hstsOwn + "\n", hsts}} {
+		e := newEnv(t)
+		e.r.Spec.Front.HSTSSubdomains = c.set
+		if err := e.install(func(o *Options) {
+			tlsDomains(o)
+			o.Set = map[string]string{ACMEEmailVar: "ops@example.com"}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cf := e.file(Caddyfile)
+		for _, d := range []string{"notes.example.com {\n", "api.example.com {\n"} {
+			if !strings.Contains(cf, d+curvesTLS+"\t"+c.want) {
+				t.Errorf("hsts_subdomains %v: %s lacks %q:\n%s", c.set, d, c.want, cf)
+			}
+		}
+		if strings.Contains(cf, c.lack) {
+			t.Errorf("hsts_subdomains %v: Caddyfile holds %q:\n%s", c.set, c.lack, cf)
+		}
+	}
+}
+
 // dns-cloudflare proves the domains through Cloudflare's DNS: the token is required, recorded as
 // a secret, and given to the front, not to the stack's services or the hook.
 func TestCloudflareDNSGivesTheTokenToTheFrontNotTheStack(t *testing.T) {

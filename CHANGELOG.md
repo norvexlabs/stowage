@@ -3,6 +3,28 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.68.0]
+
+### Added
+
+- The spec's `front.hsts_subdomains: false` sends the front's HSTS header without
+  `includeSubDomains`, so a route's name binds itself alone to HTTPS, for an operator whose route
+  names have other services under them. Left out (or `true`), the header covers the names under
+  each route's, as before.
+- `stowage hook install --pre-commit` also writes git's pre-commit hook, which refuses a commit
+  while `stowage lint` reports an error (and does nothing on a branch or worktree without the
+  project).
+- A hook ship now publishes a project holding git submodules: each one the commit records under
+  the project, nested ones included, is checked out from the repository's own copies of them
+  (nothing fetched, no repository changed). One missing locally is refused at the commit, naming
+  `git submodule update --init --recursive`.
+
+### Changed
+
+- In accessible mode, a question that already holds an answer (after "Change an answer", or an
+  answer given) shows it and offers to keep it (Enter) or answer again, where Enter goes back to
+  the default: an answer can now be cleared there, as in the full form.
+
 ## [0.67.0] - 2026-12-15
 
 ### Added

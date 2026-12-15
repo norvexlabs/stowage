@@ -63,7 +63,7 @@ stowage resolve <prefix>/<name>-installer <version>|latest --key FILE [--key FIL
 stowage resolve <prefix>/<name>-installer --after V --channel C --key FILE [--key FILE]… [--registry-ca FILE] [--json]   # no project
 stowage capabilities [--json]
 stowage fetch <prefix>/<name>-installer <version>|latest opentofu DIR --key FILE [--key FILE]… [--channel C] [--revision N] [--registry-ca FILE] [--allow-yanked] [--json]   # no project
-stowage -C <project> hook install [--channel C] [--disks]       # write git's post-commit hook for this project
+stowage -C <project> hook install [--channel C] [--disks] [--pre-commit]   # write git's post-commit hook for this project (and its pre-commit hook running lint)
 stowage -C <project> hook post-commit [--channel C] [--disks]   # what that hook runs: ship a version bump in the background
 stowage --version
 stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull USER:ENV|none] [--test-key KEY --test-public-key FILE] [--shapes S,…] <command>   # a test release
@@ -470,6 +470,22 @@ release for a test run, never the project's, without editing the spec:
   records it (as its checkout follows it), not as the working tree holds it now; otherwise (a
   link the commit lacks, to a committed file or directory) the working tree's links resolve them.
   A link the commit records to nothing is not committed.
+- `hook install --pre-commit` also writes git's pre-commit hook (`.git/hooks/pre-commit`, or under
+  `core.hooksPath`), a script whose line is `[ ! -e <project>/stowage.yaml ] || <this stowage's
+  absolute path> -C <project> lint || exit 1` (with `-f`: `[ ! -e <project> ] || [ ! -e <spec> ]
+  || <stowage> -C <project> -f <spec> lint || exit 1`, paths relative to the working tree's top
+  level): git refuses every commit while `lint` reports an error (or fails to run: a `stowage`
+  the hook no longer finds fails the commit too), and prints its warnings (an allowance expired
+  or ending within 30 days among them). Git shares the hook across every branch and worktree of
+  the repository, so in a working tree without the project (an orphan branch, a commit before
+  the spec existed) it does nothing and the commit proceeds. Where the project is, it runs on every
+  commit, not only on a version bump: `lint` reads the working tree, not what the commit records, and an error it
+  reports refuses every ship, so the commit that leaves one is the one to fix it in. `git commit
+  --no-verify` skips it, as any pre-commit hook. The pre-commit hook carries its own marker:
+  either hook replaces only a file it wrote itself, and refuses any other (printing the line to
+  add to it), before writing either, so a refusal leaves both as they were (`wrote <file>` or
+  `updated <file>` is printed for each written). `hook install` without the flag leaves a
+  pre-commit hook as it is: delete the file to drop it.
 - `hook post-commit` reads the version recorded by `HEAD` and by `HEAD~1` (from the commits, not
   the working tree; a version file the commit records as a link read through it, as a checkout
   reads it). It starts a ship only when `HEAD`'s version is later than `HEAD~1`'s by the
@@ -487,7 +503,8 @@ release for a test run, never the project's, without editing the spec:
 
   A version `HEAD` records that the scheme refuses is reported as an error, and so is one
   `month_guard` puts out of its month (no ship starts; a ship of a version the channel holds
-  already is `stowage ship`'s). Every outcome exits 0: a commit never fails on its release.
+  already is `stowage ship`'s), and so is a submodule the repository cannot check out (see the
+  background run below). Every outcome exits 0: a commit never fails on its release.
 - The ship publishes the disks (as `ship --disks`) when the hook was written with `--disks`, when
   the commit was made with `STOWAGE_SHIP_DISKS=1` (or `true`) in its environment, or when
   `shapes.kairos.disks` is `always` — so a project chooses its own cadence, a release at a time;
@@ -541,9 +558,29 @@ release for a test run, never the project's, without editing the spec:
     repository or loops`; a spec the commit lacks, `the spec at <id>: <path> is not committed`); a file put
     there for the next release while this one's ship waits never reaches it;
     the repository's `post-checkout` hook runs for the checkout as for any, and its failure
-    fails the ship; it refuses an `<id>` that is not a commit, a commit not at `<version>`, and
-    a project holding submodules (their content would not be in the checkout; publish such a
-    project with `stowage ship`);
+    fails the ship; it refuses an `<id>` that is not a commit and a commit not at `<version>`;
+  - each submodule the commit records under the project (a gitlink, named by the commit's
+    `.gitmodules`) is checked out into the checkout at the commit it records, and each submodule
+    that commit records in turn, recursively (`stowage hook: submodule <path> checked out at
+    <id>`), before the untracked files are copied (so one a submodule's commit records is refused
+    as any other). Each is read from the module git directory of the working tree the run is in
+    (`<git dir>/modules/<name>`: `.git/modules/<name>` in the main worktree,
+    `<git common dir>/worktrees/<worktree>/modules/<name>` in a linked one, where `git submodule
+    update` run in it keeps them; a nested one's under its parent's `modules/`), with the attributes and
+    filters a checkout applies; nothing is fetched, and no repository's index, `HEAD`,
+    configuration or worktree list changes. A submodule outside the project is not checked out.
+    Each holds a `.git` file, as in a working tree (a build context must exclude it, as `lint`
+    requires, `**/.git` covering them), which git refuses as an invalid gitfile: git run inside it
+    never acts on the repository's module. The ship sees the tree `stowage ship` sees in a working
+    tree whose submodules are checked out at the commit's. A submodule whose git directory is
+    missing (`submodule <path>: its git directory <dir> is missing (git submodule update --init
+    --recursive in <top> fetches it; a submodule holding its own .git directory: git submodule
+    absorbgitdirs moves it there)`), one whose module lacks the commit recorded (`submodule
+    <path>: <dir> does not hold its commit <id> (git submodule update --init --recursive in <top>
+    fetches it)`; `<top>` is the working tree the run is in, the commit's), a gitlink the commit's `.gitmodules` names no submodule for, a name leaving
+    `modules/` (empty, absolute or with a `..` component) and a path two names claim are refused:
+    by `hook post-commit` at the commit (`…; <version> not shipped`, no ship started, nothing
+    staged), and by the background run (`<version> is not shipped: …`);
   - a relative key of `signing.keys` is read from the project's own directory (an untracked key file is
     not in the checkout);
   - git runs, here and in the detection, without git's per-hook variables (`GIT_DIR`,

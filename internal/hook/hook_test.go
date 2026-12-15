@@ -1,8 +1,11 @@
 package hook
 
 import (
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -295,29 +298,6 @@ func TestCheckout(t *testing.T) {
 	}
 }
 
-func TestSubmodules(t *testing.T) {
-	t.Parallel()
-	lib := t.TempDir()
-	testutil.Write(t, lib, "proto.txt", "shared")
-	testutil.GitRepo(t, lib)
-	dir, _ := repo(t)
-	testutil.Git(t, dir, "submodule", "add", "-q", lib, "proj/api/lib")
-	testutil.Git(t, dir, "commit", "-qm", "lib")
-	testutil.Git(t, dir, "submodule", "add", "-q", lib, "other/lib")
-	testutil.Git(t, dir, "commit", "-qm", "other")
-	r, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, _ := r.Commit("HEAD")
-	if subs, err := r.Submodules(id, "proj"); err != nil || strings.Join(subs, ",") != "proj/api/lib" {
-		t.Fatalf("under proj: %v %v", subs, err)
-	}
-	if subs, err := r.Submodules(id, "proj/web"); err != nil || len(subs) != 0 {
-		t.Fatalf("under proj/web: %v %v", subs, err)
-	}
-}
-
 func TestLock(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "d", "ship.lock")
@@ -373,7 +353,7 @@ func TestInstall(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "hooks", "post-commit")
 	argv := []string{"/opt/my tools/stowage", "-C", "it's", "hook", "post-commit"}
-	if replaced, err := Install(path, argv); err != nil || replaced {
+	if replaced, err := PostCommit.Install(path, argv); err != nil || replaced {
 		t.Fatalf("first: %v %v", replaced, err)
 	}
 	b, _ := os.ReadFile(path)
@@ -383,15 +363,81 @@ func TestInstall(t *testing.T) {
 	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o755 {
 		t.Fatalf("mode %v", fi.Mode())
 	}
-	if replaced, err := Install(path, argv[:1]); err != nil || !replaced {
+	if replaced, err := PostCommit.Install(path, argv[:1]); err != nil || !replaced {
 		t.Fatalf("again: %v %v", replaced, err)
 	}
+	// Each hook replaces only its own: the post-commit hook is not the pre-commit one's, nor the
+	// reverse, though one marker is a prefix of the other.
+	if _, err := PreCommit.Install(path, argv); err == nil || !strings.Contains(err.Error(), "not written by stowage") {
+		t.Fatalf("pre-commit over the post-commit hook: %v", err)
+	}
+	pre := filepath.Join(filepath.Dir(path), "pre-commit")
+	if replaced, err := PreCommit.Install(pre, []string{"stowage", "lint"}); err != nil || replaced {
+		t.Fatalf("pre-commit: %v %v", replaced, err)
+	}
+	if b, _ := os.ReadFile(pre); !strings.HasSuffix(string(b), "\nstowage lint\n") {
+		t.Fatalf("pre-commit script:\n%s", b)
+	}
+	if _, err := PreCommit.When("my proj/stowage.yaml").Install(pre, []string{"stowage", "lint"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(pre); !strings.HasSuffix(string(b), "\n[ ! -e 'my proj/stowage.yaml' ] || stowage lint || exit 1\n") {
+		t.Fatalf("pre-commit script:\n%s", b)
+	}
+	if _, err := PostCommit.Install(pre, argv); err == nil || !strings.Contains(err.Error(), "not written by stowage") {
+		t.Fatalf("post-commit over the pre-commit hook: %v", err)
+	}
+	if exists, err := PreCommit.Check(pre, nil); err != nil || !exists {
+		t.Fatalf("check its own: %v %v", exists, err)
+	}
 	testutil.Write(t, filepath.Dir(path), "post-commit", "#!/bin/sh\nmine\n")
-	if _, err := Install(path, argv); err == nil || !strings.Contains(err.Error(), "not written by stowage: add this line to it instead:\n  '/opt/my tools/stowage' -C") {
+	if _, err := PostCommit.Install(path, argv); err == nil || !strings.Contains(err.Error(), "not written by stowage: add this line to it instead:\n  '/opt/my tools/stowage' -C") {
 		t.Fatalf("foreign hook: %v", err)
 	}
 	if b, _ := os.ReadFile(path); string(b) != "#!/bin/sh\nmine\n" {
 		t.Fatalf("foreign hook changed:\n%s", b)
+	}
+}
+
+// Git runs the pre-commit hook, and its command's exit status is the hook's: a failing lint
+// fails the commit.
+func TestPreCommitFailsTheCommit(t *testing.T) {
+	t.Parallel()
+	dir, root := repo(t)
+	r, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := filepath.Join(t.TempDir(), "status")
+	lint := filepath.Join(t.TempDir(), "lint")
+	if err := testutil.WriteExecutable(lint, []byte("#!/bin/sh\nexit $(cat "+status+")\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PreCommit.When("proj/stowage.yaml").Install(r.PreCommitFile, []string{lint}); err != nil {
+		t.Fatal(err)
+	}
+	commit := func() error {
+		cmd := exec.Command("git", "-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "c")
+		return cmd.Run()
+	}
+	testutil.Write(t, filepath.Dir(status), "status", "1\n")
+	if err := commit(); err == nil {
+		t.Fatal("a commit passed a failing lint")
+	}
+	testutil.Write(t, filepath.Dir(status), "status", "0\n")
+	if err := commit(); err != nil {
+		t.Fatalf("a commit failed a passing lint: %v", err)
+	}
+	// A branch without the project (an orphan one) commits whatever lint would say: the hook,
+	// shared by every branch, does not run it there.
+	testutil.Git(t, dir, "checkout", "-q", "--orphan", "pages")
+	testutil.Git(t, dir, "rm", "-rq", "--cached", ".")
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Write(t, filepath.Dir(status), "status", "1\n")
+	if err := commit(); err != nil {
+		t.Fatalf("a commit without the project ran lint: %v", err)
 	}
 }
 
@@ -541,5 +587,232 @@ func TestSweep(t *testing.T) {
 	}
 	if _, err := os.Stat(r.StagedDir(other)); err == nil {
 		t.Error("the entry after one that failed was not tried")
+	}
+}
+
+// sums is the content of every file under dirs (path → content) but under skip, to prove
+// nothing changed.
+func sums(t *testing.T, skip string, dirs ...string) map[string]string {
+	t.Helper()
+	m := map[string]string{}
+	for _, d := range dirs {
+		err := filepath.WalkDir(d, func(p string, e os.DirEntry, err error) error {
+			if err == nil && p == skip {
+				return filepath.SkipDir
+			}
+			if err != nil || e.IsDir() {
+				return err
+			}
+			b, err := os.ReadFile(p)
+			m[p] = string(b)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return m
+}
+
+func TestCheckoutSubmodules(t *testing.T) {
+	t.Parallel()
+	// lib holds an executable, a file its attributes convert on checkout, and a submodule of its
+	// own (inner); proj/api/lib is lib under another name, other/lib is outside the project.
+	inner := t.TempDir()
+	testutil.Write(t, inner, "i.txt", "inner")
+	testutil.GitRepo(t, inner)
+	lib := t.TempDir()
+	testutil.Write(t, lib, ".gitattributes", "*.crlf text eol=crlf\n")
+	testutil.Write(t, lib, "dos.crlf", "a\n")
+	if err := testutil.WriteExecutable(filepath.Join(lib, "run.sh"), []byte("#!/bin/sh\n")); err != nil {
+		t.Fatal(err)
+	}
+	testutil.GitRepo(t, lib)
+	testutil.Git(t, lib, "submodule", "add", "-q", inner, "deep/inner")
+	testutil.Git(t, lib, "commit", "-qm", "inner")
+	dir, root := repo(t)
+	testutil.Git(t, dir, "submodule", "add", "-q", "--name", "shared", lib, "proj/api/lib")
+	testutil.Git(t, dir, "submodule", "add", "-q", lib, "other/lib")
+	testutil.Git(t, dir, "submodule", "update", "-q", "--init", "--recursive")
+	testutil.Git(t, dir, "commit", "-qm", "libs")
+	r, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := r.Commit("HEAD")
+	libID := strings.TrimSpace(testutil.Git(t, lib, "rev-parse", "HEAD"))
+	innerID := strings.TrimSpace(testutil.Git(t, inner, "rev-parse", "HEAD"))
+	want := []Submodule{{"proj/api/lib", libID}, {"proj/api/lib/deep/inner", innerID}}
+	top, remove, err := r.Checkout(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = remove() })
+	before := sums(t, r.Dir(), filepath.Join(dir, ".git"), filepath.Join(dir, "proj", "api", "lib")) // with the checkout's own record
+	// Checked only: the same answer, nothing written.
+	if got, err := r.CheckoutSubmodules(id, "proj", ""); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("check: %v %v", got, err)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(top, "proj", "api", "lib")); len(ents) != 0 {
+		t.Fatalf("a check wrote %v", ents)
+	}
+	if got, err := r.CheckoutSubmodules(id, "proj", top); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("checkout: %v %v", got, err)
+	}
+	at := filepath.Join(top, "proj", "api", "lib")
+	for f, c := range map[string]string{"dos.crlf": "a\r\n", "run.sh": "#!/bin/sh\n", "deep/inner/i.txt": "inner", ".git": GitFile, "deep/inner/.git": GitFile} {
+		if b, err := os.ReadFile(filepath.Join(at, f)); err != nil || string(b) != c {
+			t.Errorf("%s: %q %v", f, b, err)
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(at, "run.sh")); err != nil || fi.Mode().Perm()&0o100 == 0 {
+		t.Errorf("run.sh lost its executable bit: %v", err)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(top, "other", "lib")); len(ents) != 0 {
+		t.Errorf("a submodule outside the project was checked out: %v", ents)
+	}
+	// No repository changed: the modules' indexes, HEADs and configurations, the superproject's.
+	if after := sums(t, r.Dir(), filepath.Join(dir, ".git"), filepath.Join(dir, "proj", "api", "lib")); !maps.Equal(after, before) {
+		for k := range after {
+			if after[k] != before[k] {
+				t.Errorf("changed: %s", k)
+			}
+		}
+		t.Fatal("a repository changed")
+	}
+	// Git refuses the checkout's .git rather than acting on the repository's module.
+	cmd := exec.Command("git", "-C", at, "status")
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "invalid gitfile format") {
+		t.Fatalf("git status in the checked-out submodule: %v\n%s", err, out)
+	}
+	// Run again over a checkout already holding them: refused, as nothing is overwritten.
+	if _, err := r.CheckoutSubmodules(id, "proj", top); err == nil || !strings.Contains(err.Error(), "is not empty") {
+		t.Fatalf("over a written checkout: %v", err)
+	}
+	if _, err := r.CheckoutSubmodules("HEAD", "proj", ""); err == nil || !strings.Contains(err.Error(), "is not a full commit id") {
+		t.Fatalf("HEAD: %v", err)
+	}
+	// The whole tree (rel ".") takes the submodule outside the project too.
+	if got, err := r.CheckoutSubmodules(id, ".", ""); err != nil || len(got) != 4 || got[2].Path != "proj/api/lib" {
+		t.Fatalf("whole tree: %v %v", got, err)
+	}
+	fix := " (git submodule update --init --recursive in " + r.Top + " fetches it)"
+	absorb := " (git submodule update --init --recursive in " + r.Top + " fetches it; a submodule holding its own .git directory: git submodule absorbgitdirs moves it there)"
+	commitAt := func(msg string) string {
+		t.Helper()
+		testutil.Git(t, dir, "commit", "-qm", msg)
+		c, _ := r.Commit("HEAD")
+		return c
+	}
+	// A commit the module lacks.
+	testutil.Write(t, lib, "later.txt", "later")
+	testutil.Git(t, lib, "add", "later.txt")
+	testutil.Git(t, lib, "commit", "-qm", "later")
+	later := strings.TrimSpace(testutil.Git(t, lib, "rev-parse", "HEAD"))
+	testutil.Git(t, dir, "update-index", "--cacheinfo", "160000,"+later+",proj/api/lib")
+	missing := commitAt("later")
+	if _, err := r.CheckoutSubmodules(missing, "proj", ""); err == nil ||
+		err.Error() != "submodule proj/api/lib: "+filepath.Join(r.CommonDir, "modules", "shared")+" does not hold its commit "+later+fix {
+		t.Fatalf("missing commit: %v", err)
+	}
+	// A module whose git directory is gone, its nested one's included.
+	modules := filepath.Join(r.CommonDir, "modules")
+	nested := filepath.Join(modules, "shared", "modules", "deep", "inner")
+	if err := os.Rename(nested, nested+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CheckoutSubmodules(id, "proj", ""); err == nil ||
+		err.Error() != "submodule proj/api/lib/deep/inner: its git directory "+nested+" is missing"+absorb {
+		t.Fatalf("missing nested module: %v", err)
+	}
+	if err := os.Rename(nested+".away", nested); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(modules, "shared"), filepath.Join(modules, "away")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CheckoutSubmodules(id, "proj", ""); err == nil ||
+		err.Error() != "submodule proj/api/lib: its git directory "+filepath.Join(modules, "shared")+" is missing"+absorb {
+		t.Fatalf("missing module: %v", err)
+	}
+	if err := os.Rename(filepath.Join(modules, "away"), filepath.Join(modules, "shared")); err != nil {
+		t.Fatal(err)
+	}
+	// A gitlink .gitmodules does not name, and a name leaving modules/.
+	testutil.Git(t, dir, "update-index", "--cacheinfo", "160000,"+libID+",proj/api/lib")
+	testutil.Git(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+libID+",proj/orphan")
+	orphan := commitAt("orphan")
+	if _, err := r.CheckoutSubmodules(orphan, "proj", ""); err == nil ||
+		err.Error() != "submodule proj/orphan: the .gitmodules its commit records names none at this path (git submodule add records it)" {
+		t.Fatalf("orphan gitlink: %v", err)
+	}
+	testutil.Git(t, dir, "config", "-f", ".gitmodules", "submodule.../evil.path", "proj/orphan")
+	testutil.Git(t, dir, "add", ".gitmodules")
+	evil := commitAt("evil")
+	if _, err := r.CheckoutSubmodules(evil, "proj", ""); err == nil ||
+		err.Error() != `submodule proj/orphan: the submodule name "../evil" is not a path inside modules/` {
+		t.Fatalf("name leaving modules/: %v", err)
+	}
+	// A path two names claim.
+	testutil.Git(t, dir, "config", "-f", ".gitmodules", "submodule.twin.path", "proj/api/lib/")
+	testutil.Git(t, dir, "add", ".gitmodules")
+	twin := commitAt("twin")
+	if _, err := r.CheckoutSubmodules(twin, "proj", ""); err == nil ||
+		err.Error() != "the .gitmodules of "+twin+" names two submodules at proj/api/lib (shared, twin)" {
+		t.Fatalf("two names at a path: %v", err)
+	}
+	// A commit with no submodule under the project has nothing to check.
+	if got, err := r.CheckoutSubmodules(id, "proj/web", ""); err != nil || len(got) != 0 {
+		t.Fatalf("under proj/web: %v %v", got, err)
+	}
+}
+
+// A linked worktree keeps the git directories of the submodules initialised in it in its own git
+// directory: they are read there.
+func TestCheckoutSubmodulesInALinkedWorktree(t *testing.T) {
+	t.Parallel()
+	lib := t.TempDir()
+	testutil.Write(t, lib, "proto.txt", "shared")
+	testutil.GitRepo(t, lib)
+	dir, _ := repo(t)
+	testutil.Git(t, dir, "submodule", "add", "-q", lib, "proj/lib")
+	testutil.Git(t, dir, "commit", "-qm", "lib")
+	// The worktree records the submodule, which the main worktree's module holds, not its own.
+	wt := filepath.Join(t.TempDir(), "wt")
+	testutil.Git(t, dir, "worktree", "add", "-q", wt)
+	testutil.Git(t, wt, "commit", "-q", "--allow-empty", "-m", "in wt")
+	r, err := Open(filepath.Join(wt, "proj"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := r.Commit("HEAD")
+	module := filepath.Join(r.GitDir, "modules", "proj", "lib")
+	if _, err := r.CheckoutSubmodules(id, "proj", ""); err == nil || !strings.Contains(err.Error(), "submodule proj/lib: its git directory "+module+" is missing (git submodule update --init --recursive in "+wt+" fetches it") {
+		t.Fatalf("a module the worktree has not: %v", err)
+	}
+	// The hint, followed literally, initialises it there.
+	testutil.Git(t, wt, "submodule", "update", "-q", "--init", "--recursive")
+	if _, err := os.Stat(module); err != nil {
+		t.Fatalf("git submodule update in the worktree did not write %s: %v", module, err)
+	}
+	top, remove, err := r.Checkout(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = remove() })
+	if got, err := r.CheckoutSubmodules(id, "proj", top); err != nil || len(got) != 1 {
+		t.Fatalf("checkout: %v %v", got, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(top, "proj", "lib", "proto.txt")); err != nil || string(b) != "shared" {
+		t.Fatalf("content: %q %v", b, err)
+	}
+}
+
+func TestCheckName(t *testing.T) {
+	t.Parallel()
+	for name, ok := range map[string]bool{"lib": true, "a/b": true, "a.b..c": true, "": false, "..": false, "a/../b": false, "/abs": false, `a\b`: false, "a/..": false} {
+		if err := checkName(name); (err == nil) != ok {
+			t.Errorf("%q: %v", name, err)
+		}
 	}
 }

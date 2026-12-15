@@ -174,13 +174,35 @@ func TestTheAccessibleReviewInstallsChangesOrQuits(t *testing.T) {
 	if !strings.Contains(out, "Team (TEAM) [core-team]: ") || !strings.Contains(out, "Team: core-team") || !strings.Contains(out, "Owner: (empty)") {
 		t.Errorf("the defaults are not shown:\n%s", out)
 	}
-	// 2 goes back through every question; Enter keeps an answer, a new one moves the default after it.
-	a, out, err = askLines(ctx, reviewForm, "ann\n\n2\n\n\n2\nbob\n\n1\n")
+	// 2 goes back through every question; an answered one is kept (Enter) or answered again, and a
+	// new answer moves the default after it.
+	a, out, err = askLines(ctx, reviewForm, "ann\n\n2\n\n\n2\n2\nbob\n\n1\n")
 	if err != nil || a["OWNER"] != "bob" || a["TEAM"] != "" {
 		t.Fatalf("change: %v %v", a, err)
 	}
-	if strings.Count(out, "Team: ann-team") != 2 || !strings.Contains(out, "Owner (OWNER) [ann]: ") || !strings.Contains(out, "Team: bob-team") {
+	if strings.Count(out, "Team: ann-team") != 2 || strings.Count(out, "Owner (OWNER): ann\n1. Keep it\n2. Answer again (Enter there leaves it empty)\n") != 2 || !strings.Contains(out, "Team: bob-team") {
 		t.Errorf("the review does not follow the change:\n%s", out)
+	}
+	// Answered again, Enter goes back to the default (here, empty), and the default after it follows.
+	a, out, err = askLines(ctx, reviewForm, "ann\n\n2\n2\n\n\n1\n")
+	if err != nil || a["OWNER"] != "" || a["TEAM"] != "" || !strings.Contains(out, "Team: core-team") {
+		t.Fatalf("cleared: %v %v\n%s", a, err, out)
+	}
+	// A team answered by hand, cleared, is asked with its default again.
+	a, out, err = askLines(ctx, reviewForm, "\nops\n2\n\n2\n\n1\n")
+	if err != nil || a["TEAM"] != "" || !strings.Contains(out, "2. Answer again (Enter there takes the default: core-team)\n") || strings.Count(out, "Team (TEAM) [core-team]: ") != 2 {
+		t.Fatalf("cleared to a default: %v %v\n%s", a, err, out)
+	}
+	// A given answer is offered the same way on the first pass; a secret is never shown.
+	f := reviewForm
+	f.Questions = []Question{{Title: "Token", Key: "TOKEN", Secret: true}, reviewForm.Questions[1]}
+	f.Answers = map[string]string{"TOKEN": "s3cret"}
+	a, out, err = askLines(ctx, f, "\n\n1\n")
+	if err != nil || a["TOKEN"] != "s3cret" || strings.Contains(out, "s3cret") || !strings.Contains(out, "Token (TOKEN): (set, hidden)\n1. Keep it\n") {
+		t.Fatalf("kept secret: %v %v\n%s", a, err, out)
+	}
+	if a, _, err = askLines(ctx, f, "2\n\n\n1\n"); err != nil || a["TOKEN"] != "" {
+		t.Fatalf("cleared secret: %v %v", a, err)
 	}
 	// A refused answer and a review choice out of range are asked again; 3 quits.
 	if _, out, err = askLines(ctx, reviewForm, "it's\nok\n\n9\nx\n3\n"); !errors.Is(err, ErrAborted) || strings.Count(out, "Owner (OWNER)") != 2 || strings.Count(out, "Choose") != 3 {

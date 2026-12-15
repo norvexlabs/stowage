@@ -570,12 +570,25 @@ func publicHTTPSPort(mode, hostPort string) string {
 
 const hsts = `header Strict-Transport-Security "max-age=31536000; includeSubDomains"`
 
+// hstsOwn is the HSTS header binding a route's own name alone, for a front with
+// hsts_subdomains: false.
+const hstsOwn = `header Strict-Transport-Security "max-age=31536000"`
+
+// hstsHeader is the HSTS header f's sites send.
+func hstsHeader(f spec.Front) string {
+	if f.HSTSIncludesSubdomains() {
+		return hsts
+	}
+	return hstsOwn
+}
+
 // tlsCaddyfile serves each route on its domain over HTTPS, with one certificate source and no
 // fallback: a failed issuance shows, rather than an untrusted certificate. dns-cloudflare proves
 // each domain to Let's Encrypt through Cloudflare's DNS, with the token from the front's
 // environment; acme gives both modes' issuer its contact, and another ACME directory than Let's
 // Encrypt's with the root its TLS chains to. HSTS is sent except
-// with the local CA, which browsers do not trust. The front listens on 80 and 443 in its
+// with the local CA, which browsers do not trust, covering the names under each domain unless the
+// front says otherwise (hsts_subdomains). The front listens on 80 and 443 in its
 // container, whatever host ports publish them; its redirects to HTTPS name the public port. Routes
 // of one domain are one site, told apart by their paths. A route with client_auth requires a
 // client certificate chaining to the install's client CA (clientCA: one was given), and refuses
@@ -645,7 +658,7 @@ func tlsCaddyfile(f spec.Front, l4 []spec.L4Route, mode string, domains map[stri
 		auth := len(routes) == 1 && routes[0].r.ClientAuth
 		siteTLS(&b, mode, auth && clientCA)
 		if mode != "internal" {
-			fmt.Fprintf(&b, "\t%s\n", hsts)
+			fmt.Fprintf(&b, "\t%s\n", hstsHeader(f))
 		}
 		serveRoutes(&b, routes, func(b *strings.Builder, r spec.Route) {
 			// A route asking for a certificate on a site it shares refuses everyone, as the site

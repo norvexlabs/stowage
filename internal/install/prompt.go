@@ -235,24 +235,41 @@ func (l *linePrompter) ask(ctx context.Context, note string, qs []Question, vals
 			vals[n] = v
 			continue
 		}
+		// A question already answered (an earlier pass, or a given answer) is kept unless the
+		// operator chooses to answer it again, where Enter takes the default: no typed value
+		// stands for "clear", as any could be an answer.
+		if vals[n] != "" {
+			shown := vals[n]
+			if q.Secret {
+				shown = "(set, hidden)"
+			}
+			again := "Answer again (Enter there takes the default)"
+			switch d := def(n, ""); {
+			case d == "":
+				again = "Answer again (Enter there leaves it empty)"
+			case !q.Secret:
+				again = "Answer again (Enter there takes the default: " + d + ")"
+			}
+			fmt.Fprintf(l.out, "%s (%s): %s\n", q.Title, q.Key, shown)
+			k, err := l.pick(ctx, []string{"Keep it", again}, 1)
+			if err != nil {
+				return err
+			}
+			if k == 1 {
+				continue
+			}
+		}
 		for {
 			hint := ""
-			switch {
-			case vals[n] != "" && q.Secret:
-				hint = " [Enter keeps the one given]"
-			case vals[n] != "":
-				hint = " [" + vals[n] + "]"
-			case !q.Secret && def(n, "") != "":
-				hint = " [" + def(n, "") + "]"
+			if d := def(n, ""); !q.Secret && d != "" {
+				hint = " [" + d + "]"
 			}
 			fmt.Fprintf(l.out, "%s (%s)%s: ", q.Title, q.Key, hint)
 			v, err := l.line(ctx, q.Secret)
 			if err != nil {
 				return err
 			}
-			if v == "" {
-				v = vals[n] // Enter keeps the answer already given, or takes the default
-			}
+			// Enter takes the default.
 			if err := q.check(v, def(n, v)); err != nil {
 				fmt.Fprintf(l.out, "%s: %v\n", q.Key, err)
 				continue

@@ -1,6 +1,7 @@
 // Package hook runs a project's release from its git post-commit hook: it decides whether the
 // commit moved the version, and starts that release's ship detached from the commit, one ship at a
-// time per repository, from a checkout of that commit.
+// time per repository, from a checkout of that commit (its submodules checked out from the
+// repository's own modules). It also writes the pre-commit hook that runs lint.
 package hook
 
 import (
@@ -26,21 +27,21 @@ var markers = []string{"rebase-merge", "rebase-apply", "sequencer", "CHERRY_PICK
 type Repo struct {
 	// GitDir is the working tree's git directory, CommonDir the repository's (they differ in a
 	// linked worktree); Top is the working tree's top level; HookFile is the post-commit hook git
-	// runs (core.hooksPath applied). All absolute.
-	GitDir, CommonDir, Top, HookFile string
+	// runs and PreCommitFile the pre-commit one (core.hooksPath applied). All absolute.
+	GitDir, CommonDir, Top, HookFile, PreCommitFile string
 }
 
 // Open finds the repository that holds root.
 func Open(root string) (Repo, error) {
-	out, err := gitcmd.Run(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel", "--git-path", "hooks/post-commit")
+	out, err := gitcmd.Run(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel", "--git-path", "hooks/post-commit", "--git-path", "hooks/pre-commit")
 	if err != nil {
 		return Repo{}, err
 	}
 	f := strings.Split(out, "\n")
-	if len(f) != 4 {
+	if len(f) != 5 {
 		return Repo{}, fmt.Errorf("%s is not in a git working tree", root)
 	}
-	return Repo{GitDir: f[0], CommonDir: f[1], Top: f[2], HookFile: f[3]}, nil
+	return Repo{GitDir: f[0], CommonDir: f[1], Top: f[2], HookFile: f[3], PreCommitFile: f[4]}, nil
 }
 
 // Dir is where the hook keeps its lock, logs and checkouts: inside the git directory, so it never
@@ -69,23 +70,6 @@ func (r Repo) Commit(rev string) (string, error) {
 		return "", fmt.Errorf("%s is not a commit of this repository", rev)
 	}
 	return id, nil
-}
-
-// Submodules lists the submodules (gitlinks) commit id records under the directory rel.
-func (r Repo) Submodules(id, rel string) ([]string, error) {
-	out, err := gitcmd.Run(r.Top, "ls-tree", "-r", "--full-tree", id, "--", rel)
-	if err != nil {
-		return nil, err
-	}
-	var subs []string
-	for _, line := range strings.Split(out, "\n") {
-		if mode, rest, ok := strings.Cut(line, " "); ok && mode == "160000" {
-			if _, path, ok := strings.Cut(rest, "\t"); ok {
-				subs = append(subs, path)
-			}
-		}
-	}
-	return subs, nil
 }
 
 // Checkout checks commit id (a full id, from Commit) out, detached, as a linked worktree of its
