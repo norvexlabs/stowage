@@ -3,6 +3,36 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.67.0]
+
+### Added
+
+- A release now carries the audit gate it passed. `ship` and `promote` attest, on the release's
+  installer, the gate's level, whether only fixable findings count, every allowance in force and
+  the override, if any. `audit` (the publisher's and the installer's, a mirror's included) marks
+  each finding an allowance of it accepts as `accepted until <date>: <reason>` (`accepted` in
+  `--json`), so an operator sees why the release was published with it. `--fail-on gate` exits 1
+  where the release's gate, run now, would refuse: an allowance that has expired since counts
+  again. It is refused (exit 3) on a release published before this version or by a project
+  without `audit`. `--fail-on <severity>` stays the operator's own level and counts accepted
+  findings too. A renewed allowance reaches operators at the next ship, with no new revision.
+- The front Stowage adds to a Docker or VM stack now logs where the stack's own services do: it
+  takes the `logging:` (driver and options) they all set alike, so a stack on `journald` gets the
+  front's lines in the host's journal too. When the services differ, the front keeps the
+  daemon's default, and `lint` warns of it.
+- `vm create` and `vm seed` take `--stack-ipv6`: IPv6 on the stack's network alone, so the
+  front serves an IPv6 client that reaches the VM over an overlay interface (a mesh VPN) with
+  its own address, while the VM's link stays IPv4 — no router solicitation, no boot wait for an
+  IPv6 route, no network warning. It is also taken with `--network boot`. `--ipv6
+  --stack-ipv6=false` turns on the link's alone; `--ipv6` alone keeps turning on both. Installers
+  that take it name `stack-ipv6` in their capabilities.
+
+### Fixed
+
+- A signing key added after a release shipped now attests that release's VEX at its next ship,
+  as it attests its SBOMs: before, it did not when another key's VEX was already there, so a
+  reader trusting only the new key judged the release's Go findings without it.
+
 ## [0.66.0] - 2026-12-15
 
 ### Added

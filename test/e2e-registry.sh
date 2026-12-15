@@ -251,4 +251,52 @@ grep -q 'published past its gate' "$WORK/gate-override.log" || { tail -20 "$WORK
 env -u STOWAGE_PUSH_TOKEN "${S[@]}" verify --channel stable >"$WORK/gate-verify.txt" || { cat "$WORK/gate-verify.txt"; fail "verify after the override"; }
 grep -qx 'published past its audit gate: e2e: accepted' "$WORK/gate-verify.txt" || { cat "$WORK/gate-verify.txt"; fail "the override is not recorded on the release"; }
 
+step "the gate record: a release carries the gate it passed, which both audits read (--fail-on gate)"
+# Revision 1 was published before the project declared audit: it records no gate, and --fail-on
+# gate is refused (exit 3) before any scan.
+set +e
+env -u STOWAGE_PUSH_TOKEN "${S[@]}" audit 1.0.0 --channel stable --revision 1 --db "$GRYPE_DB" --fail-on gate >"$WORK/gate-r1.txt" 2>"$WORK/gate-r1.log"
+rc=$?
+set -e
+[[ $rc == 3 ]] && grep -q 'records no audit gate' "$WORK/gate-r1.log" && grep -q 'to go on: give a severity instead: --fail-on high' "$WORK/gate-r1.log" && [[ ! -s $WORK/gate-r1.txt ]] ||
+	{ cat "$WORK/gate-r1.txt" "$WORK/gate-r1.log"; fail "--fail-on gate on a release with no record: exit $rc"; }
+# Revision 2, published past its gate, records the override: --fail-on gate fails, and says so.
+if env -u STOWAGE_PUSH_TOKEN "${S[@]}" audit 1.0.0 --channel stable --revision 2 --db "$GRYPE_DB" --fail-on gate >"$WORK/gate-r2.txt" 2>"$WORK/gate-r2.log"; then
+	fail "--fail-on gate passed a release published past its gate"
+fi
+grep -qx "the release's audit gate: fails on negligible; published past it: e2e: accepted" "$WORK/gate-r2.txt" ||
+	{ cat "$WORK/gate-r2.txt" "$WORK/gate-r2.log"; fail "the audit does not print the recorded gate"; }
+# An allowance for each finding the gate refused (a disk's are its bundle's, under os), until a
+# month from now: revision 3 passes its gate under them, and records them.
+env -u STOWAGE_PUSH_TOKEN "${S[@]}" audit 1.0.0 --channel stable --revision 2 --db "$GRYPE_DB" --json >"$WORK/gate-r2.json" 2>>"$WORK/gate-r2.log" ||
+	{ cat "$WORK/gate-r2.log"; fail "audit --json of revision 2"; }
+jq -r --arg until "$(date -u -d '+30 days' +%F)" '[.subjects[] | (if (.name | startswith("disk-")) then "os" else .name end) as $a
+	| .findings[] | select(.severity != "unknown" and .vex.status != "not_affected") | {id, a: $a, package, path: (.path // "")}] | unique | .[]
+	| "- { id: \(.id | @json), artifact: \(.a | @json), package: \(.package | @json)\(if .path == "" then "" else ", path: \(.path | @json)" end), reason: \"e2e: the gate record\", expires: \($until) }"' \
+	"$WORK/gate-r2.json" >"$P/audit-allow.yaml"
+[[ -s $P/audit-allow.yaml ]] || { cat "$WORK/gate-r2.json"; fail "revision 2 refused no finding to accept"; }
+sed -i 's/^audit: { fail_on: negligible, fixable_only: false }$/audit: { fail_on: negligible, fixable_only: false, allow: audit-allow.yaml }/' "$P/stowage.yaml"
+grep -q 'allow: audit-allow.yaml }$' "$P/stowage.yaml" || fail "the spec does not name the allow file"
+"${S[@]}" ship --channel stable --revision 3 --audit-db "$GRYPE_DB" 2>"$WORK/gate-r3.log" >/dev/null || { tail -30 "$WORK/gate-r3.log"; fail "ship of revision 3 under the allowances"; }
+grep -q "attested the audit gate's record of" "$WORK/gate-r3.log" || { tail -20 "$WORK/gate-r3.log"; fail "the gate record is not attested"; }
+env -u STOWAGE_PUSH_TOKEN "${S[@]}" audit --channel stable --db "$GRYPE_DB" --fail-on gate --json >"$WORK/gate-r3.json" 2>"$WORK/gate-r3a.log" ||
+	{ cat "$WORK/gate-r3a.log"; jq -c '.subjects[].findings[] | select(.accepted == null)' "$WORK/gate-r3.json"; fail "--fail-on gate on the release that passed its gate"; }
+jq -e '.revision == 3 and .gate.fail_on == "negligible" and .gate.fixable_only == false and .gate.override == null
+	and ([.subjects[].findings[] | select(.accepted.reason == "e2e: the gate record")] | length > 0)' "$WORK/gate-r3.json" >/dev/null ||
+	{ cat "$WORK/gate-r3.json"; fail "the audit does not mark the findings the gate accepted"; }
+# The release's own installer (linux/amd64, out of its index) reads the same record.
+tag=$(jq -r .tag "$WORK/gate-r3.json")
+curl -sf -u "pull:$PULL_TOKEN" -H "$INDEX_ACCEPT" "http://$REG/v2/notes/notes-installer/manifests/$tag" >"$WORK/gate-index.json" || fail "reading the installer index of $tag"
+curl -sf -u "pull:$PULL_TOKEN" -H 'Accept: application/vnd.oci.image.manifest.v1+json' "http://$REG/v2/notes/notes-installer/manifests/$(jq -r '.manifests[0].digest' "$WORK/gate-index.json")" >"$WORK/gate-amd.json" ||
+	fail "reading the linux/amd64 installer image"
+curl -sfL -u "pull:$PULL_TOKEN" "http://$REG/v2/notes/notes-installer/blobs/$(jq -r '.layers[0].digest' "$WORK/gate-amd.json")" >"$WORK/gate-amd.tgz" || fail "reading its layer"
+tar -xzOf "$WORK/gate-amd.tgz" notes-stow >"$WORK/gate-stow" || fail "extracting the linux/amd64 notes-stow"
+chmod +x "$WORK/gate-stow"
+mkdir -p "$WORK/gate-op"
+scanner_fresh "$REG/notes"
+(cd "$WORK/gate-op" && "$WORK/gate-stow" audit --db "$GRYPE_DB" --fail-on gate --json) >"$WORK/gate-stow.json" 2>"$WORK/gate-stow.log" ||
+	{ cat "$WORK/gate-stow.log"; fail "the release's installer: --fail-on gate"; }
+jq -e '.revision == 3 and .gate.fail_on == "negligible" and ([.subjects[].findings[] | select(.accepted)] | length > 0)' "$WORK/gate-stow.json" >/dev/null ||
+	{ cat "$WORK/gate-stow.json"; fail "the release's installer does not mark the findings the gate accepted"; }
+
 printf '\nPASS\n'

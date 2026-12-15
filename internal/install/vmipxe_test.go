@@ -170,6 +170,26 @@ func TestCheckBaseURL(t *testing.T) {
 	}
 }
 
+// --network boot refuses --ipv6 (the boot gives the link its IPv4 address alone) but takes
+// --stack-ipv6: the stack's unique local subnet needs nothing of the boot's network.
+func TestVMCreateMetalIPXETakesTheStacksIPv6(t *testing.T) {
+	t.Parallel()
+	v := newVMCreate(t, "netboot", "qcow2")
+	set := func(o *Options) {
+		o.TLS, o.Set = "internal", map[string]string{"APP_DOMAIN": "app.example.org", "API_DOMAIN": "api.example.org"}
+	}
+	if err := v.create(VMCreate{Platform: "metal-ipxe", Hostname: "notes-1", User: "ops", Device: "/dev/sda", Network: "boot", BaseURL: "https://boot.example.org/notes/", StackIPv6: new(true)}, set); err != nil {
+		t.Fatalf("%v\n%s", err, v.log)
+	}
+	ud, _ := os.ReadFile(filepath.Join(v.out, "notes-1-"+netbootTokenOf(t, v.out, "notes-1")+"-user-data.yaml"))
+	if st, _ := cloudSettings(t, string(ud)); !st.IPv6 {
+		t.Fatal("the install's settings leave the stack's IPv6 off")
+	}
+	if !strings.Contains(v.log.String(), "the stack's network: IPv6 too, the VM's link IPv4 alone (--stack-ipv6)") {
+		t.Errorf("summary:\n%s", v.log)
+	}
+}
+
 // What metal-ipxe takes alone, and what --network boot refuses.
 func TestVMCreateMetalIPXERefusals(t *testing.T) {
 	t.Parallel()

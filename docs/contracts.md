@@ -37,6 +37,14 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
     holding it (`/var/run`, `/run`, `/`; a long-syntax entry without a `type` counts as a bind, a
     `${VAR:-default}` source reads as its default, and a bare container path is no bind) (`the service drives the host's engine, so holds the
     host`); a service extending another takes its `privileged`, `pid` and `cap_add` too;
+  - where Stowage adds a front (the project has one, with a `docker` or `kairos` shape), services
+    whose `logging:` differ, one at least setting it, are warned (`services log differently (api:
+    journald; worker: the daemon's default): the front Stowage adds logs with the daemon's
+    default; give every service the same logging: to have the front log with them`): the front
+    takes the logging every service sets alike, driver and options compared whole (a service
+    extending another merges its base's as Compose does: the base's options under its own,
+    unless it names another driver), and logs with the daemon's default otherwise (see the
+    front's files in [installer](installer.md));
   - a service that waits for a one-shot to complete (`depends_on: { <one-shot>: { condition:
     service_completed_successfully } }`) without `restart: true` in that entry is warned (`waits
     for the one-shot <one-shot> without restart: true …`; a `restart` from a variable, or one

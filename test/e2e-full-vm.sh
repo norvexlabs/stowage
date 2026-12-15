@@ -114,7 +114,7 @@ PY
 	fail "the netboot's file server did not come up"
 }
 
-step "a machine of $V2 on metal booted from the network (iPXE), from the suite's root and vm seed --json against the mirror, --network boot: its files served over https with the mirror's CA, which its iPXE trusts and its boot script gives the installer; $V1's installer installs on its disk and reboots into it, it takes $V2's OS on the address its boot was given, static"
+step "a machine of $V2 on metal booted from the network (iPXE), from the suite's root and vm seed --json against the mirror, --network boot: its files served over https with the mirror's CA, which its iPXE trusts and its boot script gives the installer; $V1's installer installs on its disk and reboots into it, it takes $V2's OS on the address its boot was given, static; the stack's IPv6 alone (--stack-ipv6) serves an overlay client by its own address"
 vm_names
 vm_host "stowage-e2e-$RUN-nb"
 vm_root metal-truenas
@@ -122,9 +122,11 @@ NB_UPLINK=02:5e:${RUN:1:2}:${RUN:3:2}:00:03
 NB_EDGE=02:5e:${RUN:1:2}:${RUN:3:2}:00:04
 mkdir -p "$WORK/netboot" "$WORK/ipxe"
 netboot_serve "$WORK/netboot"
-vm_seed --platform metal-ipxe --network boot --base-url "$NB_URL/" --device /dev/vda --interface uplink=mac="$NB_UPLINK" --interface edge=dhcp,mac="$NB_EDGE" \
+# The ingest route admits one address of an overlay interface (below), the stack's IPv6 on alone.
+OVL=fd7a:115c:a1e0:5e::
+vm_seed --platform metal-ipxe --network boot --stack-ipv6 --base-url "$NB_URL/" --device /dev/vda --interface uplink=mac="$NB_UPLINK" --interface edge=dhcp,mac="$NB_EDGE" \
 	--tls internal --domains console=console.atlas.test,api=api.atlas.test,ingest=ingest.atlas.test,ops=ops.atlas.test,echo-tls=echo.atlas.test \
-	--set ADMIN_EMAIL=admin@atlas.test --set ORG_NAME=Atlas --set SUPPORT_EMAIL=support@atlas.test --set SEARCH_URL=http://api:9090 \
+	--set "INGEST_SOURCES=${OVL}1/128" --set ADMIN_EMAIL=admin@atlas.test --set ORG_NAME=Atlas --set SUPPORT_EMAIL=support@atlas.test --set SEARCH_URL=http://api:9090 \
 	--registry "$SITE" --registry-ca "$MIRROR_CA"
 jq -e --arg u "$NB_URL" '.platform == "metal-ipxe" and .netboot.base_url == $u and (.netboot.files | length) == 3 and .netboot.ca_pem != "" and (has("disk_file") | not)' "$STATE/seed.json" >/dev/null ||
 	{ jq 'del(.host_key_private, .user_data)' "$STATE/seed.json"; fail "vm seed --json of metal-ipxe gives no netboot files"; }
@@ -173,6 +175,20 @@ cmdline=$(on_vm cat /proc/cmdline) || fail "the netbooted machine's command line
 state=$(on_vm lsblk -bno SIZE,LABEL | awk '$2 == "COS_STATE" {print int($1 / 1048576)}')
 want=$(jq -r .user_data "$STATE/seed.json" | awk '/state:/ {s = 1} s && !w && /size:/ {print $2; w = 1}')
 [[ -n $want && $state -ge $want ]] || fail "the netbooted machine's state partition is ${state:-?} MiB, its seed asked $want"
+# --stack-ipv6: the stack's network has IPv6, the link none, so no boot waited for an IPv6 route.
+(vm_await "${E2E_VM_WAIT:-60m}" 1 "$V2") || fail "the netbooted machine's first install did not finish"
+[[ -n $(on_vm sudo docker network ls -q --filter label=io.stowage.ipv6=true) ]] || fail "the stack's network has no IPv6 (--stack-ipv6)"
+not_on_vm "ipv6: true" /etc/atlas/install-network.yaml
+on_vm "${SHORT}-stow" status --json >"$WORK/nb-status.json" && on_vm "${SHORT}-stow" events --json >"$WORK/nb-events.json" || fail "status and events of the netbooted machine"
+jq -e '(.network_warning // "") == ""' "$WORK/nb-status.json" >/dev/null && jq -se '[.[] | select(.kind == "network.no_ipv6_route")] | length == 0' "$WORK/nb-events.json" >/dev/null ||
+	{ jq . "$WORK/nb-status.json" "$WORK/nb-events.json"; fail "the boot waited for an IPv6 route the link does not have"; }
+# Two addresses of an overlay interface, as a mesh VPN gives a node: the front judges each request
+# by its own address (served from ::1, which the ingest route admits, 403 from ::2), where an
+# IPv4-only stack would see the bridge's gateway for both.
+on_vm sudo ip link add ovl0 type dummy && on_vm sudo ip link set ovl0 up &&
+	on_vm sudo ip -6 addr add "${OVL}1/64" dev ovl0 nodad && on_vm sudo ip -6 addr add "${OVL}2/64" dev ovl0 nodad || fail "the overlay interface on the netbooted machine"
+from() { on_vm curl -sk -o /dev/null -w '%{http_code}' --max-time 10 --interface "${OVL}$1" --resolve "'ingest.atlas.test:443:[${OVL}1]'" https://ingest.atlas.test/health; }
+[[ $(from 1) == 200 && $(from 2) == 403 ]] || fail "the front judged the overlay's clients as $(from 1) and $(from 2), not by their own addresses (200, 403)"
 vm_destroy
 unset VM_IP
 

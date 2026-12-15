@@ -84,7 +84,10 @@ type Service struct {
 	// Environment is the service's `environment:`, a map or a list of KEY=VALUE; after inherit,
 	// its own over its `extends` base's, as compose merges them (mergeEnv: one map).
 	Environment any `yaml:"environment"`
-	Deploy      struct {
+	// Logging is the service's `logging:` (driver, options); after inherit, merged with its
+	// `extends` base's as compose merges it (mergeLogging).
+	Logging any `yaml:"logging"`
+	Deploy  struct {
 		Replicas any `yaml:"replicas"`
 		// RestartPolicy is Compose's other restart key, deploy.restart_policy.
 		RestartPolicy any `yaml:"restart_policy"`
@@ -245,6 +248,7 @@ func (c *Compose) inherit() map[string]error {
 		svc.ExtLinks = joinList(svc.ExtLinks, b.ExtLinks)
 		svc.CapAdd = joinList(svc.CapAdd, b.CapAdd)
 		svc.Environment = mergeEnv(svc.Environment, b.Environment)
+		svc.Logging = mergeLogging(svc.Logging, b.Logging)
 		// The memory a share's maximum is checked against: each setting the service leaves unset.
 		for _, f := range []struct{ own, base *any }{
 			{&svc.MemLimit, &b.MemLimit}, {&svc.MemReservation, &b.MemReservation}, {&svc.Scale, &b.Scale},
@@ -530,6 +534,39 @@ func ParseCompose(path string) (*Compose, error) {
 		return nil, err
 	}
 	return parseCompose(raw, path)
+}
+
+// mergeLogging is a service's logging over its extends base's, as compose merges them: the base's
+// when it sets none; its own alone when it names another driver; else the base's options with its
+// own over them, the driver either one names.
+func mergeLogging(own, base any) any {
+	o, ok1 := own.(map[string]any)
+	b, ok2 := base.(map[string]any)
+	switch {
+	case own == nil:
+		return base
+	case !ok1 || !ok2:
+		return own
+	}
+	od, _ := o["driver"].(string)
+	bd, _ := b["driver"].(string)
+	if od != "" && bd != "" && od != bd {
+		return own
+	}
+	out := map[string]any{}
+	if d := cmp.Or(od, bd); d != "" {
+		out["driver"] = d
+	}
+	opts := map[string]any{}
+	for _, m := range []any{b["options"], o["options"]} {
+		if m, ok := m.(map[string]any); ok {
+			maps.Copy(opts, m)
+		}
+	}
+	if len(opts) > 0 {
+		out["options"] = opts
+	}
+	return out
 }
 
 // ServiceProfiles are the profiles of each service of a compose file that has some, inherited

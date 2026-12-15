@@ -11,12 +11,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/norvexlabs/stowage/internal/spec"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/norvexlabs/stowage/internal/spec"
 	"github.com/norvexlabs/stowage/internal/tune"
 	"go.yaml.in/yaml/v3"
 )
@@ -65,6 +66,9 @@ type composeModel struct {
 			Type   string `json:"type"`
 			Source string `json:"source"`
 		} `json:"volumes"`
+		// Logging is where the service's container logs: its driver and options, nil when it
+		// sets none (the daemon's default).
+		Logging *serviceLogging `json:"logging"`
 	} `json:"services"`
 	Configs  map[string]renderedFile   `json:"configs"`
 	Secrets  map[string]renderedFile   `json:"secrets"`
@@ -73,6 +77,47 @@ type composeModel struct {
 		Name     string `json:"name"`
 		External bool   `json:"external"`
 	} `json:"volumes"`
+}
+
+// serviceLogging is a service's logging, as `docker compose config` renders it.
+type serviceLogging struct {
+	Driver  string            `json:"driver"`
+	Options map[string]string `json:"options"`
+}
+
+// stackLogging is the logging every service of m but the front sets alike (its driver and its
+// options, compared whole), as a service's logging: key; nil when one sets none or two differ, so
+// the front logs with the daemon's default.
+func stackLogging(m *composeModel) map[string]any {
+	var agreed *serviceLogging
+	n := 0
+	for _, name := range sortedKeys(m.Services) {
+		if name == FrontService {
+			continue
+		}
+		l := m.Services[name].Logging
+		if l == nil {
+			return nil
+		}
+		if n > 0 && (l.Driver != agreed.Driver || !maps.Equal(l.Options, agreed.Options)) {
+			return nil
+		}
+		agreed, n = l, n+1
+	}
+	if agreed == nil {
+		return nil
+	}
+	out := map[string]any{}
+	if agreed.Driver != "" {
+		out["driver"] = agreed.Driver
+	}
+	if len(agreed.Options) > 0 {
+		out["options"] = agreed.Options
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // composeNetwork is a network of the compose file, as `docker compose config` renders it.
@@ -157,10 +202,12 @@ func (in *Installer) model(ctx context.Context, environ []string) (*composeModel
 // label makes their change one of the service's. On Docker and the VM it runs the services on the host's network (hn) there and maps the names between them and the rest of the stack (hostNet.give). It gives each service with a network namespace
 // of its own the sysctls of ctr it does not set itself, each service ctr's open files unless it
 // sets its own, each service mem shares its memory limit, and each bridge network the stack makes
-// ctr's MTU.
+// ctr's MTU. The front takes the logging every service of the stack sets alike (stackLogging), so
+// its lines go where theirs do; none when they differ or one sets none.
 func contentCompose(m *composeModel, environ []string, key []byte, ctr tune.Container, mem hostPlan, hn hostNet) ([]byte, error) {
 	lookup := environLookup(environ)
 	services, volumes := map[string]any{}, map[string]any{}
+	logging := stackLogging(m)
 	for _, name := range sortedKeys(m.Services) {
 		svc := m.Services[name]
 		h := hmac.New(sha256.New, key)
@@ -217,6 +264,9 @@ func contentCompose(m *composeModel, environ []string, key []byte, ctr tune.Cont
 		mem.giveShape(extra)
 		if v, ok := mem.IPVlans[name]; ok {
 			giveIPVlan(extra, v, svc.Networks)
+		}
+		if name == FrontService && logging != nil {
+			extra["logging"] = logging
 		}
 		if dir, ok := mem.Sockets[name]; ok {
 			extra["volumes"] = []string{UpdateVolume(name) + ":" + dir}

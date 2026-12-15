@@ -60,7 +60,8 @@ func TestCapabilitiesAreWhatTheInstallerRuns(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &d); err != nil {
 			t.Fatalf("%+v: %v", tc, err)
 		}
-		if has != tc.power || slices.Contains(d.Capabilities, "vsphere-power") != has || !slices.Contains(d.Capabilities, "ssh-allow") {
+		// stack-ipv6 is the operator's vm create and vm seed's, given by the same installers.
+		if has != tc.power || slices.Contains(d.Capabilities, "vsphere-power") != has || slices.Contains(d.Capabilities, "stack-ipv6") != has || !slices.Contains(d.Capabilities, "ssh-allow") {
 			t.Errorf("%+v: vm vsphere power %v, capabilities %q", tc, has, d.Capabilities)
 		}
 	}

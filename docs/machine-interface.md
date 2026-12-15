@@ -217,6 +217,8 @@ real `describe --json`, of [examples/full](../examples/full), is
     running VM, the verb answering is the test. `vsphere-power` (from 0.61.0): this installer
     runs `vm vsphere power` — given by the operator's installer of a release with a `kairos`
     shape (the one a seed's `ctl_path` names), never by one without it, nor by a VM's own.
+    `stack-ipv6` (from 0.67.0): this installer's `vm create` and `vm seed` take `--stack-ipv6`,
+    the stack's IPv6 apart from the VM link's — given by the same installers as `vsphere-power`.
     `vm seed --json` gives the same list ([vm create](vm-create.md)).
   - `short_name`: the `<short>` of `<short>-stow`, the installer's name, so a program finds the
     installer an install keeps, `<dir>/<short>-stow`.

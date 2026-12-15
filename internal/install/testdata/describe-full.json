@@ -394,6 +394,7 @@
   "stowage_version": "",
   "capabilities": [
     "ssh-allow",
+    "stack-ipv6",
     "vsphere-power"
   ],
   "routes": [

@@ -123,10 +123,13 @@ type VMCreate struct {
 	Network  string // dhcp or static
 	Address  string // static: the IPv4 address with its prefix
 	Gateway  string
-	IPv6     bool   // IPv6 on the VM's link (and its install's front); off, none
-	Address6 string // with IPv6, either mode: a static IPv6 address with its prefix
-	Gateway6 string
-	DNS      []string
+	IPv6     bool // IPv6 on the VM's link (and its install's front); off, none
+	// StackIPv6 (--stack-ipv6) is IPv6 on the stack's network alone, apart from the link's: nil
+	// follows IPv6.
+	StackIPv6 *bool
+	Address6  string // with IPv6, either mode: a static IPv6 address with its prefix
+	Gateway6  string
+	DNS       []string
 	// Hosts are --add-host's NAME=IP: names the VM and its stack resolve to fixed addresses.
 	Hosts    []string
 	SSHAllow []string // CIDR: the sources SSH accepts; none is every source
@@ -538,7 +541,12 @@ func (in *Installer) seedSettings(ctx context.Context, c *VMCreate, p Platform, 
 	if err = awaitOverSSH(st, secrets, in.seeding && o.TLS == "byo", given); err != nil {
 		return
 	}
-	st.IPv6 = c.IPv6 // the install's network too: the front's IPv6 clients keep their address
+	// The install's network: the front's IPv6 clients keep their address. It follows the link's
+	// unless --stack-ipv6 says (a client over an overlay interface needs no IPv6 on the link).
+	st.IPv6 = c.IPv6
+	if c.StackIPv6 != nil {
+		st.IPv6 = *c.StackIPv6
+	}
 	st.TuneProfile = c.TuneProfile
 	// Another release's disk: the first boot takes this release's OS bundle before it installs.
 	if in.boot.release != m.Tag {
@@ -1388,7 +1396,9 @@ func (in *Installer) machine(ctx context.Context, c *VMCreate, p Platform) (Mach
 		}
 		m.Timezone = c.Timezone
 	}
-	if m.Hosts, err = parseHosts(c.Hosts, c.IPv6); err != nil {
+	// An IPv6 record is reached over the link's IPv6 or, the stack's alone, over an overlay
+	// interface the stack routes through (a mesh VPN's peer).
+	if m.Hosts, err = parseHosts(c.Hosts, c.IPv6 || c.StackIPv6 != nil && *c.StackIPv6); err != nil {
 		return Machine{}, err
 	}
 	if err := checkNet(a["--network"]); err != nil {
@@ -1701,6 +1711,12 @@ func (in *Installer) confirmVM(ctx context.Context, p Platform, format string, m
 		fmt.Fprintf(&b, "  network: the address the network boot was given, static from then on\n")
 	} else {
 		fmt.Fprintf(&b, "  network: %s\n", describeNet(&m.Net))
+	}
+	switch {
+	case st != nil && st.IPv6 && !m.Net.IPv6:
+		fmt.Fprintf(&b, "  the stack's network: IPv6 too, the VM's link IPv4 alone (--stack-ipv6)\n")
+	case st != nil && !st.IPv6 && m.Net.IPv6:
+		fmt.Fprintf(&b, "  the stack's network: IPv4 alone, the VM's link IPv6 too (--stack-ipv6=false)\n")
 	}
 	switch {
 	case m.Install != "" && m.Netboot:

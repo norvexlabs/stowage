@@ -162,7 +162,7 @@ func Audit(ctx context.Context, read Attested, vex AttestedVEX, s Scanner, targe
 	docs := make([][]byte, len(targets))
 	ready := false
 	for i, t := range targets {
-		sub := Subject{Name: t.Name, Platform: t.Platform, Owner: Owner(t.Name), Digest: t.Digest.DigestStr(), Findings: []Finding{}}
+		sub := Subject{Name: t.Name, Platform: t.Platform, Owner: Owner(t.Name), Digest: t.Digest.DigestStr(), Findings: []Finding{}, disk: t.Disk}
 		if t.Err != "" {
 			sub.Error = t.Err
 			r.Subjects = append(r.Subjects, sub)

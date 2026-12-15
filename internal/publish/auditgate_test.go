@@ -1,6 +1,7 @@
 package publish
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/go-containerregistry/pkg/name"
 
 	"github.com/norvexlabs/stowage/internal/sbom"
 	"github.com/norvexlabs/stowage/internal/testutil"
@@ -384,5 +388,251 @@ func TestTheGateTakesTheVEXThisShipJudged(t *testing.T) {
 	judge.err, judge.linked = nil, true
 	if _, err := e.ship("stable", 2); err == nil || !strings.Contains(err.Error(), "high GO-1 in web") {
 		t.Errorf("a linked vulnerability passed: %v", err)
+	}
+}
+
+// gateRecords are the gate records attested on r's installer, oldest first, decoded.
+func gateRecords(t *testing.T, e *env, r *Ref) []sbom.GateRecord {
+	t.Helper()
+	p, _ := e.publisher()
+	d := p.installerRepo() + "@" + r.Manifest.Artifacts.Installer
+	var out []sbom.GateRecord
+	for _, doc := range e.signer.gates[d] {
+		rec, err := sbom.ReadGate(doc)
+		if err != nil {
+			t.Fatalf("a gate record that does not decode: %v\n%s", err, doc)
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
+// allRecords counts every gate record attested, on any digest.
+func allRecords(e *env) int {
+	n := 0
+	for _, g := range e.signer.gates {
+		n += len(g)
+	}
+	return n
+}
+
+// A release that passes its gate records it on its installer: the level, fixable_only and the
+// allowances in force, no override. Shipped again under the same gate it records nothing new;
+// under a renewed allowance, the same installer gets the new record.
+func TestTheGateIsRecordedOnTheInstaller(t *testing.T) {
+	t.Parallel()
+	e := gateEnv(t, "{ fail_on: high, allow: audit-allow.yaml }", webHigh)
+	allow := "- { id: CVE-W, artifact: web, reason: no fix in the base yet, expires: 2026-10-31 }\n- { id: CVE-OLD, artifact: os, reason: gone, expires: 2026-10-01 }\n"
+	testutil.Write(t, e.root, "audit-allow.yaml", allow)
+	r := e.mustShip("stable", 1)
+	recs := gateRecords(t, e, r)
+	if len(recs) != 1 {
+		t.Fatalf("records = %d, want 1", len(recs))
+	}
+	if g := recs[0]; g.FailOn != "high" || !g.FixableOnly || g.Override != "" || len(g.Allow) != 1 || g.Allow[0].ID != "CVE-W" || g.Allow[0].Expires != "2026-10-31" {
+		t.Fatalf("record = %+v (the expired entry is left out)", g)
+	}
+	if !strings.Contains(e.log.String(), "attested the audit gate's record of") {
+		t.Errorf("the record is not logged:\n%s", e.log)
+	}
+	e.mustShip("stable", 1)
+	if n := len(gateRecords(t, e, r)); n != 1 {
+		t.Fatalf("the same gate shipped again records %d, want 1", n)
+	}
+	testutil.Write(t, e.root, "audit-allow.yaml", strings.Replace(allow, "2026-10-31", "2026-11-30", 1))
+	again := e.mustShip("stable", 1)
+	if again.Manifest.Artifacts.Installer != r.Manifest.Artifacts.Installer {
+		t.Fatal("the release changed: an allow file is not an input")
+	}
+	if recs := gateRecords(t, e, r); len(recs) != 2 || recs[1].Allow[0].Expires != "2026-11-30" {
+		t.Fatalf("records after the renewal = %+v", recs)
+	}
+
+	// The publisher's audit reads it: the finding is accepted, and --fail-on gate passes.
+	p, _ := e.publisher()
+	rep, err := p.Audit(context.Background(), "stable", "", 1, *e.scan, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Gate == nil || rep.Gate.FailOn != "high" {
+		t.Fatalf("gate = %+v", rep.Gate)
+	}
+	accepted := 0
+	for _, s := range rep.Subjects {
+		for _, f := range s.Findings {
+			if f.IsAccepted() && f.ID == "CVE-W" && s.Name == "web" && f.Accepted.Expires == "2026-11-30" {
+				accepted++
+			}
+		}
+	}
+	// The operator's own level counts it still; the gate's verdict does not.
+	if accepted != 1 || !rep.Failed(sbom.High, true) || rep.GateVerdict() != nil {
+		t.Fatalf("accepted %d, --fail-on high fails %v (want true), gate verdict %v", accepted, rep.Failed(sbom.High, true), rep.GateVerdict())
+	}
+}
+
+// An override records the reason it published the release under; an unchanged release passing on
+// its recorded override records that one, whatever this ship's reason.
+func TestTheGateRecordCarriesTheOverride(t *testing.T) {
+	t.Parallel()
+	e := gateEnv(t, "{ fail_on: high }", webHigh)
+	e.override = "the fix breaks the api"
+	r := e.mustShip("stable", 1)
+	if recs := gateRecords(t, e, r); len(recs) != 1 || recs[0].Override != "the fix breaks the api" || len(recs[0].Allow) != 0 {
+		t.Fatalf("records = %+v", recs)
+	}
+	e.override = "another reason"
+	e.mustShip("stable", 1)
+	if recs := gateRecords(t, e, r); len(recs) != 1 {
+		t.Fatalf("records = %+v: the recorded override stands", recs)
+	}
+	// The record lost (a registry cleaned of it): the unchanged release, passing on its recorded
+	// override, gets it back with that override, not this ship's.
+	inst := func() string { p, _ := e.publisher(); return p.installerRepo() + "@" + r.Manifest.Artifacts.Installer }()
+	delete(e.signer.gates, inst)
+	delete(e.signer.trail, GateKind.Name+" "+inst)
+	e.mustShip("stable", 1)
+	if recs := gateRecords(t, e, r); len(recs) != 1 || recs[0].Override != "the fix breaks the api" {
+		t.Fatalf("records = %+v, want the recorded override again", recs)
+	}
+	p, _ := e.publisher()
+	rep, err := p.Audit(context.Background(), "stable", "", 1, *e.scan, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rep.GateVerdict(); err == nil || !strings.Contains(err.Error(), "fixable vulnerabilities at or above high") {
+		t.Fatalf("a release published past its gate: verdict %v", err)
+	}
+	var b bytes.Buffer
+	_ = rep.Print(&b)
+	if !strings.Contains(b.String(), "published past it: the fix breaks the api") {
+		t.Errorf("the override is not printed:\n%s", b.String())
+	}
+}
+
+// A refused gate records nothing, nor does a project that declares none; --fail-on gate refuses
+// the latter's release before any scan.
+func TestNoGateRecordWithoutAGatePassed(t *testing.T) {
+	t.Parallel()
+	e := gateEnv(t, "{ fail_on: high }", webHigh)
+	if _, err := e.ship("stable", 1); err == nil {
+		t.Fatal("the gate passed")
+	}
+	if n := allRecords(e); n != 0 {
+		t.Fatalf("a refused gate recorded %d", n)
+	}
+	plain := newEnv(t)
+	plain.sign()
+	plain.scan = gateScanner(t, webHigh)
+	plain.mustShip("stable", 1)
+	if n := allRecords(plain); n != 0 {
+		t.Fatalf("a project with no gate recorded %d", n)
+	}
+	scans := 0
+	s := *plain.scan
+	s.Docker = func(ctx context.Context, stdout io.Writer, args ...string) error {
+		scans++
+		return plain.scan.Docker(ctx, stdout, args...)
+	}
+	p, _ := plain.publisher()
+	_, err := p.Audit(context.Background(), "stable", "", 1, s, true)
+	if ng, ok := errors.AsType[*sbom.NoGateError](err); !ok || !strings.Contains(ng.Error(), "notes 1.0.0 (revision 1) records no audit gate") {
+		t.Fatalf("--fail-on gate on a release with no record: %v", err)
+	}
+	if scans != 0 {
+		t.Fatalf("scanned %d times before refusing", scans)
+	}
+	rep, err := p.Audit(context.Background(), "stable", "", 1, s, false)
+	if err != nil || rep.Gate != nil {
+		t.Fatalf("an audit without the record: %+v %v", rep, err)
+	}
+}
+
+// A promotion is a new release on a new installer: it records the gate there.
+func TestTheGateRecordOnPromote(t *testing.T) {
+	t.Parallel()
+	e := gateEnv(t, "{ fail_on: high }", nil)
+	beta := e.mustShip("beta", 1)
+	p, v := e.publisher()
+	stable, err := p.Promote(context.Background(), v, "beta", "stable", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stable.Manifest.Artifacts.Installer == beta.Manifest.Artifacts.Installer {
+		t.Fatal("the promotion kept the installer")
+	}
+	if len(gateRecords(t, e, beta)) != 1 || len(gateRecords(t, e, stable)) != 1 {
+		t.Fatalf("records: beta %d, stable %d", len(gateRecords(t, e, beta)), len(gateRecords(t, e, stable)))
+	}
+}
+
+// A record that cannot be attested stops the ship before its tags move.
+func TestTheGateRecordFailingStopsTheShip(t *testing.T) {
+	t.Parallel()
+	e := gateEnv(t, "{ fail_on: high }", nil)
+	e.signer.gateFail = true
+	if _, err := e.ship("stable", 1); err == nil || !strings.Contains(err.Error(), "attest the audit gate's record of") {
+		t.Fatalf("%v", err)
+	}
+	p, _ := e.publisher()
+	if r, err := p.pointer(context.Background(), "stable"); r != nil || err != nil {
+		t.Fatalf("the channel moved: %v %v", r, err)
+	}
+}
+
+// A signing key added after a release shipped attests its gate record and its VEX at the next
+// ship, unchanged, as it attests its SBOMs: a reader trusting that key alone reads them. The key
+// that has them already attests nothing again.
+func TestAKeyAddedLaterAttestsTheRecordAndTheVEX(t *testing.T) {
+	t.Parallel()
+	e := gateEnv(t, "{ fail_on: high }", map[string]sbom.Finding{"web": {ID: "GO-1", Severity: sbom.High, Package: "golang.org/x/net", Version: "v0.55.0", Type: "go-module", Fixed: []string{"v0.63.0"}}})
+	e.signer.goBinary = true
+	e.vex = &fakeJudge{}
+	r := e.mustShip("stable", 1)
+	p, _ := e.publisher()
+	inst := p.installerRepo() + "@" + r.Manifest.Artifacts.Installer
+	web := p.imageRepo("web") + "@" + r.Manifest.Artifacts.Images["web"]
+	if len(e.signer.gates[inst]) != 1 || len(e.signer.vexes[web]) != 1 {
+		t.Fatalf("records %d, VEXes of web %d", len(e.signer.gates[inst]), len(e.signer.vexes[web]))
+	}
+	e.signer.secondKey = map[string]bool{}
+	e.mustShip("stable", 1)
+	for _, k := range []AttestationKind{GateKind, VEXKind} {
+		of := inst
+		if k == VEXKind {
+			of = web
+		}
+		if e.signer.secondDocs[k.Name+" "+of] == nil {
+			t.Errorf("the key added attests no %s of %s", k.Name, of)
+		}
+	}
+	if len(e.signer.gates[inst]) != 1 || len(e.signer.vexes[web]) != 1 {
+		t.Fatalf("the first key attested again: records %d, VEXes of web %d", len(e.signer.gates[inst]), len(e.signer.vexes[web]))
+	}
+}
+
+// A record of a trusted key that signs no more, newer than the signing keys' own and another, is
+// what readers would take: the next ship attests the current one again by every signing key, and
+// readers take that.
+func TestANewerRecordOfAKeyNoLongerSigningIsAttestedOver(t *testing.T) {
+	t.Parallel()
+	e := gateEnv(t, "{ fail_on: high }", nil)
+	r := e.mustShip("stable", 1)
+	p, _ := e.publisher()
+	inst := p.installerRepo() + "@" + r.Manifest.Artifacts.Installer
+	stale, _ := sbom.MakeGate(sbom.Policy{}, "an old reason", time.Now())
+	e.signer.trail[GateKind.Name+" "+inst] = append(e.signer.trail[GateKind.Name+" "+inst], stale)
+	e.mustShip("stable", 1)
+	if n := len(e.signer.gates[inst]); n != 2 {
+		t.Fatalf("records by the signing key: %d, want 2", n)
+	}
+	d, _ := name.NewDigest(inst)
+	got, err := e.signer.Newest(context.Background(), d, GateKind)
+	if rec, _ := sbom.ReadGate(got); err != nil || rec.FailOn != "high" || rec.Override != "" {
+		t.Fatalf("readers take %+v (%v)", rec, err)
+	}
+	e.mustShip("stable", 1)
+	if n := len(e.signer.gates[inst]); n != 2 {
+		t.Fatalf("records after a ship that changes nothing: %d, want 2", n)
 	}
 }

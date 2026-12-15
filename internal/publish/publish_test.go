@@ -271,6 +271,15 @@ type fakeSigner struct {
 	onSign func(d name.Digest) // runs before a signature is recorded
 	// vexes are the VEXes attested, by digest reference, newest last.
 	vexes map[string][][]byte
+	// gates are the gate records attested, by digest reference, newest last; gateFail fails
+	// attesting one.
+	gates    map[string][][]byte
+	gateFail bool
+	// secondDocs is the newest document of each kind the second key attested, by "<kind> <ref>";
+	// trail is every document of each kind attested, by any key (a trusted key no longer signing
+	// included: a test appends its own), oldest first, by "<kind> <ref>".
+	secondDocs map[string][]byte
+	trail      map[string][][]byte
 	// goBinary: each SBOM made lists one Go program, /usr/bin/app.
 	goBinary bool
 	// atts are the SBOMs attested, by digest reference; sboms counts those made.
@@ -388,31 +397,73 @@ func (f *fakeSigner) Attestation(_ context.Context, d name.Digest) ([]byte, erro
 	return doc, nil
 }
 
-// AttestVEX records doc as d's newest VEX.
-func (f *fakeSigner) AttestVEX(_ context.Context, d name.Digest, doc []byte) error {
-	if f.fail {
+// kindDocs is where the documents of kind k key 0 attested are kept, by digest reference,
+// newest last: vexes or gates.
+func (f *fakeSigner) kindDocs(k AttestationKind) *map[string][][]byte {
+	if k == GateKind {
+		return &f.gates
+	}
+	return &f.vexes
+}
+
+// AttestAs records doc as d's newest of kind k by key 0 (vexes, gates), and by the second key
+// when keys names it.
+func (f *fakeSigner) AttestAs(_ context.Context, d name.Digest, k AttestationKind, doc []byte, keys []int) error {
+	if f.fail || (f.gateFail && k == GateKind) {
 		return errors.New("key unavailable")
 	}
 	f.countMu.Lock()
 	defer f.countMu.Unlock()
-	if f.vexes == nil {
-		f.vexes = map[string][][]byte{}
+	if f.trail == nil {
+		f.trail = map[string][][]byte{}
 	}
-	f.vexes[d.String()] = append(f.vexes[d.String()], doc)
+	f.trail[k.Name+" "+d.String()] = append(f.trail[k.Name+" "+d.String()], doc)
+	for _, key := range keys {
+		switch key {
+		case 0:
+			m := f.kindDocs(k)
+			if *m == nil {
+				*m = map[string][][]byte{}
+			}
+			(*m)[d.String()] = append((*m)[d.String()], doc)
+		case 1:
+			if f.secondDocs == nil {
+				f.secondDocs = map[string][]byte{}
+			}
+			f.secondDocs[k.Name+" "+d.String()] = doc
+		}
+	}
 	return nil
 }
 
-// VEX is d's newest VEX.
-func (f *fakeSigner) VEX(_ context.Context, d name.Digest) ([]byte, error) {
+// Newest is d's newest of kind k by any trusted key (trail).
+func (f *fakeSigner) Newest(_ context.Context, d name.Digest, k AttestationKind) ([]byte, error) {
 	if f.down || (f.downOn != "" && strings.Contains(d.String(), f.downOn)) {
 		return nil, errors.New("registry unreachable")
 	}
 	f.countMu.Lock()
 	defer f.countMu.Unlock()
-	if v := f.vexes[d.String()]; len(v) > 0 {
-		return v[len(v)-1], nil
+	if t := f.trail[k.Name+" "+d.String()]; len(t) > 0 {
+		return t[len(t)-1], nil
 	}
 	return nil, fmt.Errorf("%s: %w", d, ErrNoAttestation)
+}
+
+// NewestByEach is d's newest of kind k by key 0, and by the second key when there is one.
+func (f *fakeSigner) NewestByEach(_ context.Context, d name.Digest, k AttestationKind) ([][]byte, error) {
+	if f.down || (f.downOn != "" && strings.Contains(d.String(), f.downOn)) {
+		return nil, errors.New("registry unreachable")
+	}
+	f.countMu.Lock()
+	defer f.countMu.Unlock()
+	out := [][]byte{nil}
+	if v := (*f.kindDocs(k))[d.String()]; len(v) > 0 {
+		out[0] = v[len(v)-1]
+	}
+	if f.secondKey != nil {
+		out = append(out, f.secondDocs[k.Name+" "+d.String()])
+	}
+	return out, nil
 }
 
 // Sign signs with key 0, the fake's own, and 1, the second key.
@@ -1676,7 +1727,7 @@ func TestAuditScansEachAttestedSBOM(t *testing.T) {
 	}
 	p, _ := e.publisher()
 	s := sbom.Scanner{Docker: docker, Image: "grype", Cache: t.TempDir()}
-	rep, err := p.Audit(context.Background(), "stable", "", 1, s)
+	rep, err := p.Audit(context.Background(), "stable", "", 1, s, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1716,7 +1767,7 @@ func TestAuditScansEachAttestedSBOM(t *testing.T) {
 		t.Errorf("--fail-on critical: %v", err)
 	}
 	delete(e.signer.atts, e.host+"/acme/notes/notes-os@"+r.Manifest.Artifacts.OS)
-	rep, err = p.Audit(context.Background(), "stable", "", 1, s)
+	rep, err = p.Audit(context.Background(), "stable", "", 1, s, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1735,7 +1786,7 @@ func TestAuditScansEachAttestedSBOM(t *testing.T) {
 	u := newEnv(t)
 	u.mustShip("stable", 1)
 	up, _ := u.publisher()
-	if _, err := up.Audit(context.Background(), "stable", "", 1, s); err == nil || !strings.Contains(err.Error(), "signs no release") {
+	if _, err := up.Audit(context.Background(), "stable", "", 1, s, false); err == nil || !strings.Contains(err.Error(), "signs no release") {
 		t.Errorf("an unsigned project: %v", err)
 	}
 }

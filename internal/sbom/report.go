@@ -3,6 +3,7 @@ package sbom
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -75,7 +76,22 @@ type Finding struct {
 	// or not affected because the binary does not link its vulnerable code; absent when it says
 	// nothing of it.
 	VEX *VEX `json:"vex,omitempty"`
+	// Accepted is the allowance of the release's gate record that accepts the finding, in force
+	// when the audit ran (ApplyGate): the gate's verdict (GateVerdict) leaves it out, an audit at
+	// the operator's own level (Failed) does not.
+	Accepted *Accepted `json:"accepted,omitempty"`
 }
+
+// IsAccepted: the release's gate accepts f (Accepted).
+func (f Finding) IsAccepted() bool { return f.Accepted != nil }
+
+// gateCounts: the release's gate counts f: neither said not affected by the artifact's VEX nor
+// accepted by the gate.
+func (f Finding) gateCounts() bool { return !f.NotAffected() && !f.IsAccepted() }
+
+// counts: f counts toward the totals and an audit's own level: not said not affected by the
+// artifact's VEX (accepted by the release's gate or not).
+func (f Finding) counts() bool { return !f.NotAffected() }
 
 func sortFindings(f []Finding) {
 	slices.SortStableFunc(f, func(a, b Finding) int {
@@ -94,6 +110,18 @@ type Subject struct {
 	Digest   string    `json:"digest"`
 	Error    string    `json:"error,omitempty"`
 	Findings []Finding `json:"findings"`
+	// disk: the subject is a disk of the OS bundle, whose findings the gate's allowances name
+	// under os (allowName).
+	disk bool
+}
+
+// allowName is the artifact an allowance names the subject's findings by: its name, but os for a
+// disk, which carries its bundle's SBOM.
+func (s Subject) allowName() string {
+	if s.disk {
+		return "os"
+	}
+	return s.Name
 }
 
 // Label names the subject for people: its name, and its platform when it has one.
@@ -109,19 +137,22 @@ func label(name, platform string) string {
 
 // Report is an audit of one release.
 type Report struct {
-	Project  string    `json:"project"`
-	Version  string    `json:"version"`
-	Revision int       `json:"revision"`
-	Channel  string    `json:"channel"`
-	Tag      string    `json:"tag"` // the release manifest's
-	DBBuilt  string    `json:"db_built,omitempty"`
-	Subjects []Subject `json:"subjects"`
+	Project  string `json:"project"`
+	Version  string `json:"version"`
+	Revision int    `json:"revision"`
+	Channel  string `json:"channel"`
+	Tag      string `json:"tag"` // the release manifest's
+	DBBuilt  string `json:"db_built,omitempty"`
+	// Gate is the release's audit gate, read from its record (ApplyGate); absent when the
+	// release carries none.
+	Gate     *ReleaseGate `json:"gate,omitempty"`
+	Subjects []Subject    `json:"subjects"`
 }
 
 // Counts are the distinct findings by severity, but those the artifact's VEX says are not
 // affected: one in several artifacts (a bundle and its disks share their SBOM) counts once.
 func (r Report) Counts() map[Severity]int {
-	return r.count(func(f Finding) bool { return !f.NotAffected() })
+	return r.count(Finding.counts)
 }
 
 // count is Counts of the findings keep holds.
@@ -144,14 +175,18 @@ func (r Report) count(keep func(Finding) bool) map[Severity]int {
 }
 
 // Failed: a subject could not be audited (no SBOM by a trusted key, or no scan), or a finding is
-// at or above min (when on) that the artifact's VEX does not say is not affected.
-func (r Report) Failed(min Severity, on bool) bool {
+// at or above min (when on) that the artifact's VEX does not say is not affected — one the
+// release's gate accepted included: min is the operator's own level.
+func (r Report) Failed(min Severity, on bool) bool { return r.failed(min, on, false, Finding.counts) }
+
+// failed is Failed, counting fixable findings alone when fixableOnly, and those counts holds.
+func (r Report) failed(min Severity, on, fixableOnly bool, counts func(Finding) bool) bool {
 	for _, s := range r.Subjects {
 		if s.Error != "" {
 			return true
 		}
 		for _, f := range s.Findings {
-			if on && f.Severity >= min && !f.NotAffected() {
+			if on && f.Severity >= min && counts(f) && (!fixableOnly || f.Fixable()) {
 				return true
 			}
 		}
@@ -176,6 +211,32 @@ func (r Report) Verdict(min Severity, on bool) error {
 	return fmt.Errorf("audit: vulnerabilities at or above %s", min)
 }
 
+// GateVerdict is Verdict at the release's gate (Gate): its level, fixable findings alone when it
+// counts those alone; an error when the report read no gate record.
+func (r Report) GateVerdict() error {
+	if r.Gate == nil {
+		return errors.New("audit: the release records no audit gate")
+	}
+	min, on := Severity(0), false
+	if r.Gate.FailOn != "none" {
+		var err error
+		if min, on, err = FailOn(r.Gate.FailOn); err != nil {
+			return err
+		}
+	}
+	if !r.failed(min, on, r.Gate.FixableOnly, Finding.gateCounts) {
+		return nil
+	}
+	if err := r.Verdict(Severity(0), false); err != nil {
+		return err // an artifact not audited
+	}
+	what := "vulnerabilities"
+	if r.Gate.FixableOnly {
+		what = "fixable vulnerabilities"
+	}
+	return fmt.Errorf("audit: %s at or above %s, which the release's gate refuses", what, min)
+}
+
 // JSON writes r as JSON.
 func (r Report) JSON(w io.Writer) error {
 	enc := json.NewEncoder(w)
@@ -197,6 +258,13 @@ func (r Report) Print(w io.Writer) error {
 		fmt.Fprintf(w, ", vulnerability database built %s", r.DBBuilt)
 	}
 	fmt.Fprintln(w)
+	if g := r.Gate; g != nil {
+		fmt.Fprintf(w, "the release's audit gate: %s", gateText(*g))
+		if g.Override != "" {
+			fmt.Fprintf(w, "; published past it: %s", g.Override)
+		}
+		fmt.Fprintln(w)
+	}
 	type row struct {
 		subject string
 		f       Finding
@@ -215,19 +283,34 @@ func (r Report) Print(w io.Writer) error {
 		return cmp.Or(cmp.Compare(b.f.Severity, a.f.Severity), cmp.Compare(a.subject, b.subject), cmp.Compare(a.f.ID, b.f.ID))
 	})
 	for _, x := range rows {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s %s (%s)%s\t%s%s\n", x.f.Severity, x.subject, x.f.ID, x.f.Package, x.f.Version, x.f.Type, inText(x.f), fixText(x.f), vexText(x.f))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s %s (%s)%s\t%s%s\n", x.f.Severity, x.subject, x.f.ID, x.f.Package, x.f.Version, x.f.Type, inText(x.f), fixText(x.f), vexText(x.f)+acceptedText(x.f))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(w, "%d artifacts, vulnerabilities: %s\n", len(r.Subjects), countText(r.Counts()))
-	if err != nil || len(rows) == 0 {
+	accepted := ""
+	if r.Gate != nil {
+		accepted = "; of which the release's gate accepted: " + countText(r.count(Finding.IsAccepted))
+	}
+	_, err := fmt.Fprintf(w, "%d artifacts, vulnerabilities: %s%s\n", len(r.Subjects), countText(r.Counts()), accepted)
+	if err != nil {
 		return err
+	}
+	if g := r.Gate; g != nil {
+		for _, a := range g.Expired {
+			if _, err := fmt.Fprintf(w, "the release's gate accepted %s until %s: expired, its findings count\n", a, a.Expires); err != nil {
+				return err
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return nil
 	}
 	// Who fixes what: the project's images, or what Stowage supplies; each side's counts split
 	// between the findings a published version fixes, those none does yet, those whose
 	// maintainer declines a fix, and those the artifact's VEX says are not affected (their binary
-	// does not link the vulnerable code), which the first three leave out.
+	// does not link the vulnerable code), which the first three leave out, and, when the release
+	// records its gate, how many of the first three the gate accepts.
 	for _, side := range []struct{ owner, label string }{{"project", "the project's"}, {"stowage", "Stowage's"}} {
 		var sub Report
 		for _, s := range r.Subjects {
@@ -235,11 +318,15 @@ func (r Report) Print(w io.Writer) error {
 				sub.Subjects = append(sub.Subjects, s)
 			}
 		}
-		fix := sub.only(func(f Finding) bool { return !f.NotAffected() && f.Fixable() })
-		yet := sub.only(func(f Finding) bool { return !f.NotAffected() && !f.Fixable() && f.State != "wont-fix" })
-		wont := sub.only(func(f Finding) bool { return !f.NotAffected() && !f.Fixable() && f.State == "wont-fix" })
-		if _, err := fmt.Fprintf(w, "  %s: fixable %s; no fix yet %s; won't fix %s; not affected (code not linked) %s\n", side.label,
-			countText(fix.Counts()), countText(yet.Counts()), countText(wont.Counts()), countText(sub.count(Finding.NotAffected))); err != nil {
+		fix := sub.only(func(f Finding) bool { return f.Fixable() })
+		yet := sub.only(func(f Finding) bool { return !f.Fixable() && f.State != "wont-fix" })
+		wont := sub.only(func(f Finding) bool { return !f.Fixable() && f.State == "wont-fix" })
+		gate := ""
+		if r.Gate != nil {
+			gate = "; of which the release's gate accepted " + countText(sub.count(Finding.IsAccepted))
+		}
+		if _, err := fmt.Fprintf(w, "  %s: fixable %s; no fix yet %s; won't fix %s; not affected (code not linked) %s%s\n", side.label,
+			countText(fix.Counts()), countText(yet.Counts()), countText(wont.Counts()), countText(sub.count(Finding.NotAffected)), gate); err != nil {
 			return err
 		}
 	}
@@ -320,6 +407,27 @@ func vexText(f Finding) string {
 		return "; affected: code linked"
 	}
 	return ""
+}
+
+// acceptedText says which allowance of the release's gate accepts a finding, when one does.
+func acceptedText(f Finding) string {
+	if f.Accepted == nil {
+		return ""
+	}
+	return fmt.Sprintf("; accepted until %s: %s", f.Accepted.Expires, strings.TrimSpace(f.Accepted.Reason))
+}
+
+// gateText says a release's gate: the level it fails on, and whether it counts fixable findings
+// alone.
+func gateText(g ReleaseGate) string {
+	if g.FailOn == "none" {
+		return "fails on none"
+	}
+	s := "fails on " + g.FailOn
+	if g.FixableOnly {
+		s += ", fixable findings only"
+	}
+	return s
 }
 
 // inText names the file a finding's package was found in, when the SBOM says.

@@ -1097,7 +1097,7 @@ func parseHosts(flags []string, ipv6 bool) ([]string, error) {
 		case err != nil || a.Zone() != "":
 			return nil, fmt.Errorf("--add-host %q: %q is not an IP address (without a zone)", f, ip)
 		case a.Is6() && !a.Is4In6() && !ipv6:
-			return nil, fmt.Errorf("--add-host %q: an IPv6 address, and the VM has no IPv6 without --ipv6", f)
+			return nil, fmt.Errorf("--add-host %q: an IPv6 address, and neither the VM's link nor its stack has IPv6 without --ipv6 or --stack-ipv6", f)
 		}
 		line := a.Unmap().String() + " " + name
 		if slices.Contains(out, line) {

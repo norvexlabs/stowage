@@ -52,7 +52,7 @@ stowage -C <project> plan [--revision N] [--channel C] [--json]   # build graph 
 stowage -C <project> lock [--update]                  # pin this stowage in stowage.lock
 stowage -C <project> ship [--channel C] [--revision N] [--disks] [--audit-db FILE] [--audit-override REASON] [--json]   # build what changed, push, audit, move the pointer
 stowage -C <project> verify [<version>] [--channel C] [--revision N] [--json]
-stowage -C <project> audit [<version>] [--channel C] [--revision N] [--db FILE] [--fail-on S] [--json]   # the release's SBOMs, scanned
+stowage -C <project> audit [<version>] [--channel C] [--revision N] [--db FILE] [--fail-on S|gate] [--json]   # the release's SBOMs, scanned
 stowage -C <project> sbom export [<version>] DIR [--channel C] [--revision N]   # the release's SBOMs, verified, as files
 stowage -C <project> promote <version> --from C --to C [--revision N] [--audit-db FILE] [--audit-override REASON] [--json]
 stowage -C <project> yank <version> --reason TEXT [--channel C] [--revision N]
@@ -110,12 +110,12 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   platform that is no `os/arch[/variant]`) is one subject `installer (other platforms)`, `not
   audited` with why, beside the rest of the release, which is read as ever (the gate, `audit` and
   `sbom export` alike). `--json` prints the report: `{project,
-  version, revision, channel, tag, db_built, subjects: [{name, platform, owner, digest, error,
-  findings: [{id, severity, package, version, type, fixed_in, fix_state, path, vex}]}]}` (`fix_state`
+  version, revision, channel, tag, db_built, gate, subjects: [{name, platform, owner, digest, error,
+  findings: [{id, severity, package, version, type, fixed_in, fix_state, path, vex, accepted}]}]}` (`fix_state`
   the database's word on a fix: `fixed`, `not-fixed`, `wont-fix` or `unknown`; `vex`, on a Go
   module's finding in a program, what the artifact's newest VEX says of it (`{status: affected}`
   or `{status: not_affected, justification: vulnerable_code_not_present}`), absent when it says
-  nothing; `platform` an installer
+  nothing; `gate` and `accepted` the release's gate record's, below; `platform` an installer
   image's, absent otherwise; an allowance's `artifact: installer` covers every one), `owner` being who fixes the artifact's findings: `stowage` for what Stowage
   supplies (the images `front`, `backup`, `chown` and `audit`, built from its recipes, and the
   installer), `project` for the rest: the project's own images, and the OS bundle and its disks,
@@ -127,9 +127,29 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   each finding's line ends `; not affected: code not linked` or `; affected: code linked` when the
   VEX says. The total (`N artifacts, vulnerabilities: …`) and `--fail-on` leave out the findings
   the VEX says are not affected, as the gate does. A VEX that does not read is logged (`the VEX of <artifact> (<digest>): …: its findings
-  are judged without it`). It exits 1 when an artifact is not audited, and with `--fail-on
+  are judged without it`). **The release's gate record** (below), when its installer carries
+  one, says what its gate accepted: each finding an allowance of it accepts, in force when the
+  audit runs (UTC; a disk's findings are its bundle's, under `os`), is marked `; accepted until
+  <date>: <reason>` (`accepted: {reason, expires}` in `--json`); one the VEX says is not affected
+  is never marked. A marked finding still counts in the total and for `--fail-on <severity>`,
+  which is the operator's own level, whatever the publisher accepted; `--fail-on gate` alone
+  leaves it out, as the gate did. The report opens with `the release's audit gate: fails on
+  <level>[, fixable findings only][; published past it: <reason>]` (`gate: {fail_on,
+  fixable_only, override, expired}` in `--json`), the total ends `; of which the release's gate
+  accepted: <counts>`, each side's summary `; of which the release's gate accepted <counts>`, and
+  an allowance of it expired since that matches a finding is
+  printed `the release's gate accepted <id> in <artifact> … until <date>: expired, its findings
+  count` (and listed in `gate.expired`): that finding counts again. A record that does not read
+  is logged (`the audit gate's record of <release>: …: its findings are judged without it`). It
+  exits 1 when an artifact is not audited, and with `--fail-on
   negligible|low|medium|high|critical` (default `none`) when a vulnerability is at or above that
-  severity. grype's database is fetched from grype's servers into `~/.cache/stowage/grype` (about
+  severity. `--fail-on gate` takes the level and `fixable_only` from the record: it exits 1 where
+  the release's gate, run now, would refuse (a finding published since, or an allowance expired
+  since, counts), and where it was published past its gate, as nothing then accepts its findings.
+  On a release that records no gate it is refused before any scan, exit 3: `--fail-on gate:
+  <project> <version> (revision N) records no audit gate: its project declares none (audit), or
+  a Stowage before 0.67.0 published it` (`to go on: give a severity instead: --fail-on high`); a
+  record that does not read is then an error. grype's database is fetched from grype's servers into `~/.cache/stowage/grype` (about
   1 GB, kept between audits; grype refreshes it when it is older than its servers'); `--db FILE`
   imports an archive from grype's listing (`https://grype.anchore.io/databases`) instead and
   fetches nothing, whatever the archive's age (grype's own limit, 5 days, is not applied to it).
@@ -192,8 +212,9 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   `ship` logs `audit: <tag> published past its gate (…): REASON` and records the reason (less the
   blanks around it) on the
   release manifest's artifact (the annotation `dev.stowage.audit-override`, which its signature
-  covers and no install reads), which `verify` and `ship` print as `published past its audit gate:
-  REASON` (`audit_override` in `--json`) and a yank keeps. A release shipped again unchanged is
+  covers), which `verify` and `ship` print as `published past its audit gate:
+  REASON` (`audit_override` in `--json`) and a yank keeps; the gate record carries it to the
+  release's readers. A release shipped again unchanged is
   judged again before a tag or the channel moves (a finding published since stops it too; a
   yanked one is refused as yanked instead). Its manifest is not written again, so it takes an
   override only when one is recorded on it already, which stands (`--audit-override` given again
@@ -210,8 +231,30 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   before the scan, one audit or gate at a time on the cache (a second logs `waiting for the
   scanner's cache <dir> (another audit or ship holds it)` and waits, until interrupted);
   `--audit-db FILE` (or `STOWAGE_AUDIT_DB` in the environment, as a hook ship has it) imports an
-  archive instead. `audit` is the publisher's alone: no artifact carries it, and changing it
-  changes no release's inputs. Without `audit`, nothing is scanned before publication.
+  archive instead. `audit` is the publisher's alone: no artifact carries the spec's key or its
+  allow file, and changing them changes no release's inputs. **The gate record.** Once the gate
+  lets a release through (it passes, an override publishes it, or an unchanged release passes on
+  the override recorded on it), `ship` and `promote` attest the gate it passed on the release's
+  installer index, by each signing key: an in-toto attestation of predicate type
+  `https://github.com/norvexlabs/stowage/attestation/audit-gate/v1`, `{fail_on, fixable_only,
+  allow, override}` — the level (`none` when `fail_on` is), whether fixable findings alone count,
+  every allowance in force then (its fields as in the file, in its order; an expired one is left
+  out) and the override, absent when it passed. It holds no time: each signing key whose newest
+  record of the installer is another attests it (`attested the audit gate's record of <ref>` is
+  logged when one does), so a release shipped again under the same gate attests none, a key added
+  since attests it at the next ship, and one shipped again unchanged under a renewed allowance
+  gets the new record on the same installer, which its readers take (the newest by a trusted key)
+  without a new revision. A record of a key that signs no more, newer than the signing keys'
+  own and another, is attested over by every signing key. Which record is newest is read from
+  its referrer's creation time, which the signature does not cover: an account that can push to
+  the registry can serve any older record signed for that installer again — an earlier gate of
+  the release, its level and `fixable_only` included, with no time bound but its allowances'
+  expiry — never one no release key signed. A promotion is a new release: its installer gets the record of the gate it passed. A
+  refused gate records nothing; a yank changes none; a record that cannot be attested, or does not
+  read back, stops the ship before its tags move. Readers of a release whose project dropped
+  `audit` keep the record its last gated ship attested. `audit` and the installer's `audit` read
+  it (above); a mirror carries it with the installer (`mirror export`). Without `audit`, nothing
+  is scanned before publication, and no record is attested.
 - `sbom export [<version>] DIR` checks the release as `verify` does and writes the SBOMs `audit`
   reads, as the installer's `sbom export` does (`DIR/<artifact>.spdx.json`, each image of the installer
   index but the linux/amd64 one, whose SBOM the index carries, `DIR/installer/<os>-<arch>.spdx.json`
@@ -1057,8 +1100,9 @@ nor of any artifact after it`), which goes on without them; and
 a program whose symbol table was stripped is judged affected by every vulnerability of its
 modules (govulncheck's own rule): nothing that is not judged is said not affected. Unlike an
 SBOM, a VEX ages: every `ship` and `promote` judges each artifact of the release again, before
-its audit gate, unchanged ones included, and attests a new VEX only when its statements differ
-from the newest one a trusted key attested (`attested the VEX of <ref>`); what govulncheck needs
+its audit gate, unchanged ones included, and attests a new VEX by each signing key whose own
+newest VEX of the artifact makes other statements, or none (`attested the VEX of <ref>`: a key
+added since attests it at the next ship); what govulncheck needs
 of a program is kept in `~/.cache/stowage/govulncheck` by the program's sha256, so a program is
 read from the registry once. A disk carries its bundle's VEX. The gate applies the VEX this
 ship judged, never one attested before it: a program this ship could not judge counts, whatever

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -32,6 +33,8 @@ type AuditOptions struct {
 	Channel  string
 	Revision int
 	DB       string
+	// Gate (--fail-on gate): the release must carry its gate record, read before any scan.
+	Gate bool
 }
 
 // auditCache is the directory, in the install's, that keeps the scanner's database from one audit
@@ -124,6 +127,18 @@ func attested(c *registry.Client, trust *sigverify.Verifier) sbom.Attested {
 	}
 }
 
+// attestedGate reads the newest gate record attested by a key of trust on a release's installer:
+// nil when it carries none.
+func attestedGate(c *registry.Client, trust *sigverify.Verifier) sbom.AttestedGate {
+	return func(ctx context.Context, d name.Digest) ([]byte, error) {
+		doc, err := trust.Attestation(ctx, c, d, sbom.GatePredicateType)
+		if errors.Is(err, sigverify.ErrNoAttestation) {
+			return nil, nil
+		}
+		return doc, err
+	}
+}
+
 // attestedVEX reads a target's newest VEX attested by a key of trust: nil when it carries none.
 func attestedVEX(c *registry.Client, trust *sigverify.Verifier) sbom.AttestedVEX {
 	return func(ctx context.Context, d name.Digest) ([]byte, error) {
@@ -189,6 +204,13 @@ func (in *Installer) Audit(ctx context.Context, o AuditOptions) (*sbom.Report, e
 	if err != nil {
 		return nil, err
 	}
+	gate, err := sbom.GateOf(ctx, attestedGate(src.c, src.trust), targets, o.Gate, fmt.Sprintf("%s %s (revision %d)", m.Name, m.ProjectVersion, m.Revision), in.O.logf)
+	if ng, ok := errors.AsType[*sbom.NoGateError](err); ok {
+		return nil, Refused{Reason: ng.Error(), Fix: ng.Fix(), cause: err}
+	}
+	if err != nil {
+		return nil, err
+	}
 	image, err := in.scannerImage(ctx, src)
 	if err != nil {
 		return nil, err
@@ -207,6 +229,11 @@ func (in *Installer) Audit(ctx context.Context, o AuditOptions) (*sbom.Report, e
 		return nil, err
 	}
 	rep.Project, rep.Version, rep.Revision, rep.Channel, rep.Tag = m.Name, m.ProjectVersion, m.Revision, m.Channel, m.Tag
+	if gate != nil {
+		if err := sbom.ApplyGate(&rep, gate, time.Now()); err != nil {
+			return nil, err
+		}
+	}
 	return &rep, nil
 }
 
@@ -373,9 +400,13 @@ func auditCommand(in *Installer, o *Options, prepare func() error, dirFlag func(
 		Short: "Check a release's SBOMs are attested by a trusted key and scan them for known vulnerabilities",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			min, on, err := sbom.FailOn(failOn)
-			if err != nil {
-				return err
+			f.Gate = failOn == sbom.FailOnGate
+			min, on := sbom.Severity(0), false
+			if !f.Gate {
+				var err error
+				if min, on, err = sbom.FailOn(failOn); err != nil {
+					return err
+				}
 			}
 			if err := prepare(); err != nil {
 				return err
@@ -392,12 +423,15 @@ func auditCommand(in *Installer, o *Options, prepare func() error, dirFlag func(
 			if err != nil {
 				return err
 			}
+			if f.Gate {
+				return rep.GateVerdict()
+			}
 			return rep.Verdict(min, on)
 		},
 	}
 	releaseFlags(c, &f, o)
 	c.Flags().StringVar(&f.DB, "db", "", "a grype database archive to scan with (grype's listing has them), for a host that does not reach grype's servers")
-	c.Flags().StringVar(&failOn, "fail-on", "none", "exit non-zero on a vulnerability at or above this severity: none, negligible, low, medium, high, critical")
+	c.Flags().StringVar(&failOn, "fail-on", "none", "exit non-zero on a vulnerability at or above this severity: none, negligible, low, medium, high, critical; or gate: where the release's audit gate, run now, refuses (its level, fixable findings alone when it counts those)")
 	c.Flags().BoolVar(&o.Offline, "offline", false, "the images are loaded: take the scanner loaded by tag and pull no image (the SBOMs are still read from the registry)")
 	c.Flags().BoolVar(&asJSON, "json", false, "machine-readable output")
 	dirFlag(c)

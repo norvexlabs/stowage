@@ -79,6 +79,12 @@ func published(t *testing.T, c *Client, prefix string) ([]Entry, v1.Hash) {
 // and returns its digest.
 func refer(t *testing.T, c *Client, repo name.Repository, subject v1.Descriptor, data string) v1.Hash {
 	t.Helper()
+	return referOf(t, c, repo, subject, data, "p")
+}
+
+// referOf is refer, the referrer annotated as an attestation of predicate.
+func referOf(t *testing.T, c *Client, repo name.Repository, subject v1.Descriptor, data, predicate string) v1.Hash {
+	t.Helper()
 	ctx := context.Background()
 	sig := Manifest{ArtifactType: kind, Config: Blob{MediaType: EmptyMediaType, Data: []byte("{}")}, Layers: []Blob{{MediaType: kind, Data: []byte(data)}}}
 	body, _, err := sig.Body()
@@ -88,7 +94,7 @@ func refer(t *testing.T, c *Client, repo name.Repository, subject v1.Descriptor,
 	var raw map[string]any
 	_ = json.Unmarshal(body, &raw)
 	raw["subject"] = subject
-	raw["annotations"] = map[string]string{"dev.sigstore.bundle.predicateType": "p"}
+	raw["annotations"] = map[string]string{"dev.sigstore.bundle.predicateType": predicate}
 	body, _ = json.Marshal(raw)
 	for _, bl := range append([]Blob{sig.Config}, sig.Layers...) {
 		if err := remote.WriteLayer(repo, bl.layer(), c.opts(ctx)...); err != nil {
@@ -130,7 +136,12 @@ func TestExportCarriesTheReferrersOfAnIndexsImages(t *testing.T) {
 		return v1.Descriptor{MediaType: mt, Digest: h, Size: sz}
 	}
 	onIndex := refer(t, c, repo, desc(idx), `{"sig":"index"}`)
+	// The release's gate record: another attestation of the index, of its own predicate type.
+	onIndexGate := referOf(t, c, repo, desc(idx), `{"gate":"index"}`, "https://github.com/norvexlabs/stowage/attestation/audit-gate/v1")
 	onArm := refer(t, c, repo, desc(arm), `{"sig":"arm64"}`)
+	sorted := func(h []v1.Hash) []v1.Hash {
+		return slices.SortedFunc(slices.Values(h), func(a, b v1.Hash) int { return strings.Compare(a.String(), b.String()) })
+	}
 	ih, _ := idx.Digest()
 	// An index whose images are not signed on their own (an upstream image's) carries its own
 	// referrers alone: its images' are not read.
@@ -143,8 +154,8 @@ func TestExportCarriesTheReferrersOfAnIndexsImages(t *testing.T) {
 		own = append(own, m.Digest)
 	}
 	a.Close()
-	if !slices.Equal(own, []v1.Hash{ih, onIndex}) {
-		t.Fatalf("an index without Children: top level %v, want it and its own referrer", own)
+	if !slices.Equal(own[:1], []v1.Hash{ih}) || !slices.Equal(sorted(own[1:]), sorted([]v1.Hash{onIndex, onIndexGate})) {
+		t.Fatalf("an index without Children: top level %v, want it and its own referrers", own)
 	}
 	a, err = ReadArchive(export(t, c, src+"/p", []Entry{{Repo: "notes-installer", Tag: "1.0.0", Digest: ih.String(), Children: true}}))
 	if err != nil {
@@ -155,15 +166,22 @@ func TestExportCarriesTheReferrersOfAnIndexsImages(t *testing.T) {
 	for _, m := range a.Manifests {
 		top = append(top, m.Digest)
 	}
-	if !slices.Equal(top, []v1.Hash{ih, onIndex, onArm}) {
+	if !slices.Equal(top[:1], []v1.Hash{ih}) || !slices.Equal(sorted(top[1:]), sorted([]v1.Hash{onIndex, onIndexGate, onArm})) {
 		t.Fatalf("top level %v, want the index and the referrers of the index and of its arm64 image", top)
 	}
 	if _, err := c.Import(ctx, a, dst+"/site", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	for subject, want := range map[v1.Hash]v1.Hash{ih: onIndex, desc(arm).Digest: onArm} {
+	for subject, want := range map[v1.Hash][]v1.Hash{ih: {onIndex, onIndexGate}, desc(arm).Digest: {onArm}} {
 		refs, err := c.Referrers(ctx, mustDigest(t, dst+"/site/notes-installer@"+subject.String()), kind)
-		if err != nil || len(refs) != 1 || refs[0].Digest != want {
+		var got []v1.Hash
+		for _, r := range refs {
+			got = append(got, r.Digest)
+			if r.Digest == onIndexGate && r.Annotations["dev.sigstore.bundle.predicateType"] != "https://github.com/norvexlabs/stowage/attestation/audit-gate/v1" {
+				t.Errorf("the gate record's annotations at the mirror: %v", r.Annotations)
+			}
+		}
+		if err != nil || !slices.Equal(sorted(got), sorted(want)) {
 			t.Fatalf("the referrers of %s at the mirror: %v %v", subject, refs, err)
 		}
 	}

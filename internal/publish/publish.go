@@ -430,7 +430,9 @@ func (p *Publisher) auditPolicy() (*sbom.Policy, error) {
 // not scanned is not judged. unchanged is the published release m is, shipped again unchanged
 // (nil for a manifest about to be written): its manifest is not written again, so an override is
 // accepted only when one is recorded on it already, which stands; another reason is recorded on a
-// new revision.
+// new revision. Once the gate lets the release through (it passed, an override published it), it
+// records that gate on the release's installer (recordGate) for the release's readers, whose
+// audits take the allowances it held: a refused gate records nothing.
 func (p *Publisher) auditGate(ctx context.Context, m *release.Manifest, policy *sbom.Policy, unchanged *Ref) (string, error) {
 	judged, err := p.ensureVEX(ctx, m.Artifacts)
 	if err != nil {
@@ -471,7 +473,7 @@ func (p *Publisher) auditGate(ctx context.Context, m *release.Manifest, policy *
 		if p.AuditOverride != "" {
 			p.logf("audit: --audit-override is not needed: nothing is recorded")
 		}
-		return "", nil
+		return p.letThrough(ctx, tag, all, *policy, "")
 	}
 	if p.Log != nil {
 		_ = rep.Print(p.Log)
@@ -491,7 +493,7 @@ func (p *Publisher) auditGate(ctx context.Context, m *release.Manifest, policy *
 		return "", fmt.Errorf("release %s: %w; %s: fix them and ship again, accept one for a while in audit.allow, or ship or promote with --audit-override REASON (recorded in the release)", tag, gerr, where)
 	case unchanged == nil:
 		p.logf("audit: %s published past its gate (%v): %s", tag, gerr, p.AuditOverride)
-		return p.AuditOverride, nil
+		return p.letThrough(ctx, tag, all, *policy, p.AuditOverride)
 	case recorded == "":
 		return "", fmt.Errorf("release %s: %w; %s: it is published unchanged without an override, and its manifest is not written again to record one: publish a new revision of the release (%d) with --audit-override REASON (ship --revision %d; a promotion of it once the source channel holds it), or fix them", tag, gerr, where, m.Revision+1, m.Revision+1)
 	default:
@@ -499,8 +501,24 @@ func (p *Publisher) auditGate(ctx context.Context, m *release.Manifest, policy *
 		if p.AuditOverride != recorded {
 			p.logf("audit: this ship's reason is not recorded (the release's manifest is not written again; a new revision records it): %s", p.AuditOverride)
 		}
-		return recorded, nil
+		return p.letThrough(ctx, tag, all, *policy, recorded)
 	}
+}
+
+// letThrough records the gate policy a release (tag, its artifacts targets) passed, or was
+// published past for override, on its installer's index, and returns override.
+func (p *Publisher) letThrough(ctx context.Context, tag string, targets []sbom.Target, policy sbom.Policy, override string) (string, error) {
+	if !p.signed() {
+		return override, nil
+	}
+	d, ok := sbom.InstallerDigest(targets)
+	if !ok {
+		return "", fmt.Errorf("release %s: no installer to record its audit gate on", tag)
+	}
+	if err := p.recordGate(ctx, d, policy, override); err != nil {
+		return "", fmt.Errorf("release %s: %w", tag, err)
+	}
+	return override, nil
 }
 
 // signed reports whether the project signs its releases.

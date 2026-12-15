@@ -66,7 +66,7 @@ refusal is the verb's Result.
 <short>-stow tune --apply | --revert [--profile default|network] [--yes] [--restart-docker] [--no-input] [--accessible]
 <short>-stow mirror export [--channel C] [--version V [--revision N]] [--shapes S,…] [--output FILE] [--disks F,…|none]
 <short>-stow mirror import FILE --to PREFIX [--registry-ca FILE] [--older]
-<short>-stow audit [--version V [--channel C] [--revision N]] [--registry PREFIX [--registry-ca FILE]] [--db FILE] [--fail-on S] [--offline] [--json] [--dir D]
+<short>-stow audit [--version V [--channel C] [--revision N]] [--registry PREFIX [--registry-ca FILE]] [--db FILE] [--fail-on S|gate] [--offline] [--json] [--dir D]
 <short>-stow sbom export DIR [--version V [--channel C] [--revision N]] [--registry PREFIX [--registry-ca FILE]] [--dir D]
 ```
 
@@ -108,7 +108,14 @@ refusal is the verb's Result.
   db update`; `--db` imports the file instead), and no scan checks it again. It prints and exits as the publisher's `stowage audit` does
   (`--json`, `--fail-on`, `--db`, `not audited: <why>`), each artifact's findings given what its
   newest VEX by a trusted key says of them (read from the same registry, beside its SBOM: no Go
-  vulnerability database and no govulncheck on the install; see "VEX" in [publisher](publisher.md)). The scanner's database is kept in
+  vulnerability database and no govulncheck on the install; see "VEX" in [publisher](publisher.md)),
+  and the findings the release's gate accepted marked so, from the gate record its installer
+  index carries by a trusted key (read from the same registry, a mirror's included: an export
+  carries it with the installer): `accepted until <date>: <reason>`, still counted by `--fail-on
+  <severity>` (the operator's own level), and `--fail-on gate` exits 1 where the release's gate,
+  run now, would refuse —
+  refused before any scan, exit 3, on a release that records none (see "The gate record" and
+  `audit` in [publisher](publisher.md)). The scanner's database is kept in
   `<dir>/.stowage-grype` (about 1 GB; in the user's cache dir when the directory holds no
   install). A disk's SBOM is its bundle's: it is scanned once, and the summary counts a finding
   shared by several artifacts once. A release that is not signed, or was shipped before releases carried SBOMs (no
@@ -335,7 +342,13 @@ refusal is the verb's Result.
     HMAC's key is the install's own, `.stowage-content.key` (0600, made at the first start), so a
     label tells nothing of the secrets it covers; a lost key only recreates those services once.
     On the VM the same file runs each `l4` route's service on the host's network and maps the
-    names between it and the rest of the stack (see "L4 routes on the VM").
+    names between it and the rest of the stack (see "L4 routes on the VM"). It gives the front
+    (`stowage-front`) the `logging:` every other service of the stack sets alike, driver and
+    options, as Compose renders them (variables, `extends` and profiles resolved), so the front's
+    lines go where theirs do (`journald`, `none` or any other); when they differ, or one sets
+    none, the front logs with the daemon's default (`lint` warns of it). Compose recreates the
+    front when it changes, at the next start. On Kubernetes no front is added: the chart's pods log
+    through the node's container runtime.
     The same file gives each service with a network namespace of its own (no `network_mode`, or
     `network_mode: bridge`, and not an L4 route's on the VM) the network settings a namespace keeps apart from the host's, by the
     stack's tuning profile: the host's own values, and on the `network` profile its values where

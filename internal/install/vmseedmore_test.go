@@ -96,7 +96,7 @@ func TestVMSeedMachineMaterial(t *testing.T) {
 	if s.MetaData != "instance-id: notes-1\nlocal-hostname: notes-1\n" {
 		t.Errorf("meta_data %q", s.MetaData)
 	}
-	if want := []string{"ssh-allow", "vsphere-power"}; !slices.Equal(s.Capabilities, want) {
+	if want := []string{"ssh-allow", "stack-ipv6", "vsphere-power"}; !slices.Equal(s.Capabilities, want) {
 		t.Errorf("capabilities %q, want %q", s.Capabilities, want)
 	}
 	osGiB := int((23000 + diskSlackMiB + 1023) / 1024)

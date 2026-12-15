@@ -737,7 +737,10 @@ func TestVMCreateRefusals(t *testing.T) {
 		{"host record of a name with a space", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", Hosts: []string{"a b=192.0.2.10"}}, nil, `"a b" is not a host name`},
 		{"host record not an address", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", Hosts: []string{"peer=192.0.2"}}, nil, `"192.0.2" is not an IP address`},
 		{"host record of a zone", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", IPv6: true, Hosts: []string{"peer=fe80::1%eth0"}}, nil, `"fe80::1%eth0" is not an IP address (without a zone)`},
-		{"host record IPv6 without --ipv6", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", Hosts: []string{"peer=2001:db8::10"}}, nil, "an IPv6 address, and the VM has no IPv6 without --ipv6"},
+		{"host record IPv6 without --ipv6", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", Hosts: []string{"peer=2001:db8::10"}}, nil, "an IPv6 address, and neither the VM's link nor its stack has IPv6 without --ipv6 or --stack-ipv6"},
+		{"host record IPv6 with the stack's IPv6 off", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", IPv6: false, StackIPv6: new(false), Hosts: []string{"peer=2001:db8::10"}}, nil, "without --ipv6 or --stack-ipv6"},
+		// The stack's IPv6 alone gives the VM's link none: its addresses and resolver stay IPv4.
+		{"IPv6 address with the stack's IPv6 alone", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", StackIPv6: new(true), Address6: "2001:db8::10/64"}, nil, "--address6 and --gateway6 are for --ipv6"},
 		{"host record twice", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", Hosts: []string{"peer=192.0.2.10", "peer=192.0.2.10"}}, nil, `--add-host "peer=192.0.2.10": given twice`},
 		{"unknown time zone", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", Timezone: "Mars/Olympus"}, nil, "--timezone: \"Mars/Olympus\" is not a time zone:"},
 		{"Go's local zone", []string{"qcow2"}, nil, VMCreate{Platform: "truenas", Timezone: "Local"}, nil, "--timezone: \"Local\" is not a time zone name"},
@@ -1769,5 +1772,56 @@ func TestTheDefaultSSHKeyIsAP384OneFirst(t *testing.T) {
 	}
 	if p, n := defaultKey(""); p != "" || n != "" {
 		t.Errorf("no home: %q %q", p, n)
+	}
+}
+
+// --stack-ipv6 sets the stack's IPv6 (the install's settings) apart from the VM link's (its
+// network record): alone, the stack's only; =false with --ipv6, the link's only; unset, --ipv6's
+// for both. The summary says when they differ.
+func TestVMCreateStackIPv6(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name        string
+		create      VMCreate
+		stack, link bool
+		shown       string
+	}{
+		// An overlay peer's IPv6 address is a host record the stack resolves.
+		{"the stack's alone", VMCreate{Platform: "proxmox", StackIPv6: new(true), Hosts: []string{"peer=fd7a:115c:a1e0::5"}}, true, false, "  the stack's network: IPv6 too, the VM's link IPv4 alone (--stack-ipv6)\n"},
+		{"the link's alone", VMCreate{Platform: "proxmox", IPv6: true, StackIPv6: new(false)}, false, true, "  the stack's network: IPv4 alone, the VM's link IPv6 too (--stack-ipv6=false)\n"},
+		{"both", VMCreate{Platform: "proxmox", IPv6: true}, true, true, ""},
+		{"both, said", VMCreate{Platform: "proxmox", IPv6: true, StackIPv6: new(true)}, true, true, ""},
+		{"neither", VMCreate{Platform: "proxmox"}, false, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			v := newVMCreate(t, "qcow2")
+			if err := v.create(c.create, nil); err != nil {
+				t.Fatalf("%v\n%s", err, v.log)
+			}
+			ud, _, _ := readSeed(t, filepath.Join(v.out, "notes-seed.iso"))
+			st, cc := cloudSettings(t, ud)
+			if st.IPv6 != c.stack {
+				t.Errorf("the install's settings: ipv6 %v, want %v", st.IPv6, c.stack)
+			}
+			// The link's IPv6 is its network record's, written when it has one.
+			link := false
+			for _, stage := range cc.Stages["boot"] {
+				for _, f := range stage.Files {
+					var rec NetConfig
+					if strings.HasSuffix(f.Path, "/install-network.yaml") && yaml.Unmarshal([]byte(f.Content), &rec) == nil {
+						link = rec.IPv6
+					}
+				}
+			}
+			if link != c.link {
+				t.Errorf("the VM's link: ipv6 %v, want %v", link, c.link)
+			}
+			for _, line := range []string{"the stack's network: IPv6 too", "the stack's network: IPv4 alone"} {
+				if strings.Contains(v.log.String(), line) != (c.shown != "" && strings.Contains(c.shown, line)) {
+					t.Errorf("summary (want %q):\n%s", c.shown, v.log)
+				}
+			}
+		})
 	}
 }

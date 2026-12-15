@@ -66,37 +66,6 @@ Cloud alone proven.
    build carrying the package: repin it, then drop the raise), the `apk upgrade` and any module the
    release does not require it leaves to judge, base repins, and the findings with no fix yet.
 
-2. **The release carries the findings its gate accepted**: a release passes its gate with the
-   findings `audit.allow` accepts, but `<short>-stow audit --fail-on <level>` and `stowage audit` on
-   the same release fail on them, with no reason shown: the allow file is the publisher's alone.
-   How: the allow entries in force at ship time (id, artifact, package, path, reason, expires) and
-   the gate's level travel with the release, attested by the release keys beside the SBOMs and
-   VEXes (never in the frozen manifest; an older reader skips it); `audit` marks a matching finding
-   accepted with its reason and expiry, an expired entry accepting no more, leaves it out of
-   `--fail-on` and the counts like a not-affected one (`accepted` in `--json`), and `--fail-on
-   gate` gives the gate's own verdict. Test: a release whose gate accepted a high finding passes
-   `audit --fail-on gate`, shows the reason, and fails once the entry has expired.
-
-### Networking
-
-1. **The front's IPv6 apart from the VM link's IPv6**: `vm seed --ipv6` (and the provider's
-   `stowage_vm_seed.ipv6`) turns on two different things at once: IPv6 on the VM's primary link
-   (router advertisements, DHCPv6 solicit, the boot's wait for an IPv6 default route, `route6Watch`)
-   and `install --ipv6` (`seedSettings`: `st.IPv6 = c.IPv6`, IPv6 on the stack's default network).
-   The second needs no IPv6 on the link: the network's unique local subnet and Docker's ip6tables
-   DNAT serve an IPv6 client that reaches the VM over an overlay interface (a mesh VPN giving every
-   node an IPv6 address) with its own address. A VM on a cloud with no IPv6 on its NIC cannot
-   have it without the first: every boot holds the services up to `route6Bound` (60 s) for a route
-   that never comes, `status` warns for good, and the link solicits a router hourly. Without the
-   second, Docker's userland proxy hands every IPv6 client to the front from the bridge's IPv4
-   gateway, which a route's `allow_input` cannot name (found as a 403 to an overlay IPv6 client on a
-   Scaleway VM; the root's allow list is held to the overlay's ranges, rightly).
-   How: a seed setting for the stack's IPv6 of its own (`--front-ipv6`, or `--ipv6=link|stack|both`),
-   carried into `Settings.IPv6` without the link's; the provider's seed (or `stowage_vm_install`)
-   given the same attribute; `vm create` on a cloud with no IPv6 offered defaulting it on. Test: a VM
-   without link IPv6 whose front serves an IPv6 client of an overlay interface, the client's own
-   address the source the front's allow list judges, and no boot wait.
-
 ### Blocked — upstream or accounts
 
 1. **The scanner's github.com/blakesmith/ar** (unmaintained since 2021): syft requires it, and

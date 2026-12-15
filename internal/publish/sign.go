@@ -51,12 +51,28 @@ type Signer interface {
 	// Attestation is d's SBOM attested by a trusted key; an error wrapping ErrNoAttestation when
 	// it carries none, any other when it could not tell.
 	Attestation(ctx context.Context, d name.Digest) ([]byte, error)
-	// AttestVEX attaches doc, d's VEX (OpenVEX), as an attestation by each signing key.
-	AttestVEX(ctx context.Context, d name.Digest, doc []byte) error
-	// VEX is the newest VEX of d a trusted key attested; an error wrapping ErrNoAttestation when
-	// it carries none, any other when it could not tell.
-	VEX(ctx context.Context, d name.Digest) ([]byte, error)
+	// AttestAs attaches doc, of kind k (VEXKind, GateKind), to d as an attestation by the signing
+	// keys at the indices keys (NewestByEach tells which lack it).
+	AttestAs(ctx context.Context, d name.Digest, k AttestationKind, doc []byte, keys []int) error
+	// Newest is the newest attestation of kind k on d a trusted key made; an error wrapping
+	// ErrNoAttestation when it carries none, any other when it could not tell.
+	Newest(ctx context.Context, d name.Digest, k AttestationKind) ([]byte, error)
+	// NewestByEach is, for each signing key in order, the newest attestation of kind k on d it
+	// made (nil when none), or an error when it could not tell.
+	NewestByEach(ctx context.Context, d name.Digest, k AttestationKind) ([][]byte, error)
 }
+
+// AttestationKind is a document a release's artifacts carry beside their SBOM, which each ship
+// judges again: its name in messages, its in-toto predicate type, `cosign attest --type` for it,
+// and the file cosign reads it from.
+type AttestationKind struct{ Name, Predicate, CosignType, File string }
+
+var (
+	// VEXKind is an artifact's VEX (OpenVEX), on its digest.
+	VEXKind = AttestationKind{"VEX", sbom.VEXPredicateType, sbom.VEXCosignType, "vex.openvex.json"}
+	// GateKind is a release's gate record (sbom.GateRecord), on its installer's index.
+	GateKind = AttestationKind{"audit gate's record", sbom.GatePredicateType, sbom.GateCosignType, "audit-gate.json"}
+)
 
 // ErrNoAttestation is the answer "no SBOM attested by a trusted key".
 var ErrNoAttestation = sigverify.ErrNoAttestation
@@ -355,22 +371,44 @@ func (s *CosignSigner) Attest(ctx context.Context, d name.Digest, doc []byte, ke
 	return s.attest(ctx, d, doc, keys, sbom.CosignType, "sbom.spdx.json")
 }
 
-// AttestVEX implements Signer, as Attest by every signing key.
-func (s *CosignSigner) AttestVEX(ctx context.Context, d name.Digest, doc []byte) error {
-	keys := make([]int, len(s.Keys))
-	for i := range keys {
-		keys[i] = i
-	}
-	return s.attest(ctx, d, doc, keys, sbom.VEXCosignType, "vex.openvex.json")
+// AttestAs implements Signer, as Attest.
+func (s *CosignSigner) AttestAs(ctx context.Context, d name.Digest, k AttestationKind, doc []byte, keys []int) error {
+	return s.attest(ctx, d, doc, keys, k.CosignType, k.File)
 }
 
-// VEX implements Signer, in-process.
-func (s *CosignSigner) VEX(ctx context.Context, d name.Digest) ([]byte, error) {
+// Newest implements Signer, in-process.
+func (s *CosignSigner) Newest(ctx context.Context, d name.Digest, k AttestationKind) ([]byte, error) {
 	r, ok := s.Reader.(sigverify.AttestationRegistry)
 	if !ok {
 		return nil, errors.New("signing: the registry reader cannot read attestations")
 	}
-	return s.verifier.Attestation(ctx, r, d, sbom.VEXPredicateType)
+	return s.verifier.Attestation(ctx, r, d, k.Predicate)
+}
+
+// NewestByEach implements Signer, in-process: each signing key's verifier alone. One whose
+// attestations could not all be read (sigverify.ErrNotAllRead) counts as lacking it, as in
+// AttestedByEach.
+func (s *CosignSigner) NewestByEach(ctx context.Context, d name.Digest, k AttestationKind) ([][]byte, error) {
+	r, ok := s.Reader.(sigverify.AttestationRegistry)
+	if !ok {
+		return nil, errors.New("signing: the registry reader cannot read attestations")
+	}
+	own, err := s.ownVerifiers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]byte, len(own))
+	for i, v := range own {
+		got, err := v.Attestation(ctx, r, d, k.Predicate)
+		switch {
+		case errors.Is(err, ErrNoAttestation) || errors.Is(err, sigverify.ErrNotAllRead):
+		case err != nil:
+			return nil, s.keyErr(s.Keys[i], err)
+		default:
+			out[i] = got
+		}
+	}
+	return out, nil
 }
 
 // attest is `cosign attest --type typ` of doc on d by the keys at the indices keys, the document

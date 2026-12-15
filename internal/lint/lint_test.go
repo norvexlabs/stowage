@@ -3607,3 +3607,82 @@ func TestAReleaseKeysCurve(t *testing.T) {
 		}
 	}
 }
+
+// Services that set logging: unalike are warned where Stowage adds a front, which then logs with
+// the daemon's default; alike (an extends base's merged as compose merges it), or without a front,
+// they are not.
+func TestUnalikeLoggingWarns(t *testing.T) {
+	t.Parallel()
+	const journald = "    logging: { driver: journald, options: { tag: \"{{.Name}}\" } }\n"
+	full := testutil.CopyExample(t, "full")
+	testutil.Edit(t, full, composeFile, "  api:\n    image: ${STOWAGE_IMAGE_API}\n", "  api:\n    image: ${STOWAGE_IMAGE_API}\n    logging: { driver: journald }\n")
+	want := "deploy/compose.yaml: services log differently (api: journald; echo, echo-check, ingest, postgres, relay, ui, vpn: the daemon's default): the front Stowage adds logs with the daemon's default; give every service the same logging: to have the front log with them"
+	if !slices.ContainsFunc(run(t, full).Findings, func(f Finding) bool { return f.Severity == Warning && f.String() == "warning: "+want }) {
+		t.Fatalf("findings: %+v", run(t, full).Findings)
+	}
+
+	minimal := func(t *testing.T, api, web string) []Finding {
+		t.Helper()
+		root := testutil.CopyExample(t, "minimal")
+		testutil.Edit(t, root, composeFile, "  postgres:\n    image: ${STOWAGE_IMAGE_POSTGRES}\n", "  postgres:\n    image: ${STOWAGE_IMAGE_POSTGRES}\n"+journald)
+		testutil.Edit(t, root, composeFile, "  api:\n    image: ${STOWAGE_IMAGE_API}\n", "  api:\n    image: ${STOWAGE_IMAGE_API}\n"+api)
+		testutil.Edit(t, root, composeFile, "  web:\n    image: ${STOWAGE_IMAGE_WEB}\n", "  web:\n    image: ${STOWAGE_IMAGE_WEB}\n"+web)
+		var out []Finding
+		for _, f := range run(t, root).Findings {
+			if strings.Contains(f.Message, "log differently") {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name, api, web string
+		warned         bool
+	}{
+		{"all alike", journald, journald, false},
+		{"inherited", journald, "    extends: api\n", false},
+		{"inherited, options merged alike", journald, "    extends: api\n    logging: { options: { tag: \"{{.Name}}\" } }\n", false},
+		{"inherited, an option of its own", journald, "    extends: api\n    logging: { options: { mode: non-blocking } }\n", true},
+		{"inherited, another driver", journald, "    extends: api\n    logging: { driver: local }\n", true},
+		{"another option", journald, "    logging: { driver: journald, options: { tag: web } }\n", true},
+		{"one sets none", journald, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := minimal(t, tc.api, tc.web); (len(got) > 0) != tc.warned {
+				t.Fatalf("warned %v, want %v: %+v", got, tc.warned, got)
+			}
+		})
+	}
+
+	stateless := testutil.CopyExample(t, "stateless")
+	testutil.Edit(t, stateless, composeFile, "  server:\n", "  side:\n    image: ${STOWAGE_IMAGE_SERVER}\n  server:\n    logging: { driver: journald }\n")
+	for _, f := range run(t, stateless).Findings {
+		if strings.Contains(f.Message, "log differently") {
+			t.Fatalf("warned without a front: %v", f)
+		}
+	}
+}
+
+// mergeLogging merges a service's logging over its extends base's as compose does.
+func TestMergeLogging(t *testing.T) {
+	t.Parallel()
+	base := map[string]any{"driver": "journald", "options": map[string]any{"tag": "b", "mode": "blocking"}}
+	for _, tc := range []struct {
+		name string
+		own  any
+		want string
+	}{
+		{"none of its own", nil, "journald (mode=blocking, tag=b)"},
+		{"options over the base's", map[string]any{"options": map[string]any{"tag": "o"}}, "journald (mode=blocking, tag=o)"},
+		{"the same driver", map[string]any{"driver": "journald", "options": map[string]any{"max-size": "1m"}}, "journald (max-size=1m, mode=blocking, tag=b)"},
+		{"another driver", map[string]any{"driver": "local", "options": map[string]any{"max-size": "1m"}}, "local (max-size=1m)"},
+	} {
+		if got := loggingText(mergeLogging(tc.own, base)); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
+	}
+	if got := mergeLogging(map[string]any{"driver": "local"}, nil); loggingText(got) != "local" {
+		t.Errorf("no base: %v", got)
+	}
+}

@@ -312,10 +312,24 @@ D=$D0 project=$project0
 "${CTL[@]}" backup config --dir "$D" --remove >/dev/null 2>&1 || fail "backup config --remove"
 
 step "ship 2.0.0, upgrade --version 2.0.0"
+# 2.0.0's services all log to journald, with one tag: the front Stowage adds logs there with them.
+python3 - "$P/deploy/compose.yaml" <<'PY'
+import re, sys
+path = sys.argv[1]
+s = open(path).read()
+s, n = re.subn(r'^(    image: \$\{STOWAGE_IMAGE_[A-Z_]+\}\n)', r'\1    logging: { driver: journald, options: { tag: "e2e-{{.Name}}" } }\n', s, flags=re.M)
+assert n == len(re.findall(r'^  [a-z][a-z0-9-]*:$', s.split('\nvolumes:')[0], flags=re.M)), n
+open(path, "w").write(s)
+PY
 release 2.0.0 '{"version": 2, "barriers": {}, "reads_newer": true}'
 "${CTL[@]}" upgrade --version 2.0.0 --dir "$D" --no-input --json >"$WORK/up2.json" 2>"$WORK/up2.log" || { cat "$WORK/up2.log" "$WORK/up2.json"; fail "upgrade --json to 2.0.0"; }
 result "$WORK/up2.json" "done" 2.0.0
 running 2.0.0 2
+front_log() { docker inspect -f '{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config "tag"}}' "$(docker ps -q --filter "label=com.docker.compose.project=$(project)" --filter "label=com.docker.compose.service=$1")"; }
+[[ $(front_log stowage-front) == 'journald e2e-{{.Name}}' && $(front_log api) == 'journald e2e-{{.Name}}' ]] ||
+	fail "the front logs with '$(front_log stowage-front)', the api with '$(front_log api)': not where the stack's services do"
+front=$(docker ps -q --filter "label=com.docker.compose.project=$(project)" --filter label=com.docker.compose.service=stowage-front)
+[[ -n $(docker logs "$front" 2>&1) ]] || fail "no line of the front read back through the journald driver"
 kept 2.0.0
 no_next
 status_json "$WORK/status2.json" 2.0.0 1.0.0
@@ -330,6 +344,8 @@ step "rollback to 1.0.0 (allowed: 1.0.0 reads the newer schema)"
 result "$WORK/back1.json" "done" 1.0.0
 grep -q 'the database is at 2; 1.0.0 reads past the newer migrations' "$WORK/back1.log" || { cat "$WORK/back1.log"; fail "the rollback did not check the schema"; }
 running 1.0.0 2
+# 1.0.0's services set no logging: the front is made again on the daemon's default.
+[[ $(front_log stowage-front) == "$(docker info --format '{{.LoggingDriver}}') " ]] || fail "back on 1.0.0, the front logs with '$(front_log stowage-front)', not the daemon's default"
 kept 1.0.0
 status_json "$WORK/status3.json" 1.0.0 null
 

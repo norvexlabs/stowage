@@ -21,7 +21,8 @@ carries it:
   own, or the set its manifest records; `--disks` limits them to the formats given, `none`
   exports none; a format the release has no disk of is refused, as is a disk a newer set
   replaced, which is no longer published), each by digest and under the
-  tag it was published with, with its signatures and SBOM attestations (each one's referrers,
+  tag it was published with, with its signatures and attestations — SBOMs, VEX, and the
+  release's gate record on its installer — (each one's referrers,
   and those of every image of the installer's index, each signed and attested on its own; another
   artifact's index, an upstream image's, carries its own alone). Every blob is checked
   against its digest as it is read. It prints `Exported <name> <version> (revision N, <tag>) to

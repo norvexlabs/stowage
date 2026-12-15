@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
 
+	"github.com/norvexlabs/stowage/internal/install"
 	"github.com/norvexlabs/stowage/internal/sbom"
 )
 
@@ -18,9 +20,13 @@ func auditCmd(o *options) *cobra.Command {
 		Short: "Check a release's SBOMs are attested by a trusted key and scan them for known vulnerabilities",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			min, on, err := sbom.FailOn(failOn)
-			if err != nil {
-				return err
+			gate := failOn == sbom.FailOnGate
+			min, on := sbom.Severity(0), false
+			if !gate {
+				var err error
+				if min, on, err = sbom.FailOn(failOn); err != nil {
+					return err
+				}
 			}
 			_, pub, err := o.openPublisher(cmd.Context(), &channel, readAccess)
 			if err != nil {
@@ -34,7 +40,10 @@ func auditCmd(o *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			rep, err := pub.Audit(cmd.Context(), channel, v, revision, *s)
+			rep, err := pub.Audit(cmd.Context(), channel, v, revision, *s, gate)
+			if ng, ok := errors.AsType[*sbom.NoGateError](err); ok {
+				return refusedExit(o, install.Refused{Reason: ng.Error(), Fix: ng.Fix()})
+			}
 			if err != nil {
 				return err
 			}
@@ -46,12 +55,15 @@ func auditCmd(o *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if gate {
+				return rep.GateVerdict()
+			}
 			return rep.Verdict(min, on)
 		},
 	}
 	c.Flags().StringVar(&channel, "channel", "", "channel (default: the one that moves latest, else the first)")
 	c.Flags().IntVar(&revision, "revision", 1, "package revision (with <version>)")
-	c.Flags().StringVar(&failOn, "fail-on", "none", "exit non-zero on a vulnerability at or above this severity: none, negligible, low, medium, high, critical")
+	c.Flags().StringVar(&failOn, "fail-on", "none", "exit non-zero on a vulnerability at or above this severity: none, negligible, low, medium, high, critical; or gate: where the release's audit gate, run now, refuses (its level, fixable findings alone when it counts those)")
 	c.Flags().StringVar(&db, "db", "", "a grype database archive to scan with, for a host that does not reach grype's servers")
 	c.Flags().BoolVar(&o.json, "json", false, "machine-readable output")
 	return c

@@ -676,6 +676,55 @@ func (l *linter) imageVars() map[string]string {
 	return m
 }
 
+// frontLogging warns when the stack's services set logging: unalike (one at least sets it), where
+// Stowage adds a front: the front takes the logging they all set alike, and logs with the daemon's
+// default otherwise.
+func (l *linter) frontLogging(c *Compose, file string) {
+	if !l.s.HasFront() || l.s.Shapes.Docker == nil && l.s.Shapes.Kairos == nil {
+		return
+	}
+	groups := map[string][]string{}
+	set := false
+	for _, name := range sortedKeys(c.Services) {
+		k := "the daemon's default"
+		if lg := c.Services[name].Logging; lg != nil {
+			set = true
+			k = loggingText(lg)
+		}
+		groups[k] = append(groups[k], name)
+	}
+	if !set || len(groups) < 2 {
+		return
+	}
+	var parts []string
+	for _, k := range slices.SortedFunc(maps.Keys(groups), func(a, b string) int { return strings.Compare(groups[a][0], groups[b][0]) }) {
+		parts = append(parts, strings.Join(groups[k], ", ")+": "+k)
+	}
+	l.warnf(file, "services log differently (%s): the front Stowage adds logs with the daemon's default; give every service the same logging: to have the front log with them", strings.Join(parts, "; "))
+}
+
+// loggingText says a service's logging: its driver ("the daemon's driver" when it names none) and
+// its options, sorted, each as compose renders it (a ${VAR} as written).
+func loggingText(lg any) string {
+	m, ok := lg.(map[string]any)
+	if !ok {
+		return fmt.Sprint(lg)
+	}
+	d, _ := m["driver"].(string)
+	if d == "" {
+		d = "the daemon's driver"
+	}
+	opts, _ := m["options"].(map[string]any)
+	if len(opts) == 0 {
+		return d
+	}
+	var kv []string
+	for _, k := range sortedKeys(opts) {
+		kv = append(kv, fmt.Sprintf("%s=%v", k, opts[k]))
+	}
+	return d + " (" + strings.Join(kv, ", ") + ")"
+}
+
 func (l *linter) stack() {
 	where := "stack.compose"
 	if !l.exists(where, l.s.Stack.Compose, false) {
@@ -708,6 +757,7 @@ func (l *linter) stack() {
 		l.errf(file+": services."+name+".extends", "%v", inherited[name])
 	}
 	l.longRunning(c, file)
+	l.frontLogging(c, file)
 	imageVars := l.imageVars()
 	used := map[string]bool{}
 	for _, name := range sortedKeys(c.Services) {

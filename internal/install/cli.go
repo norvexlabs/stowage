@@ -1427,6 +1427,7 @@ func machineFlags(f *pflag.FlagSet, c *VMCreate, s *spec.Spec, seed bool) {
 	f.StringVar(&c.Address, "address", "", "--network static: the address with its prefix, e.g. 192.0.2.10/24")
 	f.StringVar(&c.Gateway, "gateway", "", "--network static: the gateway")
 	f.BoolVar(&c.IPv6, "ipv6", false, "turn IPv6 on: the VM takes router advertisements (and DHCPv6 with dhcp), and its front IPv6 clients (default: no IPv6)")
+	f.VarPF(optionalBool{&c.StackIPv6}, "stack-ipv6", "", "IPv6 on the stack's network alone, so the front's IPv6 clients keep their address without IPv6 on the VM's link (a client over an overlay interface); --stack-ipv6=false keeps it off with --ipv6 (default: --ipv6's)").NoOptDefVal = "true"
 	f.Var(profileValue{&c.TuneProfile}, "tune-profile", "the VM's tuning profile over the release's tune.profile ("+s.TuneProfile()+"): default (Docker's path as fast as the VM's network) or network (a heavy network load)")
 	f.StringVar(&c.Address6, "address6", "", "with --ipv6: a static IPv6 address with its prefix, e.g. 2001:db8::10/64, either network")
 	f.StringVar(&c.Gateway6, "gateway6", "", "with --address6: the IPv6 gateway, link-local or in its subnet (default: the router advertisements')")

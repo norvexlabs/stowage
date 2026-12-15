@@ -76,6 +76,12 @@ func (a Allowance) String() string {
 // the date valid and at most MaxAllowance after now, and no two entries can accept one finding
 // (a wider one would undo the other's narrowing).
 func ParseAllowances(doc []byte, now time.Time) ([]Allowance, error) {
+	return parseAllowances(doc, now, true)
+}
+
+// parseAllowances is ParseAllowances, the year-ahead rule checked only when ahead: a record
+// read later (ReadGate) was checked against its publisher's clock, not the reader's.
+func parseAllowances(doc []byte, now time.Time, ahead bool) ([]Allowance, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(doc))
 	dec.KnownFields(true)
 	var out []Allowance
@@ -101,7 +107,7 @@ func ParseAllowances(doc []byte, now time.Time) ([]Allowance, error) {
 		if _, err := time.Parse(time.DateOnly, a.Expires); err != nil {
 			return nil, fmt.Errorf("%s (%s): expires %q: a date, YYYY-MM-DD", at, a.ID, a.Expires)
 		}
-		if a.end().After(now.Add(MaxAllowance)) {
+		if ahead && a.end().After(now.Add(MaxAllowance)) {
 			return nil, fmt.Errorf("%s (%s): expires %s: more than a year ahead; an allowance is renewed, never kept for good", at, a.ID, a.Expires)
 		}
 		for j, b := range out[:i] {

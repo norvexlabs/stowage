@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -280,5 +281,83 @@ func TestOSGiBRoundsUp(t *testing.T) {
 		if got := b.osGiB("raw"); got != want {
 			t.Errorf("%d MiB: %d GiB, want %d", mib, got, want)
 		}
+	}
+}
+
+// The gate record is read off the installer's index, attested by a key the installer trusts:
+// --fail-on gate refuses (exit 3) a release that carries none, before any scan, and goes on with
+// one; a record by another key is none.
+func TestAnAuditReadsTheReleasesGateRecord(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	srv := httptest.NewServer(ggcrregistry.New(ggcrregistry.Logger(log.New(io.Discard, "", 0))))
+	t.Cleanup(srv.Close)
+	prefix := strings.TrimPrefix(srv.URL, "http://") + "/acme/notes"
+	img, err := random.Image(64, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := img.Digest()
+	inst, _ := name.NewDigest(prefix + "/notes-installer@" + h.String())
+	if err := remote.Write(inst, img); err != nil {
+		t.Fatal(err)
+	}
+	signer := testutil.NewKeySigner(t)
+	e.r.Keys = map[string][]byte{"release.pub": signer.PEM}
+	e.r.Spec.Registry.Prefix = prefix
+	e.r.Manifest.Artifacts.Images = map[string]string{sbom.Key: "sha256:" + strings.Repeat("a", 64)}
+	e.r.Manifest.Artifacts.Installer = h.String()
+	in := e.installer(nil)
+
+	_, err = in.Audit(context.Background(), AuditOptions{Gate: true})
+	r, ok := Refusal(err)
+	if !ok || !strings.Contains(r.Reason, "--fail-on gate: notes ") || !strings.Contains(r.Reason, "records no audit gate") || r.Fix != "give a severity instead: --fail-on high" {
+		t.Fatalf("no record: %v (refusal %v)", err, ok)
+	}
+	if e.docker.loadedBytes != 0 {
+		t.Fatal("the scanner was loaded before the refusal")
+	}
+
+	other := testutil.NewKeySigner(t)
+	other.Predicate, other.Body = sbom.GatePredicateType, []byte(`{"fail_on":"high","fixable_only":true,"allow":[]}`)
+	other.Sign(t, inst)
+	if _, err := in.Audit(context.Background(), AuditOptions{Gate: true}); err == nil || !strings.Contains(err.Error(), "records no audit gate") {
+		t.Fatalf("a record by an untrusted key: %v", err)
+	}
+
+	signer.Predicate, signer.Body = sbom.GatePredicateType, []byte(`{"fail_on":"high","fixable_only":true,"allow":[{"id":"GO-1","artifact":"os","reason":"not reached","expires":"2027-03-31"}]}`)
+	signer.Sign(t, inst)
+	c := registry.New(authn.NewMultiKeychain())
+	trust, err := trusted("this installer", e.r.Keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := attestedGate(c, trust)(context.Background(), inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := sbom.ReadGate(doc)
+	if err != nil || rec.FailOn != "high" || len(rec.Allow) != 1 || rec.Allow[0].Reason != "not reached" {
+		t.Fatalf("record %+v %v", rec, err)
+	}
+	// With the record, the audit goes on past it (to the scanner, absent from this registry).
+	if _, err := in.Audit(context.Background(), AuditOptions{Gate: true}); err == nil || strings.Contains(err.Error(), "audit gate") {
+		t.Fatalf("with a record: %v", err)
+	}
+	// A record that does not decode is an error under --fail-on gate, and logged without it.
+	signer.Body = []byte(`{"fail_on":"high","since":"x"}`)
+	signer.Created = time.Now().Add(time.Minute)
+	signer.Sign(t, inst)
+	if _, err := in.Audit(context.Background(), AuditOptions{Gate: true}); err == nil || !strings.Contains(err.Error(), `unknown field "since"`) {
+		t.Fatalf("a bad record under --fail-on gate: %v", err)
+	}
+	if _, ok := Refusal(err); ok {
+		t.Fatal("a bad record is a refusal")
+	}
+	if _, err := in.Audit(context.Background(), AuditOptions{}); err == nil || strings.Contains(err.Error(), "audit gate") {
+		t.Fatalf("a bad record without --fail-on gate: %v", err)
+	}
+	if !strings.Contains(e.log.String(), "its findings are judged without it") {
+		t.Errorf("the bad record is not logged:\n%s", e.log)
 	}
 }

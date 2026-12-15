@@ -17,6 +17,9 @@ var capabilityList = []capability{
 	// boot (its OS has the record and the boot step that reads it). Given whatever shapes the
 	// release declares: it says what a VM of it would do.
 	{"ssh-allow", func(*Release) bool { return true }},
+	// This installer's `vm create` and `vm seed` take --stack-ipv6: the stack's IPv6 apart from
+	// the VM link's (operatorVMVerbs).
+	{"stack-ipv6", operatorVMVerbs},
 	// This installer runs `vm vsphere power`: the one whose command tree has the operator's VM
 	// verbs (operatorVMVerbs; the one a seed's ctl_path names), never a VM's own.
 	{"vsphere-power", operatorVMVerbs},

@@ -13,7 +13,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
 ```bash
 <short>-stow vm create [--platform P] [--out DIR] [--hostname H] [--user U] [--ssh-key FILE]
           [--network dhcp|static|boot] [--address A/P] [--gateway G] [--dns D,…]
-          [--ipv6 [--address6 A/P] [--gateway6 G]] [--tune-profile default|network]
+          [--ipv6 [--address6 A/P] [--gateway6 G]] [--stack-ipv6[=false]] [--tune-profile default|network]
           [--ssh-allow CIDR,…] [--timezone ZONE] [--device DISK] [--base-url URL] [--interface ROLE=SPEC]…
           [--add-host NAME=IP]… [--secrets FILE|-]
           [--tls MODE] [--cert FILE --key FILE] [--ca FILE] [--client-ca FILE]
@@ -41,7 +41,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   `metal-ipxe`, the release's kernel, initrd and root filesystem out of it; on `metal`, the
   machine's installer). It takes `vm create`'s machine flags
   (`--platform`, required, `--hostname`, `--user`, `--ssh-key`, `--network` and its addressing,
-  `--ipv6`, `--tune-profile`, `--ssh-allow`, `--timezone`, `--device`, `--base-url`, `--interface`,
+  `--ipv6`, `--stack-ipv6`, `--tune-profile`, `--ssh-allow`, `--timezone`, `--device`, `--base-url`, `--interface`,
   `--add-host`), the front's (`--tls`, `--domains`, `--http-port`, `--https-port`), `--set`,
   `--set-file` and `--answers` (inputs that are not secret, an answers file's `tls` section, and
   the secret inputs it holds, which the first install waits for over SSH, as `vm create`'s does),
@@ -102,7 +102,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
     "format": 2,
     "platform": "truenas",
     "stowage_version": "0.61.0",
-    "capabilities": ["ssh-allow", "vsphere-power"],
+    "capabilities": ["ssh-allow", "stack-ipv6", "vsphere-power"],
     "user_data": "#cloud-config\n…",
     "host_keys": [{ "type": "ecdsa-sha2-nistp384", "public_key": "ecdsa-sha2-nistp384 AAAA…", "known_hosts_line": "vm-seed-host-key ecdsa-sha2-nistp384 AAAA…", "fingerprint": "SHA256:…" }],
     "host_key_private": "-----BEGIN OPENSSH PRIVATE KEY-----\n…",
@@ -448,7 +448,8 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   network (`/oem/94_<name>-boot-network.yaml`: the primary's `05-<name>-static.network` and the
   install's network as `--network static` writes them): the machine needs no address given, for a
   provider that gives it in iPXE alone — still one seed per machine, which carries its host name and
-  its one-time SSH host key; IPv4 alone (`--ipv6` with it is refused), and `--address`, `--gateway` and `--dns` are
+  its one-time SSH host key; IPv4 alone on the link (`--ipv6` with it is refused; `--stack-ipv6`
+  is taken, the stack's subnet needing nothing of the boot's network), and `--address`, `--gateway` and `--dns` are
   refused with it (`… with --network boot, the network boot gives them`). Turn the provider's
   persistent network boot off (each netboot installs again), and remove the seed from the site
   once the first boot is done (step 3 names its URL).
@@ -616,7 +617,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   `--gateway6` without `--ipv6` is refused, as is an IPv6 `--dns` server; `--add-host NAME=IP`
   (repeatable, at most 64) a host record the VM and its stack resolve: NAME a lower-case host name
   whose last label is not all digits, IP an address without a zone (an IPv6 one with `--ipv6`
-  alone), the same record twice refused (`--add-host "<flag>": …`); every boot writes them to
+  or `--stack-ipv6` alone), the same record twice refused (`--add-host "<flag>": …`); every boot writes them to
   `/etc/<name>/hosts` (`IP NAME` lines) and into the VM's `/etc/hosts`, each line marked `#
   <name>: vm create --add-host` and replacing those an earlier boot added (resolved answers them),
   and each start gives them to every service of the stack as `extra_hosts` (in
@@ -626,7 +627,18 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   does not read is left out, warned (`warning: /etc/<name>/hosts: "<line>" is not a host record
   (IP NAME): the containers do not get it`); the plan names them (`host records: …`), and
   `network` shows them (`hosts      NAME:IP, … (vm create --add-host)`); `--ipv6` also turns IPv6
-  on for the install's network (`install --ipv6`, recorded in the settings); `--tune-profile`
+  on for the install's network (`install --ipv6`, recorded in the settings as `ipv6`), so the
+  front's IPv6 clients keep their address. `--stack-ipv6` turns that on alone, the VM's link
+  staying IPv4 (no router advertisement or DHCPv6 asked, no wait at boot for an IPv6 route):
+  the stack's unique local subnet and Docker's IPv6 DNAT serve a client that reaches the VM over
+  an interface of its own, such as a mesh VPN's overlay giving each node an IPv6 address, with
+  that client's address. `--ipv6 --stack-ipv6=false` turns the link's on alone; left out,
+  `--stack-ipv6` follows `--ipv6`. `--address6` and `--gateway6` still need `--ipv6`: they are
+  the link's; an IPv6 `--add-host` takes either (an overlay peer's address, with the stack's
+  alone): what has IPv6 reaches it, so with `--stack-ipv6=false` the VM alone does, the stack's
+  services resolving an address their IPv4 network does not route. The summary says when the two differ (`the stack's network:
+  IPv6 too, the VM's link IPv4 alone (--stack-ipv6)`). An installer that takes it names
+  `stack-ipv6` among its `capabilities` (`describe --json`, `vm seed --json`); `--tune-profile`
   (`default` or `network`, another refused) is the VM's tuning profile over the release's
   `tune.profile`, which its boots apply and its first install records (`install
   --tune-profile`, recorded in the settings as `tune_profile`); the whole

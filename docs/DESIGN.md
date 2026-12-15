@@ -752,7 +752,30 @@ Off until the project configures a key (`signing: { provider: cosign-key, keys: 
   mistake shows at a commit rather than in a background ship's log. The escape hatch,
   `--audit-override REASON`, publishes past the gate and is recorded on the release manifest's
   artifact as an annotation, under the signature, rather than in the manifest: installs decode the
-  manifest strictly, and the record is for the publisher's audit trail, not for an install. The
+  manifest strictly, and the annotation is for the publisher's `verify`. What the gate accepted
+  reaches the release's readers in the gate record instead: the gate as it let the release
+  through (its level, `fixable_only`, the allowances in force, the override), attested by the
+  release keys on the installer's index. Not in the manifest, which is frozen and whose own digest
+  an install does not keep; not per artifact, since images are shared between releases and
+  channels while accepting a finding is one release's decision; and not as VEX, which has no
+  "accepted" status and no expiry, so a third-party VEX reader would take a policy decision for a
+  fact about the code. The installer's index is unique to a release (it embeds the manifest),
+  every reader has its digest from the manifest, offline too, a mirror's export carries its
+  referrers, and an unchanged re-ship keeps it, so a renewed allowance is attested on it again
+  without a new revision. The record holds no time, so the same gate gives the same bytes and is
+  attested once. A change of its shape is a new predicate type, which an older reader does not
+  find: it counts more, never fewer, so it needs no `needs` feature. An audit applies the record
+  at its own time, so an allowance expired since accepts nothing, and `--fail-on gate` is the
+  gate's verdict run now (`--fail-on <level>` alone would count the unfixable findings a
+  `fixable_only` gate ignores). `--fail-on <level>` keeps counting what the gate accepted: it is
+  the operator's own policy, which a publisher's allowance must not loosen; the record only says
+  why the finding shipped. Each signing key attests the record its own newest does not hold, as
+  for SBOMs and signatures, so a key added later carries it too. Newest is the referrer's
+  creation time, which no signature covers: whoever can push to the registry can serve any older
+  record signed for the same installer again (its level and `fixable_only` too, which do not
+  expire), as an older VEX can be; a signed sequence would close it at the cost of a record that
+  differs at every ship. A trusted key that signs no more may hold a newer record than the
+  signing keys': the ship compares what readers take too, and attests over it. The
   build's per-node and per-field inputs digests (`dev.stowage.node-inputs`) are kept the same way
   and for the same reason: they let a refused rebuild name what changed, which only the publisher
   reads. An
@@ -2481,7 +2504,12 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   rather than stop the stack twice), and the open files' hard limit is capped at 1048576 and at
   the host engine's own hard limit (above it, runc's setrlimit fails where the engine may not
   raise it, as in an unprivileged LXC container), their soft limit at 65536 (a larger one slows
-  programs that walk every descriptor; one that needs more raises it). The project's author knows the
+  programs that walk every descriptor; one that needs more raises it). The same file gives the
+  front the `logging:` every service of the stack sets alike, read from the rendered model, rather
+  than a spec key naming a driver: the compose file already says where the stack logs (a shared
+  `x-` anchor is how a stack says it once), a key would be a second place to say it, and the
+  rendered model is exact (variables, `extends`, profiles) on Docker and the VM alike. Services
+  that differ leave the front on the daemon's default, which `lint` says. The project's author knows the
   load and picks the profile (`tune.profile`); the operator may know better for one host and
   overrides it (`--tune-profile`, recorded, `release` to follow the release again), without a
   new release. A VM raised to `network` is tuned at once, as its boot does; lowered, it keeps the

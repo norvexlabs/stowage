@@ -43,6 +43,29 @@ func TestIPv6IsOnOffOrLeftOut(t *testing.T) {
 	}
 }
 
+// vm create and vm seed take --stack-ipv6 on, off or left out (following --ipv6), beside --ipv6.
+func TestStackIPv6IsOnOffOrLeftOut(t *testing.T) {
+	t.Parallel()
+	s := &spec.Spec{}
+	for args, want := range map[string]string{"": "<nil> false", "--stack-ipv6": "true false", "--stack-ipv6=false --ipv6": "false true", "--ipv6": "<nil> true"} {
+		for _, seed := range []bool{false, true} {
+			fs := pflag.NewFlagSet("x", pflag.ContinueOnError)
+			var c VMCreate
+			machineFlags(fs, &c, s, seed)
+			if err := fs.Parse(strings.Fields(args)); err != nil {
+				t.Fatal(err)
+			}
+			got := "<nil>"
+			if c.StackIPv6 != nil {
+				got = strconv.FormatBool(*c.StackIPv6)
+			}
+			if got += " " + strconv.FormatBool(c.IPv6); got != want {
+				t.Errorf("%q (seed %v): %s, want %s", args, seed, got, want)
+			}
+		}
+	}
+}
+
 func TestUpgradeVersionRefusesOffline(t *testing.T) {
 	t.Parallel()
 	r, self := testInstaller(t, "1.0.0")

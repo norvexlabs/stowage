@@ -37,7 +37,7 @@ type VEXJudge interface {
 
 // vex is the newest VEX of d a trusted key attested; nil when none did.
 func (p *Publisher) vex(ctx context.Context, d name.Digest) ([]byte, error) {
-	doc, err := p.Signer.VEX(ctx, d)
+	doc, err := p.Signer.Newest(ctx, d, VEXKind)
 	if errors.Is(err, ErrNoAttestation) {
 		return nil, nil
 	}
@@ -170,29 +170,65 @@ func vexSubject(d name.Digest) string {
 		"?repository_url=" + url.QueryEscape(repo.RegistryStr()+"/"+path.Dir(repo.RepositoryStr()))
 }
 
-// attestVEX attests vex on d by each signing key, unless the newest VEX of d makes its statements
-// already, then checks it reads back.
+// attestVEX attests vex on d by each signing key whose newest VEX of d does not make its
+// statements (attestEach).
 func (p *Publisher) attestVEX(ctx context.Context, d name.Digest, vex []byte) error {
-	cur, err := p.vex(ctx, d)
-	if err != nil {
-		return fmt.Errorf("the VEX of %s: %w", d, err)
+	return p.attestEach(ctx, d, VEXKind, vex, sbom.SameVEX)
+}
+
+// attestEach attests doc, of kind k, on d by each signing key whose own newest attestation of k
+// is not the same (same) — a key added since the last ship included, as SBOMs and signatures
+// are — and by every signing key when the newest a reader takes (by any trusted key, one no
+// longer signing included) is another, then reads both back: none when all are the same, so a
+// ship that changes nothing adds no referrer.
+func (p *Publisher) attestEach(ctx context.Context, d name.Digest, k AttestationKind, doc []byte, same func(a, b []byte) bool) error {
+	lacking := func() ([]int, error) {
+		each, err := p.Signer.NewestByEach(ctx, d, k)
+		if err != nil {
+			return nil, err
+		}
+		var out []int
+		for i, cur := range each {
+			if cur == nil || !same(cur, doc) {
+				out = append(out, i)
+			}
+		}
+		if len(out) > 0 {
+			return out, nil
+		}
+		// What readers take: the newest by any trusted key. Attested again by every signing
+		// key, doc is the newest.
+		read, err := p.Signer.Newest(ctx, d, k)
+		if err != nil && !errors.Is(err, ErrNoAttestation) {
+			return nil, err
+		}
+		if read == nil || !same(read, doc) {
+			for i := range each {
+				out = append(out, i)
+			}
+		}
+		return out, nil
 	}
-	if cur != nil && sbom.SameVEX(cur, vex) {
+	keys, err := lacking()
+	if err != nil {
+		return fmt.Errorf("the %s of %s: %w", k.Name, d, err)
+	}
+	if len(keys) == 0 {
 		return nil
 	}
-	if err := p.Signer.AttestVEX(ctx, d, vex); err != nil {
-		return fmt.Errorf("attest the VEX of %s: %w", d, err)
+	if err := p.Signer.AttestAs(ctx, d, k, doc, keys); err != nil {
+		return fmt.Errorf("attest the %s of %s: %w", k.Name, d, err)
 	}
 	if waited, err := p.readBack(ctx, func() error {
-		got, err := p.vex(ctx, d)
-		if err == nil && (got == nil || !sbom.SameVEX(got, vex)) {
-			err = fmt.Errorf("%s: its newest VEX is not the one attested: %w", d, ErrNoAttestation)
+		keys, err := lacking()
+		if err == nil && len(keys) > 0 {
+			err = fmt.Errorf("%s: the newest %s of %d of the signing keys is not the one attested: %w", d, k.Name, len(keys), ErrNoAttestation)
 		}
 		return err
 	}); err != nil {
-		return fmt.Errorf("attested the VEX of %s, and it does not read back%s (run the ship again): %w", d, after(waited), err)
+		return fmt.Errorf("attested the %s of %s, and it does not read back%s (run the ship again): %w", k.Name, d, after(waited), err)
 	}
-	p.logf("attested the VEX of %s", d)
+	p.logf("attested the %s of %s", k.Name, d)
 	return nil
 }
 
