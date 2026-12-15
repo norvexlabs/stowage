@@ -148,10 +148,16 @@ func Targets(prefix, project string, a release.Artifacts) ([]Target, error) {
 // Attested reads a target's SBOM attested by a trusted key.
 type Attested func(ctx context.Context, d name.Digest) ([]byte, error)
 
+// AttestedVEX reads the newest VEX a trusted key attested of a target: nil, and no error, when it
+// carries none.
+type AttestedVEX func(ctx context.Context, d name.Digest) ([]byte, error)
+
 // Audit reads each target's attested SBOM and scans it: a target without one, or whose scan
 // failed, is in the report with its error, never left out. The database is made ready once, and
-// only when a target has an SBOM to scan.
-func Audit(ctx context.Context, read Attested, s Scanner, targets []Target, logf func(string, ...any)) (Report, error) {
+// only when a target has an SBOM to scan. vex (nil: none) gives each target's findings what its
+// VEX says of them (ApplyVEX); a VEX that cannot be read or applied is logged, and the target's
+// findings are judged without it.
+func Audit(ctx context.Context, read Attested, vex AttestedVEX, s Scanner, targets []Target, logf func(string, ...any)) (Report, error) {
 	var r Report
 	docs := make([][]byte, len(targets))
 	ready := false
@@ -212,9 +218,18 @@ func Audit(ctx context.Context, read Attested, s Scanner, targets []Target, logf
 			sc.f, sc.built, sc.err = s.Scan(ctx, docs[i])
 			seen[key] = sc
 		}
-		f, built, err := sc.f, sc.built, sc.err
+		f, built, err := slices.Clone(sc.f), sc.built, sc.err
 		if err != nil {
 			r.Subjects[i].Error = fmt.Sprintf("the scan: %v", err)
+		}
+		if vex != nil && len(f) > 0 {
+			doc, err := vex(ctx, t.Digest)
+			if err == nil && doc != nil {
+				err = ApplyVEX(f, doc)
+			}
+			if err != nil && logf != nil {
+				logf("the VEX of %s (%s): %v: its findings are judged without it", label(t.Name, t.Platform), t.Digest.DigestStr(), err)
+			}
 		}
 		r.Subjects[i].Findings = append(r.Subjects[i].Findings, f...)
 		r.DBBuilt = max(r.DBBuilt, built)

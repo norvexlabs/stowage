@@ -40,6 +40,7 @@ func gateScanner(t *testing.T, vulns map[string]sbom.Finding) *sbom.Scanner {
 			Fix      fix    `json:"fix"`
 		}
 		type art struct {
+			ID      string `json:"id,omitempty"`
 			Name    string `json:"name"`
 			Version string `json:"version"`
 			Type    string `json:"type"`
@@ -51,7 +52,11 @@ func gateScanner(t *testing.T, vulns map[string]sbom.Finding) *sbom.Scanner {
 		matches := []match{}
 		for key, f := range vulns {
 			if strings.Contains(string(doc), "/notes-"+key+"@") {
-				matches = append(matches, match{vuln{f.ID, f.Severity.String(), fix{f.Fixed}}, art{f.Package, f.Version, "apk"}})
+				a := art{Name: f.Package, Version: f.Version, Type: "apk"}
+				if f.Type == "go-module" { // the Go module of fakeSigner.goBinary's SBOM
+					a.ID, a.Type = "Package-net", f.Type
+				}
+				matches = append(matches, match{vuln{f.ID, f.Severity.String(), fix{f.Fixed}}, a})
 			}
 		}
 		return json.NewEncoder(stdout).Encode(map[string]any{"matches": matches})
@@ -354,4 +359,30 @@ func TestTheAuditGateTrimsTheReason(t *testing.T) {
 	e := gateEnv(t, "{ fail_on: high }", webHigh)
 	e.override = "  accepted for now\n"
 	eq(t, "the recorded reason", e.mustShip("stable", 1).AuditOverride, "accepted for now")
+}
+
+// The gate applies the VEX this ship judged: a finding whose code the program does not link passes
+// it; when this ship could not judge the program, an earlier VEX saying so is not taken, and the
+// finding counts.
+func TestTheGateTakesTheVEXThisShipJudged(t *testing.T) {
+	t.Parallel()
+	e := gateEnv(t, "{ fail_on: high }", map[string]sbom.Finding{"web": {ID: "GO-1", Severity: sbom.High, Package: "golang.org/x/net", Version: "v0.55.0", Type: "go-module", Fixed: []string{"v0.63.0"}}})
+	e.signer.goBinary = true
+	judge := &fakeJudge{}
+	e.vex = judge
+	if _, err := e.ship("stable", 1); err != nil {
+		t.Fatalf("a finding whose code is not linked stopped the ship: %v", err)
+	}
+	if !strings.Contains(e.log.String(), "attested the VEX of ") {
+		t.Errorf("no VEX attested: %s", e.log)
+	}
+	judge.err = errors.New("the database is unreachable")
+	_, err := e.ship("stable", 2)
+	if err == nil || !strings.Contains(err.Error(), "high GO-1 in web") {
+		t.Errorf("an earlier VEX was taken for a program this ship could not judge: %v", err)
+	}
+	judge.err, judge.linked = nil, true
+	if _, err := e.ship("stable", 2); err == nil || !strings.Contains(err.Error(), "high GO-1 in web") {
+		t.Errorf("a linked vulnerability passed: %v", err)
+	}
 }

@@ -23,7 +23,7 @@ func (p *Publisher) Audit(ctx context.Context, channel, v string, revision int, 
 	if err != nil {
 		return nil, err
 	}
-	rep, err := sbom.Audit(ctx, p.attestation, s, targets, p.logf)
+	rep, err := sbom.Audit(ctx, p.attestation, p.vex, s, targets, p.logf)
 	if err != nil {
 		return nil, err
 	}

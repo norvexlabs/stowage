@@ -146,6 +146,9 @@ type Gate struct {
 	Expired []Allowance
 	Unused  []Allowance
 	Outside []Outside
+	// NotAffected are the allowances in force that match only findings the artifact's VEX says
+	// are not affected, which the gate never counts: the publisher removes them.
+	NotAffected []Allowance
 }
 
 // Applied is an allowance in force that matched a finding, and how many it accepted.
@@ -168,12 +171,23 @@ type Outside struct {
 func (r Report) Judge(p Policy, now time.Time) Gate {
 	var g Gate
 	used := make([]bool, len(p.Allow))
+	vexOnly := make([]bool, len(p.Allow))
 	accepted := make([]int, len(p.Allow))
 	for _, s := range r.Subjects {
 		if s.Error != "" {
 			g.NotAudited = append(g.NotAudited, s.Label())
 		}
 		for _, f := range s.Findings {
+			// A finding the artifact's VEX says is not affected never counts, and an allowance
+			// matching it is not in use for it.
+			if f.NotAffected() {
+				for i, a := range p.Allow {
+					if a.matches(s.Name, f) {
+						vexOnly[i] = true
+					}
+				}
+				continue
+			}
 			// An allowance matching a finding is in use, whether or not the policy counts the
 			// finding today (one with no fix yet counts once a fix is published).
 			var in []int
@@ -215,6 +229,8 @@ func (r Report) Judge(p Policy, now time.Time) Gate {
 			g.Expired = append(g.Expired, a)
 		case used[i]:
 			g.Applied = append(g.Applied, Applied{a, accepted[i]})
+		case vexOnly[i]:
+			g.NotAffected = append(g.NotAffected, a)
 		default:
 			g.Unused = append(g.Unused, a)
 		}
@@ -260,6 +276,9 @@ func (g Gate) Notes() []string {
 		}
 		out = append(out, fmt.Sprintf("allowance %s matches no finding: correct its package or path (audit prints each finding's package and files), or remove it", a))
 	}
+	for _, a := range g.NotAffected {
+		out = append(out, fmt.Sprintf("allowance %s matches only findings the release's VEX says are not affected (their binary does not link the vulnerable code), which never count: remove it", a))
+	}
 	for _, o := range g.Outside {
 		n := fmt.Sprintf("%s in %s (%s %s%s) counts: the %d allowance(s) of it in force are narrowed to other packages or files", o.Finding.ID, o.Subject, o.Finding.Package, o.Finding.Version, inText(o.Finding), o.Entries)
 		if o.Finding.Path == "" && o.Pathed {
@@ -278,11 +297,4 @@ func (g Gate) Accepted() []string {
 		out = append(out, fmt.Sprintf("allowance %s until %s accepts %d finding(s): %s", a.Allowance, a.Expires, a.Accepted, strings.TrimSpace(a.Reason)))
 	}
 	return out
-}
-
-func fixText(f Finding) string {
-	if f.Fixable() {
-		return "fixed in " + strings.Join(f.Fixed, ", ")
-	}
-	return "no fix"
 }

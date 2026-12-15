@@ -156,7 +156,7 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   among them, are the same from one release of the project to the next. kairos-init's record of
   the stages each run resolved is `/etc/kairos/kairos-init-init-stage.yaml` (the init stage) and
   `kairos-init-release-stage.yaml` (the version). The build fails, each refusal ending `use
-  kairos-init v4.8.0` (`shapes.kairos.kairos_init: …`), when the init stage wrote no record (`its
+  kairos-init v4.9.3` (`shapes.kairos.kairos_init: …`), when the init stage wrote no record (`its
   init stage wrote no /etc/kairos/kairos-init-init-stage.yaml`) or wrote `/etc/kairos-release`
   (`its init stage wrote /etc/kairos-release, which its kairosRelease step alone writes`), when the
   run writing the version writes no record of its steps (`the run writing the version wrote no
@@ -197,9 +197,9 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   stages, before any step edits one, the build checks the
   sha256 of each kairos-init file it edits or relies on — `/etc/cos/grub.cfg`,
   `/etc/cos/bootargs.cfg`, and `/system/oem/`'s `00_datasource.yaml`, `00_rootfs.yaml`,
-  `05_network.yaml`, `08_grub.yaml` and `09_systemd_services.yaml` — against kairos-init v4.8.0's,
+  `05_network.yaml`, `08_grub.yaml` and `09_systemd_services.yaml` — against kairos-init v4.9.3's,
   and fails naming the file, `shapes.kairos.kairos_init` and the release to use (`its <file> is
-  not the one this stowage relies on: use kairos-init v4.8.0`). Nothing of the bundle's own is in
+  not the one this stowage relies on: use kairos-init v4.9.3`). Nothing of the bundle's own is in
   Kairos's persistent state paths (kairos-init's `PERSISTENT_STATE_PATHS`, `/etc/systemd` and
   `/etc/ssh` among them), which every boot fills from its image without deleting a file or
   overwriting a newer one, so a file there would outlive its release and reach an older one on a
@@ -408,7 +408,7 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   built before pushing any disk: its `/config.yaml` that config, one extent its ISO 9660 (Rock
   Ridge) and Joliet names share; else the ship fails (`disks: the installer ISO: …`).
   Made from the bundle by the pinned auroraboot
-  (v4.8.0, run privileged on the host network). auroraboot holds no registry account: it reads the
+  (v4.9.3, run privileged on the host network). auroraboot holds no registry account: it reads the
   bundle by digest from a read-only proxy `ship` serves on a loopback port for the disks' build
   alone (`127.0.0.1:<port>/<repository>@<digest>`), with the proxy's own account — user
   `stowage-proxy` and a random password, new for each proxy, given to auroraboot in a private

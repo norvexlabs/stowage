@@ -23,8 +23,8 @@ import (
 
 const grypeOut = `{"matches":[
  {"vulnerability":{"id":"CVE-2026-2","severity":"Medium","fix":{"versions":[]}},"artifact":{"name":"zlib","version":"1.3","type":"apk"}},
- {"vulnerability":{"id":"CVE-2026-1","severity":"Critical","fix":{"versions":["3.1"]}},"artifact":{"id":"Package-b","name":"openssl","version":"3.0","type":"apk"}},
- {"vulnerability":{"id":"CVE-2026-1","severity":"Critical","fix":{"versions":["3.1"]}},"artifact":{"id":"Package-a","name":"openssl","version":"3.0","type":"apk"}},
+ {"vulnerability":{"id":"CVE-2026-1","severity":"Critical","fix":{"versions":["3.1"]}},"artifact":{"id":"Package-b","name":"golang.org/x/net","version":"0.55.0","type":"go-module"}},
+ {"vulnerability":{"id":"CVE-2026-1","severity":"Critical","fix":{"versions":["3.1"]}},"artifact":{"id":"Package-a","name":"golang.org/x/net","version":"0.55.0","type":"go-module"}},
  {"vulnerability":{"id":"GHSA-x","severity":"weird","fix":{}},"artifact":{"name":"lodash","version":"4","type":"npm"}}
 ],"descriptor":{"db":{"status":{"schemaVersion":"v6.1.10","built":"2026-10-25T06:27:34Z","valid":true}}}}`
 
@@ -51,11 +51,32 @@ func TestParseGrype(t *testing.T) {
 	// The same match three times, at two severities, without a fix then with them: one finding,
 	// at the highest severity, fixed by each version once, in the matches' sorted order.
 	two := `{"matches":[
- {"vulnerability":{"id":"CVE-9","severity":"Critical","fix":{"versions":[]}},"artifact":{"name":"p","version":"1","type":"go-module"}},
- {"vulnerability":{"id":"CVE-9","severity":"Medium","fix":{"versions":["1.10"]}},"artifact":{"name":"p","version":"1","type":"go-module"}},
- {"vulnerability":{"id":"CVE-9","severity":"Critical","fix":{"versions":["1.9", "1.10"]}},"artifact":{"name":"p","version":"1","type":"go-module"}}]}`
-	if f, _, err := ParseGrype([]byte(two), nil); err != nil || len(f) != 1 || f[0].Severity != Critical || !slices.Equal(f[0].Fixed, []string{"1.9", "1.10"}) {
-		t.Errorf("a fix one match names is kept: %+v %v", f, err)
+ {"vulnerability":{"id":"CVE-9","severity":"Critical","fix":{"versions":[],"state":"wont-fix"}},"artifact":{"name":"p","version":"1","type":"go-module"}},
+ {"vulnerability":{"id":"CVE-9","severity":"Medium","fix":{"versions":["1.10"],"state":"Fixed"}},"artifact":{"name":"p","version":"1","type":"go-module"}},
+ {"vulnerability":{"id":"CVE-9","severity":"Critical","fix":{"versions":["1.9", "1.10"],"state":"not-fixed"}},"artifact":{"name":"p","version":"1","type":"go-module"}}]}`
+	if f, _, err := ParseGrype([]byte(two), nil); err != nil || len(f) != 1 || f[0].Severity != Critical || !slices.Equal(f[0].Fixed, []string{"1.9", "1.10"}) || f[0].State != "fixed" {
+		t.Errorf("a fix one match names is kept, its state the most hopeful: %+v %v", f, err)
+	}
+	// A state grype gives in no word of FixStates, or none, is unknown; a declined fix stays one
+	// beside a state no source knows.
+	states := `{"matches":[
+ {"vulnerability":{"id":"CVE-5","severity":"Low","fix":{"state":"wont-fix"}},"artifact":{"name":"p","version":"1","type":"deb"}},
+ {"vulnerability":{"id":"CVE-5","severity":"Low","fix":{"state":"someday"}},"artifact":{"name":"p","version":"1","type":"deb"}},
+ {"vulnerability":{"id":"CVE-6","severity":"Low","fix":{}},"artifact":{"name":"p","version":"1","type":"deb"}}]}`
+	if f, _, err := ParseGrype([]byte(states), nil); err != nil || len(f) != 2 || f[0].State != "wont-fix" || f[1].State != "unknown" {
+		t.Errorf("states: %+v %v", f, err)
+	}
+	// A package of an OS package database is one finding, whatever files its SBOM entry was
+	// evident by (the database, the package's own metadata); a Go module in the same document
+	// keeps a finding per binary.
+	osPkg := `{"matches":[
+ {"vulnerability":{"id":"CVE-7","severity":"High","fix":{}},"artifact":{"id":"Package-deb","name":"adduser","version":"3","type":"deb"}},
+ {"vulnerability":{"id":"CVE-8","severity":"High","fix":{}},"artifact":{"id":"Package-mod","name":"golang.org/x/net","version":"0.55.0","type":"go-module"}}]}`
+	ev = map[string][]string{
+		"Package-deb": {"/usr/share/doc/adduser/copyright", "/var/lib/dpkg/info/adduser.list", "/var/lib/dpkg/status"},
+		"Package-mod": {"/usr/bin/containerd", "/usr/bin/runc"}}
+	if f, _, err := ParseGrype([]byte(osPkg), ev); err != nil || len(f) != 3 || f[0].Package != "adduser" || f[0].Path != "" || f[1].Path != "/usr/bin/containerd" || f[2].Path != "/usr/bin/runc" {
+		t.Errorf("an OS package is one finding with no file, a Go module one per binary: %+v %v", f, err)
 	}
 	if _, _, err := ParseGrype([]byte("not json"), nil); err == nil {
 		t.Error("not JSON passed")
@@ -401,7 +422,7 @@ func TestAnUnreadableInstallerIndexIsNotAuditedAlone(t *testing.T) {
 		reads = append(reads, d.DigestStr())
 		return nil, errors.New("no SBOM")
 	}
-	r, err := Audit(ctx, read, Scanner{}, targets, nil)
+	r, err := Audit(ctx, read, nil, Scanner{}, targets, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +538,7 @@ func TestTargetsAndAudit(t *testing.T) {
 		}
 		return []byte(`{"spdxVersion":"SPDX-2.3","name":"` + d.Context().String() + `"}`), nil
 	}
-	r, err := Audit(context.Background(), read, Scanner{Docker: f.run, Cache: t.TempDir()}, targets, nil)
+	r, err := Audit(context.Background(), read, nil, Scanner{Docker: f.run, Cache: t.TempDir()}, targets, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,7 +584,7 @@ func TestNothingToScanReadiesNoDatabase(t *testing.T) {
 	f := &fakeDocker{}
 	read := func(context.Context, name.Digest) ([]byte, error) { return nil, errors.New("no SBOM") }
 	targets, _ := Targets("r.example/a", "notes", release.Artifacts{Installer: "sha256:" + strings.Repeat("c", 64)})
-	r, err := Audit(context.Background(), read, Scanner{Docker: f.run, Cache: t.TempDir()}, targets, nil)
+	r, err := Audit(context.Background(), read, nil, Scanner{Docker: f.run, Cache: t.TempDir()}, targets, nil)
 	if err != nil || len(f.runs) != 0 || r.Subjects[0].Error != "no SBOM" {
 		t.Errorf("%+v %v %v", r, err, f.runs)
 	}
@@ -603,7 +624,7 @@ func TestADatabaseNotReadyKeepsTheFindings(t *testing.T) {
 		}
 		return []byte(`{"spdxVersion":"SPDX-2.3"}`), nil
 	}
-	r, err := Audit(context.Background(), read, Scanner{Docker: f.run, Cache: t.TempDir()}, targets, nil)
+	r, err := Audit(context.Background(), read, nil, Scanner{Docker: f.run, Cache: t.TempDir()}, targets, nil)
 	if err != nil || !strings.Contains(r.Subjects[0].Error, "the scan: grype db update") || r.Subjects[1].Error != "no SBOM" {
 		t.Errorf("%+v %v", r, err)
 	}

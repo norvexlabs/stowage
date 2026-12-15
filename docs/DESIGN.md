@@ -721,7 +721,32 @@ Off until the project configures a key (`signing: { provider: cosign-key, keys: 
   later. The file comes from the SBOM, not from the scanner (grype reports no location for a
   package it read from an SPDX document): its match names the package's SPDX id, which the
   document links to the file it was evident by; a package found in two files is therefore two
-  findings, so an entry naming one file never accepts the other's. Two entries that can both accept one
+  findings, so an entry naming one file never accepts the other's. An operating system's package
+  (a deb, an apk) is the exception: its evidence is the package database and its own metadata
+  files, never its code, so it is one finding with no file — a file per finding there would only
+  repeat one package a dozen times. A Go module's finding is judged by the code its program
+  links, not only by the module's version: a program built on purpose with an old toolchain (a
+  base image's helper) otherwise holds dozens of standard library findings no rebuild will clear,
+  though none of their code is in it. The judgement is govulncheck's (the Go team's, in binary
+  mode: the program's symbols against the vulnerable functions the Go database names), recorded as
+  an OpenVEX document the release keys attest beside the SBOM, so an install reads it offline, and
+  never judged by the scanner: grype matches a VEX by package URL alone, which would take one
+  program's `not_affected` for another program's same module. Stowage applies it per finding (its
+  program, its module, its id or an alias), and takes only `affected` and `not_affected` for code
+  not present; anything govulncheck could not judge gets no statement, so it counts as before.
+  An entry govulncheck read for a module the program links, and found nowhere in it (another
+  platform's flaw, a version range the program is outside), is not affected, for a module
+  govulncheck matched at all (one finding of it): its silence on a module whose version it cannot
+  read or that the program replaces says nothing: grype matches by
+  version alone, govulncheck by version, platform and symbol. A finding is attributed to the
+  module that owns its package, as Go resolves it, never to the one govulncheck's trace names,
+  which it picks among nested modules differently from run to run. A
+  VEX ages, an SBOM does not: each ship and promotion judges the release again and attests a new
+  VEX when the statements change, its gate applies that judgement alone (never an earlier one,
+  which a database grown since may contradict), and an audit reads the newest; govulncheck's extract of a
+  program is cached by its sha256, so the judgement costs a database read, not a layer pull. The
+  release manifest does not change: an older reader leaves the VEX unread and counts more, never
+  fewer. Two entries that can both accept one
   finding are refused, as a wider entry left beside narrowed ones would silently undo them. `lint` refuses an entry naming
   an artifact the release cannot carry and warns of one expired or ending within 30 days, so a
   mistake shows at a commit rather than in a background ship's log. The escape hatch,
@@ -916,7 +941,7 @@ versions; each row's probe was run on 2026-12-03.
 | Stowage's own release | its checksums signed keyless on P-384 with SHA-384 (`cosign sign-blob --signing-algorithm=ecdsa-sha2-384-nistp384`); GitHub's build attestation on P-256 | the release workflow | as Sigstore's public instance moves |
 | The module package | keyless P-256, and a P-384 `cosign sign-blob` beside it | `terraform-stowage-vm` | as release signatures |
 | The VM's SSH host keys | `ecdsa-sha2-nistp384` (P-384; pinned, the seed's one-time key too), `ssh-ed25519`, `ssh-rsa` (served for clients offering no ECDSA) | `hostKeyTypes`, `pinnedHostKeyType`, `seedHostKeyCurve`, the bundle's `<short>-sshd-hostkeys`; the provider's `HostKeyTypes` | ML-DSA host keys, once OpenSSH ships them |
-| The VM's SSH key exchange, ciphers, MACs | `mlkem768x25519-sha256`, `sntrup761x25519-sha512` first, then the classic ones; AES-256-GCM, ChaCha20-Poly1305 and AES-CTR; HMAC-SHA-2 and UMAC | kairos-init's hardening (its pinned `sshd.conf` in the tests) | in use |
+| The VM's SSH key exchange, ciphers, MACs | `mlkem768x25519-sha256`, `sntrup761x25519-sha512` first, then the classic ones; AES-256-GCM, ChaCha20-Poly1305 and AES-256-CTR; HMAC-SHA-2 and UMAC | kairos-init's hardening (its pinned `sshd.conf` in the tests) | in use |
 | Operator SSH keys accepted | `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `ssh-rsa`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`; a P-384 `id_ecdsa.pub` is the default key | `sshKeyTypes`, `defaultKeyFiles` | as OpenSSH's |
 | Backups and the secrets export | age: post-quantum `age1pq1…` (ML-KEM-768 + X25519) or classic `age1…` (X25519, warned about), never mixed; ChaCha20-Poly1305 | `pqRecipientPrefix`; age | in use |
 | Content addresses, checksums | SHA-256: OCI digests, the build graph's inputs, the installer's and the disks' digests | the OCI image spec | SHA-256 keeps 128-bit preimage resistance against a quantum search; SHA-512 digests once registries take them |

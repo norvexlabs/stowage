@@ -19,29 +19,24 @@ Cloud alone proven.
    images are kept past published vulnerabilities by forcing things over what their upstream
    ships. Each is a stopgap that must give way to the upstream's own fix as soon as it is released.
    - Go modules forced over a release's own `go.mod` (`make self-audit` prints each one as
-     `override:`): the front over Caddy 2.11.9 (golang.org/x/net 0.62.0 over its 0.60.0, go-jose/v4
-     4.1.7 over 4.1.6, klauspost/compress 1.20.2 over 1.20.1) and the scanner over grype 0.121.3
-     (go-jose 4.1.7 over 4.1.6); the backup runner, rclone 1.76.0, has none. The
+     `override:`): the front over Caddy 2.11.9 (golang.org/x/net 0.65.0 over its 0.60.0, go-jose/v4
+     4.1.7 over 4.1.6, klauspost/compress 1.20.2 over 1.20.1, go-chi/chi/v5 5.5.0 over 5.4.0,
+     GO-2026-6824), the scanner over grype 0.122.1 (go-jose 4.1.7 over 4.1.6, x/net 0.65.0 over
+     0.62.0) and the backup runner over rclone 1.76.1 (x/net 0.65.0 over 0.62.0). The
      canonical form is a later upstream release that carries the module at that version or later.
-     Move the recipe to that release and drop its `--replace` / `go get`. Checked 2026-11-11:
-     Caddy 2.11.9 carries chi 5.4.0, rclone 1.76.0 x/net, chi, compress, brotli and grpc 1.84.0
-     (past GO-2026-6443, which hit the 1.84.0-dev snapshot 1.75.1 shipped), grype 0.121.3 x/net,
-     compress and brotli — those raises are gone.
+     Move the recipe to that release and drop its `--replace` / `go get`. Checked 2026-12-15:
+     Caddy 2.11.9 and grype 0.122.1 are the latest; rclone 1.76.1 carries pkg/sftp 1.13.13
+     (GO-2026-7077) and chi 5.5.0.
    - Alpine packages raised over a pinned base: `zlib>=1.4` (CVE-2026-4738), `libssl3>=3.5.10-r0`
      and `libcrypto3>=3.5.10-r0` (OpenSSL, CVE-2026-107496, -88823, -95691, -95692, -107493,
      -107494, -121482, -124709, -84786), `busybox`, `busybox-binsh` and `ssl_client>=1.37.0-r32`
-     (BusyBox, CVE-2026-140044; checked 2026-12-02: alpine 3.24.4, caddy 2.11.9-alpine and
-     python 3.13-alpine ship neither) in
-     `internal/front/Dockerfile`, `internal/backup/Dockerfile` and the examples' Python images
-     (`examples/minimal/api`, `examples/full/docker/api`, `ingest`, `provision`); `apk upgrade`
-     with su-exec in place of gosu in `examples/full/postgres`. These make the image depend on what
-     Alpine's mirror serves at build time, so the recipe's digest no longer decides the image. The
-     canonical form is a base image whose own build carries the fix: repin its digest and drop the
-     raise. `examples/minimal`'s `ref` postgres and the suites' pinned PG carry the same zlib, with
-     no raise. Checked 2026-11-11: Alpine 3.24's repository serves zlib 1.4-r0 (CVE-2026-4738 fixed,
-     per its security database), but the latest builds of alpine 3.24.4, caddy 2.11.9-alpine,
-     python 3.13-alpine and postgres 18-alpine still ship zlib 1.3.2-r1; postgres 18-alpine's gosu
-     is still 1.19 built with Go 1.24.6.
+     (BusyBox, CVE-2026-140044) in `internal/front/Dockerfile` and `internal/backup/Dockerfile`.
+     These make the image depend on what Alpine's mirror serves at build time, so the recipe's
+     digest no longer decides the image. The canonical form is a base image whose own build
+     carries the fix: repin its digest and drop the raise. Checked 2026-12-15: the latest builds
+     of alpine 3.24.4 and caddy 2.11.9-alpine still ship zlib 1.3.2-r1, OpenSSL 3.5.9 and BusyBox
+     1.37.0-r31; python 3.13-alpine and postgres 18-alpine, on Alpine 3.25.0, carry the fixes (the
+     examples' raises over them are gone).
    - Base images pinned by digest: repin each to its upstream's latest patch build whenever one
      is published, not only when an audit refuses it.
    - Findings with no upstream fix yet, to take once one is released (`make self-audit`
@@ -49,15 +44,19 @@ Cloud alone proven.
      links beside v4, GHSA-mgcc-cww5-fp2q high (v3's last release is affected; v4 4.1.6 is
      fixed); golang.org/x/crypto 0.58.0 in the front, the scanner and the backup runner,
      GO-2026-5932 (its `openpgp` package), fixed in 0.59.0, which Stowage's own binaries carry
-     (checked 2026-12-02: Caddy 2.11.9 is still the latest) — take each upstream's release that requires it.
-   - The audit allowances in `examples/full/audit-allow.yaml` (the OS bundle's containerd,
-     containerd-shim-runc-v2, ctr and runc, until 2027-01-31, each narrowed to its package and
-     binary; every project with the kairos shape and `audit` needs the same): removed once Docker
-     ships fixed builds. govulncheck in binary mode finds the vulnerable symbols in them: they are
-     affected, not only matched by version. Checked 2026-12-15: Docker's containerd.io 2.4.3-1 for
-     Ubuntu 26.04 carries runc v1.5.3 (x/net 0.55.0, Go 1.27.5); runc v1.6.0 (2026-11-27, x/net
-     0.63.0) fixes GO-2026-6612 and the others, but no containerd.io ships it yet; containerd
-     v2.4.3 still requires x/net 0.60.0 (its main 0.63.0), Compose v5.8.1 and its main 0.60.0.
+     (checked 2026-12-15: Caddy 2.11.9, grype 0.122.1 and rclone 1.76.1, the latest, still require
+     0.57.0 or 0.58.0) — take each upstream's release that requires it.
+   - The audit allowance in `examples/full/audit-allow.yaml` (the OS bundle's runc, GO-2026-6612,
+     until 2027-03-31; every project with the kairos shape and `audit` needs the same): removed
+     once Docker ships a fixed build. Docker's containerd.io 2.4.3 builds runc 1.5.3 with
+     golang.org/x/net 0.55.0, but runc compiles x/net's bpf package alone (its vendor/modules.txt),
+     and containerd v2.4.3 none of x/net's html: the scanner matches by version, and the binaries
+     are stripped, so govulncheck cannot judge them. Checked 2026-12-15: containerd's release/2.4
+     pins runc v1.6.0 (x/net 0.63.0), so containerd.io 2.4.4 should clear it; runc's release-1.5
+     stays on x/net 0.55.0; containerd 2.4 and Compose v5.8.1 still require x/net 0.60.0
+     (GO-2026-6860, in a package neither compiles). Caddy's master no longer requires go-jose/v3:
+     its next release clears the front's GHSA-mgcc-cww5-fp2q. Alpine's next 3.24 point release
+     brings BusyBox 1.37.0-r32 to the bases still on r31.
 
    How: `make self-audit` fails on a stale stopgap: an override the release the recipe builds
    already requires at that version or past it, a raise (the recipes' and the examples'
@@ -67,14 +66,16 @@ Cloud alone proven.
    build carrying the package: repin it, then drop the raise), the `apk upgrade` and any module the
    release does not require it leaves to judge, base repins, and the findings with no fix yet.
 
-2. **A Go finding is judged by the code the binary links, not only by its module's version**: at
-   publish, govulncheck in binary mode runs on each Go binary an artifact's SBOM lists, and its
-   result is attached beside the SBOM as a signed OpenVEX attestation (`not_affected`,
-   `vulnerable_code_not_present`, for each finding whose symbols the binary does not hold).
-   `audit` reads it and applies it, its JSON showing the finding with its VEX status, never
-   dropping it; the gate and the allowances then hold only the findings that are affected. A Go
-   binary an upstream pins to an old toolchain on purpose (a base image's helper) otherwise holds
-   dozens of stdlib findings no rebuild will ever clear, though none of their code is linked.
+2. **The release carries the findings its gate accepted**: a release passes its gate with the
+   findings `audit.allow` accepts, but `<short>-stow audit --fail-on <level>` and `stowage audit` on
+   the same release fail on them, with no reason shown: the allow file is the publisher's alone.
+   How: the allow entries in force at ship time (id, artifact, package, path, reason, expires) and
+   the gate's level travel with the release, attested by the release keys beside the SBOMs and
+   VEXes (never in the frozen manifest; an older reader skips it); `audit` marks a matching finding
+   accepted with its reason and expiry, an expired entry accepting no more, leaves it out of
+   `--fail-on` and the counts like a not-affected one (`accepted` in `--json`), and `--fail-on
+   gate` gives the gate's own verdict. Test: a release whose gate accepted a high finding passes
+   `audit --fail-on gate`, shows the reason, and fails once the entry has expired.
 
 ### Networking
 
@@ -98,7 +99,12 @@ Cloud alone proven.
 
 ### Blocked — upstream or accounts
 
-1. **Cloud images on AWS and Azure**: `ship` registers the `cloud_publish` images through
+1. **The scanner's github.com/blakesmith/ar** (unmaintained since 2021): syft requires it, and
+   grype through syft; GO-2026-6905 and GO-2026-7043 are in the scanner's grype (govulncheck finds
+   their code linked), with no fixed version, so no gate counts them. Unblocks when syft replaces
+   the dependency (an issue to file upstream); a fork forced over it is the stopgap if one gates.
+
+2. **Cloud images on AWS and Azure**: `ship` registers the `cloud_publish` images through
    OpenTofu, run for real on Google Cloud only (`STOWAGE_CLOUD_ENV=<file> make e2e-kairos`). Run it
    with the AWS and Azure test accounts once they exist, and fix what they find. Azure, known:
    its probe takes an image of the name whatever its provisioning state (its resource list gives
@@ -106,30 +112,30 @@ Cloud alone proven.
    (`azurerm_storage_blob` refuses an existing blob): check both there, and that the service
    principal needs *Storage Blob Data Contributor* on the storage account (blobs are written with
    Entra ID).
-2. **Scaleway, run for real**: `cloud_publish: [scaleway]` is written against `scaleway/scaleway`
+3. **Scaleway, run for real**: `cloud_publish: [scaleway]` is written against `scaleway/scaleway`
    2.91.0 and checked against its schema, not yet run on Scaleway (`STOWAGE_CLOUD_ENV=<file> make
    e2e-kairos`, then a VM from the provider's Scaleway example). Check there: the import takes the
    compressed qcow2 (`qemu-img -c`), a tag holding the description's spaces and colon is accepted
    and filtered on, the 5 GB single PUT holds the disk, and the bundle's `scaleway` datasource reads
    the `cloud-init` user data at first boot (its source port below 1024).
-3. **OVHcloud**: the same for OVHcloud Public Cloud (OpenStack): a `vm seed` platform and
+4. **OVHcloud**: the same for OVHcloud Public Cloud (OpenStack): a `vm seed` platform and
    `cloud_publish` (the disk uploaded as a Glance image of the project, `ovh/ovh` and/or
    `terraform-provider-openstack/openstack`, whichever the latest official docs make canonical).
    Before writing the registration's module, read the latest provider's official docs and its
    schema, and pin that release.
-4. **The darwin installer, run on a real Mac**: needs Mac hardware (arm64, and amd64 if one is at
+5. **The darwin installer, run on a real Mac**: needs Mac hardware (arm64, and amd64 if one is at
    hand). The darwin images of the installer index are Go's ad-hoc linker-signed Mach-O with the
    payload appended after the code signature's range, checked by structure alone. Run `script`,
    `describe --json` and a `k8s` verb from each; if macOS refuses one (killed, `Code Signature
    Invalid`), re-sign it ad hoc after the payload is appended (the code directory's code limit
    covering it, as Go's `cmd/internal/codesign` writes one), and add that run to the proof.
-5. **`vm truenas import-image|seed` back to the TrueNAS provider**: the TrueNAS example's
+6. **`vm truenas import-image|seed` back to the TrueNAS provider**: the TrueNAS example's
    `local-exec` steps run them because `truenas/truenas` (1.9.3, checked 2026-11-25) cannot put a
    file on the host (its issue #55, `truenas_filesystem_file`, open: no API deletes a file, and an
    HTTP `/_upload/` transport is needed) or write a disk image into a zvol (`vm.device.convert`; no
    issue found). Each goes once the provider covers it: drop the verb and its step from the
    example, and `internal/truenas` with the last.
-6. **Post-quantum signatures (ML-DSA, FIPS 204) once Sigstore signs with them; checked at each
+7. **Post-quantum signatures (ML-DSA, FIPS 204) once Sigstore signs with them; checked at each
    release.** Every signature of the stack is classic today: the release checksums of Stowage and
    stowage-deploy (keyless, ECDSA P-384 with SHA-384), the module's package (keyless, P-256: `cosign
    sign` takes no algorithm) and a project's releases (`signing: cosign-key`, P-256 to P-521, checked
@@ -139,18 +145,18 @@ Cloud alone proven.
    they sign and verify it, add it beside today's signature, by the rule above: an ML-DSA (or hybrid)
    publisher key that `signing` accepts and the verifier checks, the release workflows signing with it
    too, every existing key and signature still accepted.
-7. **`vm vsphere power` removed once the provider's native power is proven on a live vCenter**:
+8. **`vm vsphere power` removed once the provider's native power is proven on a live vCenter**:
    `vmware/vsphere` (2.18.0, checked 2026-12-08) keeps a VM on — `power_state` is read alone, its
    update powers the VM on (its issue #2709, power operations, open) — so the OpenTofu provider's
    `stowage_vm_power` powers it natively from provider 0.17.0, with no installer. The verb, its
    capability `vsphere-power` and `internal/vsphere` go once a vCenter (7.0 Update 2 or later) is at
    hand: both are proven against a fake of the API's OpenAPI description alone, and a live run
    checks the privileges, a real guest's shutdown time, and DRS or HA powering on a VM powered off.
-8. **Hybrid ML-DSA SSH host keys.** `x/crypto/ssh` (v0.59) has the pure `ssh-mldsa-44/65/87`
+9. **Hybrid ML-DSA SSH host keys.** `x/crypto/ssh` (v0.59) has the pure `ssh-mldsa-44/65/87`
    (behind a go1.27 build tag) but not OpenSSH 10.6's hybrid `ssh-mldsa44-ed25519`. Pure ML-DSA
    is not enough where a hybrid is required. The VM's OpenSSH must also be 10.6 or later. At each
    release, check `x/crypto` for the hybrid names and Kairos for its OpenSSH version.
-9. **The front's NIST hybrid groups (`SecP256r1MLKEM768`, `SecP384r1MLKEM1024`).** Caddy's
+10. **The front's NIST hybrid groups (`SecP256r1MLKEM768`, `SecP384r1MLKEM1024`).** Caddy's
    `curves` refuses the names. At each release, check the latest Caddy, then add them beside
    `x25519mlkem768`, by the rule above.
 

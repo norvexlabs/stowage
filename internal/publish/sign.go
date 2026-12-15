@@ -51,6 +51,11 @@ type Signer interface {
 	// Attestation is d's SBOM attested by a trusted key; an error wrapping ErrNoAttestation when
 	// it carries none, any other when it could not tell.
 	Attestation(ctx context.Context, d name.Digest) ([]byte, error)
+	// AttestVEX attaches doc, d's VEX (OpenVEX), as an attestation by each signing key.
+	AttestVEX(ctx context.Context, d name.Digest, doc []byte) error
+	// VEX is the newest VEX of d a trusted key attested; an error wrapping ErrNoAttestation when
+	// it carries none, any other when it could not tell.
+	VEX(ctx context.Context, d name.Digest) ([]byte, error)
 }
 
 // ErrNoAttestation is the answer "no SBOM attested by a trusted key".
@@ -347,18 +352,42 @@ func (s *CosignSigner) Verify(ctx context.Context, d name.Digest) error {
 // Attest implements Signer: `cosign attest` by each key, the document in a private file of the
 // call's.
 func (s *CosignSigner) Attest(ctx context.Context, d name.Digest, doc []byte, keys []int) error {
+	return s.attest(ctx, d, doc, keys, sbom.CosignType, "sbom.spdx.json")
+}
+
+// AttestVEX implements Signer, as Attest by every signing key.
+func (s *CosignSigner) AttestVEX(ctx context.Context, d name.Digest, doc []byte) error {
+	keys := make([]int, len(s.Keys))
+	for i := range keys {
+		keys[i] = i
+	}
+	return s.attest(ctx, d, doc, keys, sbom.VEXCosignType, "vex.openvex.json")
+}
+
+// VEX implements Signer, in-process.
+func (s *CosignSigner) VEX(ctx context.Context, d name.Digest) ([]byte, error) {
+	r, ok := s.Reader.(sigverify.AttestationRegistry)
+	if !ok {
+		return nil, errors.New("signing: the registry reader cannot read attestations")
+	}
+	return s.verifier.Attestation(ctx, r, d, sbom.VEXPredicateType)
+}
+
+// attest is `cosign attest --type typ` of doc on d by the keys at the indices keys, the document
+// in a private file of the call's, named file.
+func (s *CosignSigner) attest(ctx context.Context, d name.Digest, doc []byte, keys []int, typ, file string) error {
 	if len(s.Keys) == 0 {
 		return errors.New("signing: no private key (a read-only command cannot attest)")
 	}
 	if err := os.MkdirAll(s.WorkDir, 0o700); err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp(s.WorkDir, "sbom-")
+	dir, err := os.MkdirTemp(s.WorkDir, "attest-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	pred := filepath.Join(dir, "sbom.spdx.json")
+	pred := filepath.Join(dir, file)
 	if err := os.WriteFile(pred, doc, 0o600); err != nil {
 		return err
 	}
@@ -367,7 +396,7 @@ func (s *CosignSigner) Attest(ctx context.Context, d name.Digest, doc []byte, ke
 	}
 	for _, i := range keys {
 		k := s.Keys[i]
-		args := []string{"--key", k, "--type", sbom.CosignType, "--predicate", pred, "--tlog-upload=false", "--use-signing-config=false", "--yes", d.String()}
+		args := []string{"--key", k, "--type", typ, "--predicate", pred, "--tlog-upload=false", "--use-signing-config=false", "--yes", d.String()}
 		if registry.Loopback(hostname(s.Registry.RegistryStr())) {
 			args = append([]string{"--allow-http-registry"}, args...)
 		}
@@ -484,7 +513,8 @@ func (s *CosignSigner) writeDockerConfig(dir string) error {
 	return registry.WriteDockerConfig(dir, s.Registry, c, nil)
 }
 
-// lastLine is cosign's error line: its stderr ends with the error, after warnings.
+// lastLine is a tool's error line (cosign's, govulncheck's): its stderr ends with the error,
+// after warnings.
 func lastLine(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	return strings.TrimSpace(lines[len(lines)-1])

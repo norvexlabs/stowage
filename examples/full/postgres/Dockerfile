@@ -1,7 +1,5 @@
-# The database: PostgreSQL 18 as upstream ships it, its Alpine packages raised to the fixes
-# published when the image is built, and its entrypoint's user switch done by Alpine's su-exec in
-# place of upstream's gosu, a Go binary built with a Go release past its fixes (the release's
-# audit gate refuses a fixable critical). The entrypoint runs `gosu postgres <command>`, which
-# su-exec takes as it is.
-FROM postgres:18-alpine@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395
-RUN apk upgrade --no-cache && apk add --no-cache su-exec && ln -sf /sbin/su-exec /usr/local/bin/gosu
+# The database: PostgreSQL 18 as upstream ships it. Its gosu (the entrypoint's user switch) is
+# built with an old Go release on purpose, and links none of the vulnerable code the findings of
+# that release's standard library name: the release's VEX says so, and the audit gate counts none
+# of them.
+FROM postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58

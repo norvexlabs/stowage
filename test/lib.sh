@@ -498,16 +498,15 @@ if kairos != "1":
     while end < len(lines) and lines[end].startswith("    "):
         end += 1
     del lines[k:end]
-    # Without the kairos shape the release carries no OS bundle: its allowances (artifact os) go
-    # too, as lint refuses an artifact the release cannot carry; the others stay.
+    # Without the kairos shape the release carries no OS bundle: its allowances (artifact os), if
+    # any, go too, as lint refuses an artifact the release cannot carry; the others stay.
     allow = path.rsplit("/", 1)[0] + "/audit-allow.yaml"
     entries = open(allow).read().split("\n- ")
     kept = [entries[0]] + [e for e in entries[1:] if "\n  artifact: os\n" not in e]
-    assert len(kept) < len(entries), "no allowance of the OS bundle in " + allow
     text = "\n- ".join(kept)
     import re
     assert not re.search(r"""["']?artifact["']?\s*:\s*["']?os["']?\s*(#|[,}\n])""", text + "\n"), "an os allowance left in " + allow
-    if len(kept) == 1:
+    if len(kept) == 1 < len(entries):  # every entry went: the file is an empty list
         text = text.rstrip("\n") + "\n[]\n"
     open(allow, "w").write(text)
 open(path, "w").write("\n".join(lines) + "\n")

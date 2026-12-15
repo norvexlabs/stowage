@@ -78,7 +78,7 @@ RUN set -e; f=/usr/lib/dracut/modules.d/70crypt/crypt-generator.sh; \
     grep -qxF '[ -e /etc/crypttab ] || return 0' "$f"; \
     [ "$(grep -cw return "$f")" = 3 ]; \
     sed -i 's/\breturn \([0-9]\)$/exit \1/' "$f"; \
-    if grep -qw return "$f"; then echo "shapes.kairos.kairos_init: its $f keeps a return outside a function: use kairos-init v4.8.0" >&2; exit 1; fi; \
+    if grep -qw return "$f"; then echo "shapes.kairos.kairos_init: its $f keeps a return outside a function: use kairos-init v4.9.3" >&2; exit 1; fi; \
     sh -n "$f"
 
 # kairos-init checks first that the system can become a Kairos system; the build fails on any
@@ -108,7 +108,7 @@ RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \
     rc=0; out="$(/kairos-init check -s init --skip-step cisHardening --quiet 2>&1)" || rc=$?; \
     fails="$(printf '%s\n' "$out" | grep -E '^  fail  ' || true)"; \
     case "$rc:$fails" in "0:"|"1:  fail  mount.nfs is missing (NFS)") ;; \
-        *) printf '%s\n' "$out" >&2; fail "shapes.kairos.kairos_init: its check refuses this system (exit $rc): $fails: use kairos-init v4.8.0";; esac; \
+        *) printf '%s\n' "$out" >&2; fail "shapes.kairos.kairos_init: its check refuses this system (exit $rc): $fails: use kairos-init v4.9.3";; esac; \
     /kairos-init -s init --skip-check --skip-step cisHardening,kairosRelease -v 0.0.0; \
     grep -qx 'AllowTcpForwarding no' /etc/ssh/sshd_config.d/05-kairos-hardening.conf \
         || fail "kairos-init wrote no SSH hardening drop-in (/etc/ssh/sshd_config.d/05-kairos-hardening.conf with AllowTcpForwarding no)"; \
@@ -136,7 +136,7 @@ RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \
     n=$(find /lib/modules/ -name '*.ko*' | wc -l); \
     [ "$n" -ge 100 ] || fail "only $n kernel modules after the reinstall"
 
-# The kairos-init files the bundle edits or relies on, each as kairos-init v4.8.0 writes it, from
+# The kairos-init files the bundle edits or relies on, each as kairos-init v4.9.3 writes it, from
 # the files it embeds, whatever the base (internal/kairos/testdata holds them, and a test the sums):
 # the build fails, naming the file, when one differs, before any step below edits it.
 #   /etc/cos/grub.cfg: the entries' ids (cos, fallback, recovery), the fallback's
@@ -165,7 +165,7 @@ RUN set -e; for p in \
         b64780f4a4bb0f21697de71af998afae73b42756fdfe4deda27b18a091b75e3d:/system/oem/08_ssh.yaml \
         91ba056a617f39e0bb70ffb638bf1004318b413f5d36595eec5d90200c25b321:/system/oem/09_systemd_services.yaml; do \
         echo "${p%%:*}  ${p#*:}" | sha256sum -c --status - || \
-            { echo "shapes.kairos.kairos_init: its ${p#*:} is not the one this stowage relies on: use kairos-init v4.8.0" >&2; exit 1; }; done
+            { echo "shapes.kairos.kairos_init: its ${p#*:} is not the one this stowage relies on: use kairos-init v4.9.3" >&2; exit 1; }; done
 
 # The initrd's network is dropped at switch-root (files/usr/lib/systemd/network): the build fails
 # when the initrd the init stage built does not carry dracut's default network, the hook that
@@ -180,7 +180,7 @@ RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \
         awk -v f="$f" '{sub(/ -> .*$/, "")} $NF == f {found = 1} END {exit !found}' /tmp/initrd.lst || fail "the initrd does not carry $f: the drop-in dropping the initrd's network at switch-root extends nothing"; done; \
     lsinitrd -f var/lib/dracut/hooks/cmdline/99-networkd-config.sh /boot/initrd | grep -q '/run/systemd/network/zzzz-dracut-default\.network' \
         || fail "the initrd's network hook no longer installs its default network as zzzz-dracut-default.network, which the drop-in extends"; \
-    ! awk '{sub(/ -> .*$/, "")} $NF == "etc/kairos-release" {found = 1} END {exit !found}' /tmp/initrd.lst || fail "shapes.kairos.kairos_init: the initrd carries etc/kairos-release, whose version the release step writes after it: use kairos-init v4.8.0"; \
+    ! awk '{sub(/ -> .*$/, "")} $NF == "etc/kairos-release" {found = 1} END {exit !found}' /tmp/initrd.lst || fail "shapes.kairos.kairos_init: the initrd carries etc/kairos-release, whose version the release step writes after it: use kairos-init v4.9.3"; \
     for f in usr/bin/immucore usr/lib/systemd/system/systemd-fsck-root.service.d/50-{{.Name}}-immucore.conf; do \
         awk -v f="$f" '{sub(/ -> .*$/, "")} $NF == f {found = 1} END {exit !found}' /tmp/initrd.lst || fail "the initrd does not carry $f: the system image's check is no longer immucore's alone"; done; \
     rm /tmp/initrd.lst
@@ -294,7 +294,7 @@ RUN set -e; f=/etc/cos/bootargs.cfg; \
 RUN set -e; f=/system/oem/09_systemd_services.yaml; \
     grep -qxF '        net.core.rmem_max: 7500000' "$f"; \
     sed -i '/^        net\.core\.rmem_max: 7500000$/d' "$f"; \
-    if grep -q 'rmem_max' "$f"; then echo "shapes.kairos.kairos_init: its $f sets rmem_max elsewhere: use kairos-init v4.8.0" >&2; exit 1; fi; \
+    if grep -q 'rmem_max' "$f"; then echo "shapes.kairos.kairos_init: its $f sets rmem_max elsewhere: use kairos-init v4.9.3" >&2; exit 1; fi; \
     grep -qF 'vm.max_map_count: 262144' "$f"
 
 # The same stage enables iscsid, which the purge of open-iscsi removed (unless host.packages
@@ -312,15 +312,15 @@ RUN set -e; f=/system/oem/09_systemd_services.yaml; \
 # build fails when the list no longer reads as expected.
 RUN set -e; f=/system/oem/00_datasource.yaml; \
     [ "$(grep -cE '^ +providers: \[.*\]$' "$f")" = 1 ]; \
-    if grep -q scaleway "$f"; then echo "shapes.kairos.kairos_init: its $f names scaleway already: use kairos-init v4.8.0" >&2; exit 1; fi; \
-    if ! grep -qF '"packet", ' "$f"; then echo "shapes.kairos.kairos_init: its $f names no packet provider: use kairos-init v4.8.0" >&2; exit 1; fi; \
+    if grep -q scaleway "$f"; then echo "shapes.kairos.kairos_init: its $f names scaleway already: use kairos-init v4.9.3" >&2; exit 1; fi; \
+    if ! grep -qF '"packet", ' "$f"; then echo "shapes.kairos.kairos_init: its $f names no packet provider: use kairos-init v4.9.3" >&2; exit 1; fi; \
     sed -i -E 's/^( +providers: \[.*)\]$/\1, "scaleway"]/; s/"packet", //' "$f"; \
     grep -qE '^ +providers: \[.*"maas", "scaleway"\]$' "$f"; ! grep -q packet "$f"
 
 # Kairos's sysext stage enables systemd-sysext and systemd-confext at every boot, which merge any
 # extension image found on the disk over /usr and /etc: a way to change the system outside the OS
 # bundle, its digest and its A/B rollback, which the bundle never uses. Its enabling steps (the
-# file's last 18 lines in kairos-init v4.8.0, by their sha256) go, and the booted system's units
+# file's last 18 lines in kairos-init v4.9.3, by their sha256) go, and the booted system's units
 # (every systemd-sysext and systemd-confext unit of its systemd, and systemd-sysext and
 # systemd-confext's .service, .socket and @.service whether or not this systemd ships them) are
 # masked in /usr, which leaves with the image: a
@@ -332,9 +332,9 @@ RUN set -e; f=/system/oem/99_sysext.yaml; \
     n="$(grep -n '^    # systemd ships systemd-sysext.service from v248 and$' "$f" | cut -d: -f1)"; \
     [ "$(printf '%s\n' "$n" | wc -l)" = 1 ] && [ -n "$n" ] && [ "$(($(wc -l < "$f") - n + 1))" = 18 ] && \
         [ "$(tail -n +"$n" "$f" | sha256sum | cut -d' ' -f1)" = 6e0d2e85158d5235cf3163f525fa333f3cf613abf32236aaa12091863bbc77ce ] || \
-        { echo "shapes.kairos.kairos_init: its $f does not end with the steps enabling systemd-sysext and systemd-confext the bundle removes: use kairos-init v4.8.0" >&2; exit 1; }; \
+        { echo "shapes.kairos.kairos_init: its $f does not end with the steps enabling systemd-sysext and systemd-confext the bundle removes: use kairos-init v4.9.3" >&2; exit 1; }; \
     head -n "$((n - 1))" "$f" > "$f.new"; cat "$f.new" > "$f"; rm "$f.new"; \
-    if grep -qE '^ +(systemctl|enable):' "$f"; then echo "shapes.kairos.kairos_init: its $f enables a unit before the steps the bundle removes: use kairos-init v4.8.0" >&2; exit 1; fi; \
+    if grep -qE '^ +(systemctl|enable):' "$f"; then echo "shapes.kairos.kairos_init: its $f enables a unit before the steps the bundle removes: use kairos-init v4.9.3" >&2; exit 1; fi; \
     units="systemd-sysext.service systemd-sysext.socket systemd-sysext@.service systemd-confext.service systemd-confext.socket systemd-confext@.service"; \
     for p in /usr/lib/systemd/system/systemd-sysext* /usr/lib/systemd/system/systemd-confext*; do \
         [ -e "$p" ] || [ -L "$p" ] || continue; [ ! -d "$p" ] || continue; u="${p##*/}"; \
@@ -342,7 +342,7 @@ RUN set -e; f=/system/oem/99_sysext.yaml; \
     for u in $units; do ln -sfn /dev/null "/usr/lib/systemd/system/$u"; done; \
     for u in $units; do [ "$(systemctl is-enabled "$u" 2>/dev/null || true)" = masked ] || \
         { o="$(ls -d /etc/systemd/system/"$u" /etc/systemd/system.control/"$u" /run/systemd/system/"$u" /usr/local/lib/systemd/system/"$u" 2>/dev/null | tr '\n' ' ')"; \
-          echo "$u is not masked ($(systemctl is-enabled "$u" 2>&1)): ${o:-no file }overrides /usr/lib's mask, of the package(s) $(for x in $o; do dpkg -S "$x" 2>/dev/null | cut -d: -f1; done | sort -u | tr '\n' ' ')(none: written by a build step); host.packages, the base or a kairos-init other than v4.8.0 brings it" >&2; exit 1; }; done
+          echo "$u is not masked ($(systemctl is-enabled "$u" 2>&1)): ${o:-no file }overrides /usr/lib's mask, of the package(s) $(for x in $o; do dpkg -S "$x" 2>/dev/null | cut -d: -f1; done | sort -u | tr '\n' ' ')(none: written by a build step); host.packages, the base or a kairos-init other than v4.9.3 brings it" >&2; exit 1; }; done
 
 # The locale every login's PAM reads: Ubuntu's /etc/default/locale is a link to /etc/locale.conf,
 # which the base image lacks, so each SSH session and sudo would log the missing file. The build
@@ -371,7 +371,7 @@ RUN set -e; f=/system/oem/08_grub.yaml; \
 # The build fails when a package of the bundle's own boot or a declared one is not installed, a
 # timer is not masked, or grub2-editenv (kairos-init's link to GRUB's), which the health gate
 # writes the boot assessment with, is not there.
-RUN set -e; command -v grub2-editenv >/dev/null || { echo "the OS bundle has no grub2-editenv, which the health gate writes the boot assessment with: use kairos-init v4.8.0" >&2; exit 1; }; \
+RUN set -e; command -v grub2-editenv >/dev/null || { echo "the OS bundle has no grub2-editenv, which the health gate writes the boot assessment with: use kairos-init v4.9.3" >&2; exit 1; }; \
     for p in{{range .Own}} {{.}}{{end}}; do \
         dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null | grep -q '^ii' || { echo "the OS bundle lacks $p, a package of its own" >&2; exit 1; }; done; \
 {{- range $n, $_ := .Packages}}
@@ -390,7 +390,7 @@ RUN set -e; command -v grub2-editenv >/dev/null || { echo "the OS bundle has no 
 # record or resolves no step or another step than the one writing kairos-release (a kairos-init
 # whose init stage has a step the skips miss: the record's steps are the items of its init list),
 # or when the version it writes does not start with the release's numbers (leading zeros dropped).
-RUN set -e; fail() { echo "shapes.kairos.kairos_init: $*: use kairos-init v4.8.0" >&2; exit 1; }; \
+RUN set -e; fail() { echo "shapes.kairos.kairos_init: $*: use kairos-init v4.9.3" >&2; exit 1; }; \
     r=/etc/kairos/kairos-init-init-stage.yaml; \
     [ -f "$r" ] || fail "its init stage wrote no $r"; \
     [ ! -e /etc/kairos-release ] || fail "its init stage wrote /etc/kairos-release, which its kairosRelease step alone writes"; \

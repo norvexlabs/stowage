@@ -3,6 +3,45 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.66.0]
+
+### Added
+
+- `audit` and the audit gate judge a Go program's finding by the code the program links, not
+  only by its module's version: `ship` and `promote` run govulncheck on each Go program a signed
+  release's artifacts carry and attest what it finds as an OpenVEX document beside the SBOM, by
+  the release keys. A finding whose vulnerable functions the program does not hold is shown as
+  `not affected: code not linked` (`vex` in `--json`), is never counted by the gate and needs no
+  allowance; installs read the same document from their registry or mirror, offline. The
+  judgement is made again at every ship, so a vulnerability published later is judged then;
+  `STOWAGE_GOVULN_DB` names a mirror of the Go vulnerability database.
+- Every program Stowage builds (`stowage`, its installers, the front's Caddy, the backup runner's
+  rclone, the scanner's grype) keeps its symbol table, a little larger, so govulncheck judges the
+  code it links. A program without one (a stripped third-party binary) is not judged: its
+  findings count as before.
+- Stowage's own release gate judges its programs the same way (the front, the backup runner, the
+  scanner, `stowage` and `stowage-install`): each component it ships passes the gate a project's
+  release passes, VEX included.
+- Each finding says whether a fix is published, none is yet, or its maintainer declines one
+  (`fix_state` in `--json`; `no fix yet` / `won't fix`), and the summary counts each apart, with
+  the findings the VEX says are not affected.
+
+### Changed
+
+- An operating system package (a deb, an apk) is one finding, with no file: `audit --json`
+  listed it once per file of the package's metadata, up to a dozen times. An allowance naming
+  one of those files no longer matches (the gate's note says so): drop its `path`.
+- The scanners move to syft 1.57.2 (a dpkg package listed twice reported once) and grype
+  0.122.1; the backup runner to rclone 1.76.1 (pkg/sftp past GO-2026-7077); the front takes
+  go-chi 5.5.0 (GO-2026-6824) over Caddy 2.11.9's; every recipe golang.org/x/net 0.65.0.
+- The examples drop their stopgaps over their bases: the Python images move to python
+  3.13-alpine on Alpine 3.25 (its zlib, OpenSSL and BusyBox fixed, no package raised), and
+  `examples/full`'s database is upstream's postgres 18-alpine as it is (its gosu judged not
+  affected by the VEX, no swap for su-exec, no `apk upgrade`).
+- The OS bundle moves to Kairos 4.9.3 (its tools built with Go 1.27.5 and golang.org/x/net
+  0.64.0). Its SSH server offers AES-256 ciphers alone (AES-128 dropped): a client restricted to
+  AES-128 no longer connects to a VM.
+
 ## [0.65.0] - 2026-12-15
 
 ### Added

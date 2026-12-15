@@ -90,7 +90,10 @@ type Publisher struct {
 	// Scan scans a release's SBOMs for the audit gate (spec audit) before a channel points at it;
 	// it is required then. AuditOverride, when set, is the publisher's reason to publish past a
 	// finding the gate refuses: recorded on the release manifest it writes (AuditOverrideAnnotation).
-	Scan           *sbom.Scanner
+	Scan *sbom.Scanner
+	// VEX judges the Go binaries a signed release's artifacts carry, for the VEX each ship and
+	// promotion attests beside their SBOMs (nil: none is made).
+	VEX            VEXJudge
 	AuditOverride  string
 	StowageVersion string
 	// Installer is the installer executable per platform every release's installer image is made
@@ -429,10 +432,17 @@ func (p *Publisher) auditPolicy() (*sbom.Policy, error) {
 // accepted only when one is recorded on it already, which stands; another reason is recorded on a
 // new revision.
 func (p *Publisher) auditGate(ctx context.Context, m *release.Manifest, policy *sbom.Policy, unchanged *Ref) (string, error) {
+	judged, err := p.ensureVEX(ctx, m.Artifacts)
+	if err != nil {
+		return "", err
+	}
 	if policy == nil {
 		return "", nil
 	}
 	tag := m.Tag
+	// The gate applies the VEX this ship judged, never one attested before it: what could not be
+	// judged now counts.
+	judgedVEX := func(_ context.Context, d name.Digest) ([]byte, error) { return judged[d.String()], nil }
 	all, err := p.auditTargets(ctx, m.Artifacts)
 	if err != nil {
 		return "", err
@@ -443,7 +453,7 @@ func (p *Publisher) auditGate(ctx context.Context, m *release.Manifest, policy *
 			targets = append(targets, t)
 		}
 	}
-	rep, err := sbom.Audit(ctx, p.attestation, *p.Scan, targets, p.logf)
+	rep, err := sbom.Audit(ctx, p.attestation, judgedVEX, *p.Scan, targets, p.logf)
 	if err != nil {
 		return "", err
 	}

@@ -6,13 +6,18 @@
 # Caddy, the plugins and the modules raised past a published vulnerability by version.
 # Never Caddy 2.11.6: it cuts the response to any request that carries a body at 60 s.
 # Caddy is cross-compiled on the publisher's own platform, never under emulation.
-FROM --platform=$BUILDPLATFORM caddy:2.11.9-builder@sha256:8e55b867a920d1aa86d7889e73a4e06740443d6d8d7c85580f648af860c6169c AS builder
+FROM --platform=$BUILDPLATFORM caddy:2.11.9-builder@sha256:409a9e515de42fb07fda78ac23b0c37f75d6a039858c399cad3de5c1c97eeeeb AS builder
 ARG TARGETOS TARGETARCH
 # The builder's tag names no Go: its Go is checked, the one the other recipes' bases name.
 RUN go version | awk '$3 != "go1.27.5" { print "the Caddy builder has " $3 ", not go1.27.5: pin a builder digest built with it"; bad = 1 } END { exit bad }'
-RUN GOOS=$TARGETOS GOARCH=$TARGETARCH xcaddy build v2.11.9 --with github.com/caddy-dns/cloudflare@v0.2.4 --with github.com/mholt/caddy-l4@v0.1.2 \
-      --replace golang.org/x/net=golang.org/x/net@v0.64.0 --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@v4.1.7 \
-      --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.2
+# Built with xcaddy's default flags but -s, which strips the symbol table govulncheck tells the
+# code Caddy links by (a stripped binary is judged affected by every vulnerability of its modules);
+# its tags are kept, checked below.
+RUN XCADDY_GO_BUILD_FLAGS="-ldflags '-w' -trimpath -tags nobadger,nomysql,nopgx" GOOS=$TARGETOS GOARCH=$TARGETARCH xcaddy build v2.11.9 --with github.com/caddy-dns/cloudflare@v0.2.4 --with github.com/mholt/caddy-l4@v0.1.2 \
+      --replace golang.org/x/net=golang.org/x/net@v0.65.0 --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@v4.1.7 \
+      --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.2 --replace github.com/go-chi/chi/v5=github.com/go-chi/chi/v5@v5.5.0
+RUN go tool nm /usr/bin/caddy > /dev/null || { echo "caddy has no symbol table: govulncheck cannot judge it" >&2; exit 1; }; \
+    go version -m /usr/bin/caddy | grep -q -- '-tags=nobadger,nomysql,nopgx' || { echo "caddy is built without xcaddy's tags (nobadger,nomysql,nopgx)" >&2; exit 1; }
 # A --replace raises a module past what Caddy requires, never lowers it: one Caddy now requires at
 # or past its version is dropped, as it holds Caddy back (go version -m: a `dep` line's version is
 # what the build asked for, the `=>` line under it the replacement's).
@@ -29,7 +34,7 @@ RUN go version -m /usr/bin/caddy | awk 'function n(v, i) { sub(/^v/, "", v); spl
 # busybox-binsh, ssl_client) past CVE-2026-140044, which the pinned base does not carry. Its data and
 # configuration directories are that user's (65532, the installer's FrontUID), so a volume made
 # on them is too; the binary carries no file capability.
-FROM caddy:2.11.9-alpine@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee AS image
+FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS image
 COPY --from=builder /usr/bin/caddy /usr/bin/caddy
 # No file capability on the binary (the base sets cap_net_bind_service, which the bounding set of a
 # front with every capability dropped cannot grant, so the kernel would refuse its exec): taken off

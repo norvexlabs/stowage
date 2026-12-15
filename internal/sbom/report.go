@@ -63,9 +63,18 @@ type Finding struct {
 	Version  string   `json:"version"`
 	Type     string   `json:"type"`
 	Fixed    []string `json:"fixed_in,omitempty"`
+	// State is the vulnerability database's word on a fix (FixStates): "fixed" (Fixed names the
+	// versions), "not-fixed" (none published yet), "wont-fix" (the maintainer declines one) or
+	// "unknown".
+	State string `json:"fix_state"`
 	// Path is the file the SBOM says the package was found in (a Go module's binary), when it
-	// says: a package found in several files is a finding per file.
+	// says: a package found in several files is a finding per file. An OS package database's
+	// package (a deb, an apk) has none: it is one finding.
 	Path string `json:"path,omitempty"`
+	// VEX is what the artifact's VEX says of a Go module's finding in Path (ApplyVEX): affected,
+	// or not affected because the binary does not link its vulnerable code; absent when it says
+	// nothing of it.
+	VEX *VEX `json:"vex,omitempty"`
 }
 
 func sortFindings(f []Finding) {
@@ -109,13 +118,21 @@ type Report struct {
 	Subjects []Subject `json:"subjects"`
 }
 
-// Counts are the distinct findings by severity: one in several artifacts (a bundle and its disks
-// share their SBOM) counts once.
+// Counts are the distinct findings by severity, but those the artifact's VEX says are not
+// affected: one in several artifacts (a bundle and its disks share their SBOM) counts once.
 func (r Report) Counts() map[Severity]int {
+	return r.count(func(f Finding) bool { return !f.NotAffected() })
+}
+
+// count is Counts of the findings keep holds.
+func (r Report) count(keep func(Finding) bool) map[Severity]int {
 	n := map[Severity]int{}
 	seen := map[[4]string]bool{}
 	for _, s := range r.Subjects {
 		for _, f := range s.Findings {
+			if !keep(f) {
+				continue
+			}
 			k := [4]string{f.ID, f.Package, f.Version, f.Type}
 			if !seen[k] {
 				seen[k] = true
@@ -127,14 +144,14 @@ func (r Report) Counts() map[Severity]int {
 }
 
 // Failed: a subject could not be audited (no SBOM by a trusted key, or no scan), or a finding is
-// at or above min (when on).
+// at or above min (when on) that the artifact's VEX does not say is not affected.
 func (r Report) Failed(min Severity, on bool) bool {
 	for _, s := range r.Subjects {
 		if s.Error != "" {
 			return true
 		}
 		for _, f := range s.Findings {
-			if on && f.Severity >= min {
+			if on && f.Severity >= min && !f.NotAffected() {
 				return true
 			}
 		}
@@ -198,11 +215,7 @@ func (r Report) Print(w io.Writer) error {
 		return cmp.Or(cmp.Compare(b.f.Severity, a.f.Severity), cmp.Compare(a.subject, b.subject), cmp.Compare(a.f.ID, b.f.ID))
 	})
 	for _, x := range rows {
-		fixed := "no fix"
-		if len(x.f.Fixed) > 0 {
-			fixed = "fixed in " + strings.Join(x.f.Fixed, ", ")
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s %s (%s)%s\t%s\n", x.f.Severity, x.subject, x.f.ID, x.f.Package, x.f.Version, x.f.Type, inText(x.f), fixed)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s %s (%s)%s\t%s%s\n", x.f.Severity, x.subject, x.f.ID, x.f.Package, x.f.Version, x.f.Type, inText(x.f), fixText(x.f), vexText(x.f))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -212,7 +225,9 @@ func (r Report) Print(w io.Writer) error {
 		return err
 	}
 	// Who fixes what: the project's images, or what Stowage supplies; each side's counts split
-	// between the findings a published version fixes and those none does yet.
+	// between the findings a published version fixes, those none does yet, those whose
+	// maintainer declines a fix, and those the artifact's VEX says are not affected (their binary
+	// does not link the vulnerable code), which the first three leave out.
 	for _, side := range []struct{ owner, label string }{{"project", "the project's"}, {"stowage", "Stowage's"}} {
 		var sub Report
 		for _, s := range r.Subjects {
@@ -220,29 +235,25 @@ func (r Report) Print(w io.Writer) error {
 				sub.Subjects = append(sub.Subjects, s)
 			}
 		}
-		fix, nofix := sub.split()
-		if _, err := fmt.Fprintf(w, "  %s: fixable %s; no fix %s\n", side.label, countText(fix.Counts()), countText(nofix.Counts())); err != nil {
+		fix := sub.only(func(f Finding) bool { return !f.NotAffected() && f.Fixable() })
+		yet := sub.only(func(f Finding) bool { return !f.NotAffected() && !f.Fixable() && f.State != "wont-fix" })
+		wont := sub.only(func(f Finding) bool { return !f.NotAffected() && !f.Fixable() && f.State == "wont-fix" })
+		if _, err := fmt.Fprintf(w, "  %s: fixable %s; no fix yet %s; won't fix %s; not affected (code not linked) %s\n", side.label,
+			countText(fix.Counts()), countText(yet.Counts()), countText(wont.Counts()), countText(sub.count(Finding.NotAffected))); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// split is r's findings, as two reports: those with a fixed version, and those without.
-func (r Report) split() (fixable, nofix Report) {
+// only is r with the findings keep holds alone.
+func (r Report) only(keep func(Finding) bool) Report {
+	var out Report
 	for _, s := range r.Subjects {
-		a, b := s, s
-		a.Findings, b.Findings = nil, nil
-		for _, f := range s.Findings {
-			if f.Fixable() {
-				a.Findings = append(a.Findings, f)
-			} else {
-				b.Findings = append(b.Findings, f)
-			}
-		}
-		fixable.Subjects, nofix.Subjects = append(fixable.Subjects, a), append(nofix.Subjects, b)
+		s.Findings = slices.DeleteFunc(slices.Clone(s.Findings), func(f Finding) bool { return !keep(f) })
+		out.Subjects = append(out.Subjects, s)
 	}
-	return fixable, nofix
+	return out
 }
 
 // countText is counts by severity, highest first, or "none".
@@ -274,6 +285,42 @@ func Owner(subject string) string {
 
 // Fixable: a fixed version of the package is published.
 func (f Finding) Fixable() bool { return len(f.Fixed) > 0 }
+
+// FixStates are the words a finding's State takes, the most hopeful first: when two matches of
+// one finding disagree, the first wins (a fix one source knows of is never hidden by another's
+// refusal).
+var FixStates = []string{"fixed", "not-fixed", "wont-fix", "unknown"}
+
+// fixState is grype's fix state as a FixStates word: another, or none, is "unknown".
+func fixState(s string) string {
+	if s = strings.ToLower(s); slices.Contains(FixStates, s) {
+		return s
+	}
+	return "unknown"
+}
+
+// fixText says a finding's fix for people: the versions that fix it, "won't fix" when its
+// maintainer declines one, else "no fix yet".
+func fixText(f Finding) string {
+	switch {
+	case f.Fixable():
+		return "fixed in " + strings.Join(f.Fixed, ", ")
+	case f.State == "wont-fix":
+		return "won't fix"
+	}
+	return "no fix yet"
+}
+
+// vexText says what the artifact's VEX says of a finding, when it says.
+func vexText(f Finding) string {
+	switch {
+	case f.NotAffected():
+		return "; not affected: code not linked"
+	case f.VEX != nil && f.VEX.Status == VEXAffected:
+		return "; affected: code linked"
+	}
+	return ""
+}
 
 // inText names the file a finding's package was found in, when the SBOM says.
 func inText(f Finding) string {

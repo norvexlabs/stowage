@@ -1343,7 +1343,7 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   (owners and privileges kept: the stack's roles exist on every install) as `database.roles.migrate` inside the database service (`docker
   compose exec`: the server's own version), encrypts the dump with age as it streams, to every
   recipient of the settings (any one's private key decrypts it; the VM holds none), and pipes it to
-  the backup runner — rclone 1.76.0, preloaded, run with `docker run --rm --pull never --network host
+  the backup runner — rclone 1.76.1, preloaded, run with `docker run --rm --pull never --network host
   --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add DAC_READ_SEARCH --security-opt
   no-new-privileges:true` (those alone: it reads and writes its configuration, whoever owns it —
   root on the VM, the operator running a Docker install's backup; the runner's shell, which archives and restores volumes, keeps

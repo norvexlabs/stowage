@@ -124,6 +124,17 @@ func attested(c *registry.Client, trust *sigverify.Verifier) sbom.Attested {
 	}
 }
 
+// attestedVEX reads a target's newest VEX attested by a key of trust: nil when it carries none.
+func attestedVEX(c *registry.Client, trust *sigverify.Verifier) sbom.AttestedVEX {
+	return func(ctx context.Context, d name.Digest) ([]byte, error) {
+		doc, err := trust.Attestation(ctx, c, d, sbom.VEXPredicateType)
+		if errors.Is(err, sigverify.ErrNoAttestation) {
+			return nil, nil
+		}
+		return doc, err
+	}
+}
+
 // carried are the release's artifacts that carry an SBOM, less an optional one (the OS bundle, a
 // disk) a mirror does not hold: a mirror carries only the shapes and the disk formats its export
 // named, and what it left out is logged, not read. Any other artifact, and every one in the
@@ -191,7 +202,7 @@ func (in *Installer) Audit(ctx context.Context, o AuditOptions) (*sbom.Report, e
 		cache = filepath.Join(dir, "stowage", "grype")
 	}
 	s := sbom.Scanner{Docker: in.dockerRun, Image: image, Cache: cache, User: fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), DB: o.DB}
-	rep, err := sbom.Audit(ctx, attested(src.c, src.trust), s, targets, in.O.logf)
+	rep, err := sbom.Audit(ctx, attested(src.c, src.trust), attestedVEX(src.c, src.trust), s, targets, in.O.logf)
 	if err != nil {
 		return nil, err
 	}

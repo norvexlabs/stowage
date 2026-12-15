@@ -1,4 +1,4 @@
-# Kairos v4.8.0 (github.com/kairos-io/kairos, tag v4.8.0, commit 2fe1623404ed9f7e1292be9de438e92ba50d8a6e; auroraboot is in it), yip v1.27.1 and auroraboot v4.8.0: what the OS bundle and the VM's host daemon rely on, verbatim.
+# Kairos v4.9.3 (github.com/kairos-io/kairos, tag v4.9.3, commit 83ed4434da8ecf1bf33ef93485961b28d80d8059; auroraboot is in it), yip v1.27.1 and auroraboot v4.9.3: what the OS bundle and the VM's host daemon rely on, verbatim.
 
 ## immucore/internal/utils/mounts.go (the persistent state paths filled at every boot)
 	// This has the --update flag to avoid overwriting newer files in dst.
@@ -136,7 +136,7 @@ func (u *UpgradeAction) runFinalizeStep(upgradeImg *sdkImages.Image) error {
 				"ln -s /usr/bin/grub-editenv /usr/bin/grub2-editenv",
 			},
 
-## yip v1.27.1 pkg/plugins/layout.go (Kairos v4.8.0's go.mod: github.com/mudler/yip v1.27.1)
+## yip v1.27.1 pkg/plugins/layout.go (Kairos v4.9.3's go.mod: github.com/mudler/yip v1.27.1)
 	l.Debugf("Checking for layout expansion on device %s", dev.Device)
 	if s.Layout.Expand != nil {
 		// Expansion always grows the last partition of the disk. When the device
@@ -151,7 +151,7 @@ func (u *UpgradeAction) runFinalizeStep(upgradeImg *sdkImages.Image) error {
 				return nil
 			}
 
-## auroraboot v4.8.0 pkg/ops/rawDiskGeneration.go (the monorepo's auroraboot/; the recovery partition's sizing)
+## auroraboot v4.9.3 pkg/ops/rawDiskGeneration.go (the monorepo's auroraboot/; the recovery partition's sizing)
 func recoveryImageSize(sourceSize uint64, configuredSize int64) (uint, error) {
 	if configuredSize > 0 {
 		if uint64(configuredSize) < sourceSize {

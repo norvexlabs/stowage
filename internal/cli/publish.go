@@ -115,6 +115,15 @@ func (o *options) publisher(ctx context.Context, p *project.Project, a access) (
 			return nil, err
 		}
 	}
+	// The judge of the Go binaries a signed release carries, for the VEX beside their SBOMs.
+	var vex publish.VEXJudge
+	if a == writeAccess && p.Spec.Signs() {
+		cache, err := o.userCacheDir()
+		if err != nil {
+			return nil, err
+		}
+		vex = publish.Govulncheck{Cache: filepath.Join(cache, "stowage", "govulncheck"), DB: o.getenv(GovulnDBEnv)}
+	}
 	var installers installerbin.Set
 	if a == writeAccess {
 		if installers, err = o.installerSet(); err != nil {
@@ -145,6 +154,7 @@ func (o *options) publisher(ctx context.Context, p *project.Project, a access) (
 		Installer:      installers,
 		Pull:           pull,
 		Scan:           scan,
+		VEX:            vex,
 		AuditOverride:  o.auditOverride,
 		Now:            o.now,
 		Log:            o.err,
@@ -160,6 +170,10 @@ func (o *options) auditFlags(c *cobra.Command) {
 // AuditDBEnv is the grype database archive the audit gate scans with when --audit-db is not given:
 // for a hook ship, from the commit's environment.
 const AuditDBEnv = "STOWAGE_AUDIT_DB"
+
+// GovulnDBEnv is the Go vulnerability database the VEX's judge reads (govulncheck's -db: an
+// https:// or file:// URL), when set; else govulncheck's default, https://vuln.go.dev.
+const GovulnDBEnv = "STOWAGE_GOVULN_DB"
 
 // recipeCache is publish.RecipeCacheEnv's value, refused when unknown.
 func (o *options) recipeCache() (publish.RecipeCache, error) {

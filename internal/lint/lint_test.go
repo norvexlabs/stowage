@@ -567,8 +567,8 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"public key unreadable DER", nil, map[string]string{"keys/release-2026.pub": "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n"}, "signing.public_keys[0]: keys/release-2026.pub: "},
 		{"image key with underscore", []edit{{sp, "  ui:        {", "  u_i:       {"}}, nil, "separated by single '-'"},
 		{"ref and build", []edit{{sp, "dockerfile: postgres/Dockerfile }", `dockerfile: postgres/Dockerfile, ref: "postgres:18-alpine@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395" }`}}, nil, "exclusive"},
-		{"unpinned FROM", []edit{{"provision/Dockerfile", "FROM python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca", "FROM python:3.13-alpine"}}, nil, "FROM python:3.13-alpine must be pinned"},
-		{"invalid Dockerfile", []edit{{"provision/Dockerfile", "FROM python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca", "FROM python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca AS a b"}}, nil, "provision/Dockerfile: dockerfile:"},
+		{"unpinned FROM", []edit{{"provision/Dockerfile", "FROM python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d", "FROM python:3.13-alpine"}}, nil, "FROM python:3.13-alpine must be pinned"},
+		{"invalid Dockerfile", []edit{{"provision/Dockerfile", "FROM python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d", "FROM python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d AS a b"}}, nil, "provision/Dockerfile: dockerfile:"},
 		{"unknown target", []edit{{sp, "target: runtime", "target: final"}}, nil, `"final" is not a stage`},
 		{"compose no service", nil, map[string]string{cp: "services: {}\n"}, "declares no service"},
 		{"compose unparsable", nil, map[string]string{cp: "services: [\n"}, "stack.compose"},
@@ -1398,7 +1398,7 @@ func TestNamedBuildContextRules(t *testing.T) {
 	t.Run("a flagged, normalised FROM of a context", func(t *testing.T) {
 		root := testutil.CopyExample(t, "full")
 		testutil.Edit(t, root, specFile, "contexts: { schema: migrations }", "contexts: { schema: migrations, base: server }")
-		testutil.Edit(t, root, "docker/api.Dockerfile", "FROM python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca AS build", "FROM --platform=linux/amd64 docker.io/base:latest AS build")
+		testutil.Edit(t, root, "docker/api.Dockerfile", "FROM python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d AS build", "FROM --platform=linux/amd64 docker.io/base:latest AS build")
 		if errs := errorsOf(run(t, root)); len(errs) > 0 {
 			t.Errorf("FROM docker.io/base:latest of the context base is refused:\n%s", strings.Join(errs, "\n"))
 		}
@@ -1406,7 +1406,7 @@ func TestNamedBuildContextRules(t *testing.T) {
 	t.Run("a replaced stage's base is never pulled", func(t *testing.T) {
 		root := testutil.CopyExample(t, "full")
 		testutil.Edit(t, root, specFile, "contexts: { schema: migrations }", "contexts: { schema: migrations, build: server }")
-		testutil.Edit(t, root, "docker/api.Dockerfile", "FROM python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca AS build", "FROM python:3.13-alpine AS build")
+		testutil.Edit(t, root, "docker/api.Dockerfile", "FROM python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d AS build", "FROM python:3.13-alpine AS build")
 		if errs := strings.Join(errorsOf(run(t, root)), "\n"); strings.Contains(errs, "FROM python:3.13-alpine must be pinned") {
 			t.Errorf("the base of a stage a named context replaces is held to pinning:\n%s", errs)
 		}
@@ -1423,7 +1423,7 @@ func TestNamedBuildContextRules(t *testing.T) {
 	})
 	t.Run("from a context", func(t *testing.T) {
 		root := testutil.CopyExample(t, "full")
-		testutil.Edit(t, root, "docker/api.Dockerfile", "FROM python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca AS build", "FROM schema AS build")
+		testutil.Edit(t, root, "docker/api.Dockerfile", "FROM python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d AS build", "FROM schema AS build")
 		res := run(t, root)
 		if errs := errorsOf(res); len(errs) > 0 {
 			t.Errorf("FROM a named context is refused as an unpinned base:\n%s", strings.Join(errs, "\n"))

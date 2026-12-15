@@ -261,20 +261,36 @@ func TestGateErr(t *testing.T) {
 	}
 }
 
+// spaces are the runs of blanks a tabwriter pads columns with.
+var spaces = regexp.MustCompile(` +`)
+
 func TestPrintSplitsByOwnerAndFix(t *testing.T) {
 	t.Parallel()
 	r := policyReport()
 	r.Project, r.Version, r.Revision = "notes", "1.0.0", 1
+	// The front's finding with no fix is one its maintainer declines: counted apart; the api's
+	// binary links one module's vulnerable code and not another's, which the VEX says.
+	for i, f := range r.Subjects[1].Findings {
+		if !f.Fixable() {
+			r.Subjects[1].Findings[i].State = "wont-fix"
+		}
+	}
+	r.Subjects[0].Findings = append(r.Subjects[0].Findings,
+		Finding{ID: "GO-1", Severity: High, Package: "m", Version: "v1", Type: "go-module", Path: "/bin/api", Fixed: []string{"v2"}, State: "fixed", VEX: &VEX{Status: VEXNotAffected, Justification: VEXCodeNotLinked}},
+		Finding{ID: "GO-2", Severity: Low, Package: "m", Version: "v1", Type: "go-module", Path: "/bin/api", Fixed: []string{"v2"}, State: "fixed", VEX: &VEX{Status: VEXAffected}})
 	var b bytes.Buffer
 	if err := r.Print(&b); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"2 artifacts, vulnerabilities: 2 critical, 3 high, 1 medium\n",
-		"  the project's: fixable 1 critical, 1 high, 1 medium; no fix 1 critical\n",
-		"  Stowage's: fixable 1 high; no fix 1 high\n",
+		"2 artifacts, vulnerabilities: 2 critical, 3 high, 1 medium, 1 low\n",
+		"  the project's: fixable 1 critical, 1 high, 1 medium, 1 low; no fix yet 1 critical; won't fix none; not affected (code not linked) 1 high\n",
+		"  Stowage's: fixable 1 high; no fix yet none; won't fix 1 high; not affected (code not linked) none\n",
+		"CVE-C q 1 (go-module) no fix yet\n", "CVE-F q 1 (go-module) won't fix\n",
+		"GO-1 m v1 (go-module) in /bin/api fixed in v2; not affected: code not linked\n",
+		"GO-2 m v1 (go-module) in /bin/api fixed in v2; affected: code linked\n",
 	} {
-		if !strings.Contains(b.String(), want) {
+		if !strings.Contains(spaces.ReplaceAllString(b.String(), " "), spaces.ReplaceAllString(want, " ")) {
 			t.Errorf("missing %q in\n%s", want, b.String())
 		}
 	}

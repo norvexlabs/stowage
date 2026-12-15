@@ -92,12 +92,16 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
 - `audit` (a project that signs) checks the release as `verify` does, then reads the SBOM each
   of its images, its installer and its OS bundle carries, attested by a key of
   `signing.public_keys` (with the pull account alone), and scans each with grype
-  (`docker.io/anchore/grype:v0.121.3`, its linux/amd64 image pinned by digest, on the local
+  (`docker.io/anchore/grype:v0.122.1`, its linux/amd64 image pinned by digest, on the local
   engine, as the publisher's user). It prints the vulnerabilities by severity, highest first (the artifact, the CVE, the
   package and version, its type, `in <file>` — the file the SBOM says the package was found in,
-  where it says (a Go module's binary) — and the versions that fix it), then their count by
-  severity. A package found in several files is a finding per file: the same Go module in two
-  binaries is two findings, each `in` its binary; an SBOM whose files or relationships do not
+  where it says (a Go module's binary) — and its fix: `fixed in <versions>`, `no fix yet` (none
+  published, or the database does not say) or `won't fix` (its maintainer declines one)), then
+  their count by severity. A package found in several files is a finding per file: the same Go
+  module in two binaries is two findings, each `in` its binary. A package of an operating
+  system's package database (`deb`, `apk`, `rpm`, `alpm`, `portage`) is one finding with no file,
+  whatever files its SBOM entry names (the database and the package's own metadata, not its
+  code); an SBOM whose files or relationships do not
   decode leaves its artifact `not audited`; an
   artifact without an SBOM by a trusted key (or whose scan failed) is listed as `not audited:
   <why>`. The installer is a subject per image of its index: `installer` (the index, carrying its
@@ -107,13 +111,23 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   audited` with why, beside the rest of the release, which is read as ever (the gate, `audit` and
   `sbom export` alike). `--json` prints the report: `{project,
   version, revision, channel, tag, db_built, subjects: [{name, platform, owner, digest, error,
-  findings: [{id, severity, package, version, type, fixed_in, path}]}]}` (`platform` an installer
+  findings: [{id, severity, package, version, type, fixed_in, fix_state, path, vex}]}]}` (`fix_state`
+  the database's word on a fix: `fixed`, `not-fixed`, `wont-fix` or `unknown`; `vex`, on a Go
+  module's finding in a program, what the artifact's newest VEX says of it (`{status: affected}`
+  or `{status: not_affected, justification: vulnerable_code_not_present}`), absent when it says
+  nothing; `platform` an installer
   image's, absent otherwise; an allowance's `artifact: installer` covers every one), `owner` being who fixes the artifact's findings: `stowage` for what Stowage
   supplies (the images `front`, `backup`, `chown` and `audit`, built from its recipes, and the
   installer), `project` for the rest: the project's own images, and the OS bundle and its disks,
   whose contents its `shapes.kairos` pins (`base`, `kairos_init`) decide. The printed summary splits the counts the same
-  way, each side's into `fixable` (a published version fixes it) and `no fix`:
-  `  the project's: fixable 1 critical; no fix none` / `  Stowage's: fixable none; no fix 2 high`. It exits 1 when an artifact is not audited, and with `--fail-on
+  way, each side's into `fixable` (a published version fixes it), `no fix yet`, `won't fix` and
+  `not affected (code not linked)` (the VEX says so; the first three leave those out):
+  `  the project's: fixable 1 critical; no fix yet none; won't fix 3 low; not affected (code not linked) 35 high` /
+  `  Stowage's: fixable none; no fix yet 2 high; won't fix none; not affected (code not linked) none`;
+  each finding's line ends `; not affected: code not linked` or `; affected: code linked` when the
+  VEX says. The total (`N artifacts, vulnerabilities: …`) and `--fail-on` leave out the findings
+  the VEX says are not affected, as the gate does. A VEX that does not read is logged (`the VEX of <artifact> (<digest>): …: its findings
+  are judged without it`). It exits 1 when an artifact is not audited, and with `--fail-on
   negligible|low|medium|high|critical` (default `none`) when a vulnerability is at or above that
   severity. grype's database is fetched from grype's servers into `~/.cache/stowage/grype` (about
   1 GB, kept between audits; grype refreshes it when it is older than its servers'); `--db FILE`
@@ -130,8 +144,9 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   of `cloud_publish` is registered, and before a channel points at it. A refused release leaves
   every tag as it was; it consumes its release number (`release_seq`). A finding at or
   above `fail_on` (`negligible`, `low`, `medium`, `high`, `critical`) that a published version
-  fixes (`fixable_only: true`, the default; `false` counts those with no fix too) and that no
-  allowance in force accepts stops the ship: `release <tag>: audit: N fixable vulnerabilities at
+  fixes (`fixable_only: true`, the default; `false` counts those with no fix too), that the
+  artifact's VEX does not say is not affected (its program does not link the vulnerable code: never
+  counted, so it needs no allowance), and that no allowance in force accepts stops the ship: `release <tag>: audit: N fixable vulnerabilities at
   or above high: high CVE-… in web (libcurl 8.22.0, fixed in 8.23.0); …; no channel moves to it:
   fix them and ship again, accept one for a while in audit.allow, or ship with --audit-override
   REASON (recorded in the release)`, after printing the findings and the summary by owner. Fixed
@@ -165,7 +180,9 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   allowance, fix the finding, or remove the allowance` for an expired one, `audit: allowance …
   matches no finding: remove it` for one that matched no finding (an entry with `package` or
   `path`: `… matches no finding: correct its package or path (audit prints each finding's package
-  and files), or remove it`), whether or not the policy counts its finding today, and `audit:
+  and files), or remove it`), whether or not the policy counts its finding today, `audit:
+  allowance … matches only findings the release's VEX says are not affected (their binary does
+  not link the vulnerable code), which never count: remove it` for one matching only those, and `audit:
   <id> in <artifact> (<package> <version> in <file>) counts: the N allowance(s) of it in force
   are narrowed to other packages or files` once per refused finding entries name outside their
   package or file (with `; the SBOM names no file for it, so only an entry without path accepts
@@ -996,7 +1013,7 @@ hash cosign uses for the key type.
 
 **SBOMs.** A project that signs gives each image of a release (its own, the mirrored ones and
 Stowage's), each image of its installer, its OS bundle and each disk an SBOM: an SPDX 2.3 JSON document made by syft
-(`docker.io/anchore/syft:v1.55.0`, pinned by digest, run on the local engine on the host network,
+(`docker.io/anchore/syft:v1.57.2`, pinned by digest, run on the local engine on the host network,
 reading the image from the registry with the push account), attached with `cosign attest --type
 spdxjson` signed by the release key as an in-toto attestation (predicate type
 `https://spdx.dev/Document`), stored as a sigstore bundle referrer of the artifact's digest, as the
@@ -1009,7 +1026,46 @@ from the registry is made again), and one made is read back before the release i
 SBOM of a digest is made once: a later syft makes no new one, and a digest that already carries
 one (a pulled image's included) keeps it, so a document added to a built image is merged when the
 image is next built (a new digest). An attestation never counts as a
-signature. A signing release also carries the scanner `<short>-stow audit` runs: grype v0.121.3,
+signature.
+
+**VEX.** A project that signs also gives each of those artifacts whose SBOM lists a Go program
+(the files its Go modules were found in, by the sha256 the SBOM records) a VEX: an OpenVEX v0.2.0
+document of what govulncheck (golang.org/x/vuln v1.11.0, run inside `stowage`, in binary mode)
+finds linked in each program of the code the Go vulnerability database names vulnerable,
+attached with `cosign attest --type openvex` by each signing key (predicate type
+`https://openvex.dev/ns`, the document of the `https://openvex.dev/ns/v0.2.0` context), as the
+SBOM is. A statement per program, vulnerability and
+module: `affected` (with `update <module> to <version>`, or `no fixed version of <module> is
+published`) when one of the vulnerable functions is in the program, `not_affected` with the
+justification `vulnerable_code_not_present` when only its module is, or its package without
+them, and when the database names the module but govulncheck finds the vulnerability nowhere in
+the program (its versions or platforms are not the program's: a Windows-only flaw in a Linux
+program) — only for a module govulncheck matched against the database (a finding of it at least:
+it matches none of a module whose version it cannot read, `(devel)`, or that the program replaces
+with another path, of which nothing is said); a finding is the module's that owns its package (the longest module path holding it),
+so the same program and database make the same statements; its product is the artifact's package URL with the program's path
+(`pkg:oci/<name>@sha256%3A…?repository_url=…#usr/bin/runc`), its subcomponent the module's
+(`pkg:golang/golang.org/x/net@v0.55.0`), its vulnerability the database's id with its aliases
+(CVE, GHSA); the document's time is when the database was last modified. A VEX is made of an
+artifact only when each of its programs was judged: one govulncheck cannot judge (not found in
+the image, its content not the sha256 the SBOM names, govulncheck failing) makes none this ship
+(`vex: <ref> <path>: …: no VEX is made of it`), so the newest VEX of the artifact stays its last
+whole one; the database failing to answer one judgement (an error, or no answer in 90 seconds:
+reading the program and its extract are not bounded) stops the judging for the ship (`vex: <ref>
+<path>: the Go vulnerability database could not be read (<database>): …: no VEX is made of it,
+nor of any artifact after it`), which goes on without them; and
+a program whose symbol table was stripped is judged affected by every vulnerability of its
+modules (govulncheck's own rule): nothing that is not judged is said not affected. Unlike an
+SBOM, a VEX ages: every `ship` and `promote` judges each artifact of the release again, before
+its audit gate, unchanged ones included, and attests a new VEX only when its statements differ
+from the newest one a trusted key attested (`attested the VEX of <ref>`); what govulncheck needs
+of a program is kept in `~/.cache/stowage/govulncheck` by the program's sha256, so a program is
+read from the registry once. A disk carries its bundle's VEX. The gate applies the VEX this
+ship judged, never one attested before it: a program this ship could not judge counts, whatever
+an earlier VEX said of it. govulncheck reads the Go
+vulnerability database at https://vuln.go.dev, or the one `STOWAGE_GOVULN_DB` names (an
+`https://` or `file://` URL, govulncheck's `-db`). An audit reads the newest VEX by a trusted key
+of each artifact, beside its SBOM. A signing release also carries the scanner `<short>-stow audit` runs: grype v0.122.1,
 built by `ship` (`image audit: build`) from grype's source with Go 1.27.5 and the modules raised
 past a published vulnerability (a recipe embedded in `stowage`, its base pinned by digest, the
 binary and the CA certificates on an empty image, laid out as grype's own image), published as the

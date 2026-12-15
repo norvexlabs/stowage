@@ -1,4 +1,4 @@
-# Kairos v4.8.0 (github.com/kairos-io/kairos, tag v4.8.0, commit 2fe1623404ed9f7e1292be9de438e92ba50d8a6e): what a stage's run order and a reset's end are, verbatim.
+# Kairos v4.9.3 (github.com/kairos-io/kairos, tag v4.9.3, commit 83ed4434da8ecf1bf33ef93485961b28d80d8059): what a stage's run order and a reset's end are, verbatim.
 
 ## agent/pkg/constants/constants.go
 func GetCloudInitPaths() []string {

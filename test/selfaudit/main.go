@@ -2,7 +2,9 @@
 // Stowage supplies to a release (the front, the backup runner, the volume helper, the scanner)
 // from the recipes this tree embeds, makes the SBOM of each and of Stowage's binaries (stowage,
 // stowage-install, which the OS bundle carries), scans them with the pinned scanner and refuses,
-// exit 1, on a fixable finding at or above high that no allowance in force accepts. It runs where
+// exit 1, on a fixable finding at or above high that no allowance in force accepts, each Go
+// program judged by govulncheck as a ship judges a release's (a finding in a program that does not
+// link its vulnerable code is not counted). It runs where
 // Docker does: `make self-audit`, and the release workflow before anything is published. On every
 // run it also judges each stopgap: a module a recipe forces over its upstream's release
 // (overrides.go) and an Alpine package a Dockerfile raises over its base (raises.go), the recipes'
@@ -77,7 +79,7 @@ func run(ctx context.Context, bin, allowFile, db, cache, examples string) (err e
 	defer os.RemoveAll(work)
 
 	// Each subject: its name as a release names it, and what syft reads.
-	type subject struct{ name, file, source string }
+	type subject struct{ name, file, source, tag string }
 	var subjects []subject
 	for _, r := range recipes {
 		tag := "stowage-self-audit/" + r.key + ":latest"
@@ -93,7 +95,7 @@ func run(ctx context.Context, bin, allowFile, db, cache, examples string) (err e
 		if err := docker(ctx, nil, nil, "image", "save", "-o", filepath.Join(work, archive), tag); err != nil {
 			return fmt.Errorf("save %s: %w", r.key, err)
 		}
-		subjects = append(subjects, subject{r.key, archive, "docker-archive:/in/" + archive})
+		subjects = append(subjects, subject{r.key, archive, "docker-archive:/in/" + archive, tag})
 	}
 	for _, b := range []string{"stowage", "stowage-install"} {
 		data, err := os.ReadFile(filepath.Join(bin, b))
@@ -103,13 +105,21 @@ func run(ctx context.Context, bin, allowFile, db, cache, examples string) (err e
 		if err := os.WriteFile(filepath.Join(work, b), data, 0o644); err != nil {
 			return err
 		}
-		subjects = append(subjects, subject{b, b, "file:/in/" + b})
+		subjects = append(subjects, subject{b, b, "file:/in/" + b, ""})
 	}
 	if err := os.Chmod(work, 0o755); err != nil {
 		return err
 	}
 
 	docs := map[string][]byte{}
+	// Each subject's Go programs are judged as a ship judges a release's (publish.Govulncheck,
+	// its extracts kept beside the scanner's database), and the gate applies the VEX made.
+	j := &judging{judge: publish.Govulncheck{Cache: filepath.Join(filepath.Dir(cache), "govulncheck"), DB: os.Getenv("STOWAGE_GOVULN_DB")},
+		docker: func(ctx context.Context, stdout *bytes.Buffer, args ...string) error {
+			return docker(ctx, nil, stdout, args...)
+		},
+		logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
+	vexes := map[string][]byte{}
 	var targets []sbom.Target
 	for _, s := range subjects {
 		fmt.Fprintf(os.Stderr, "making the SBOM of %s\n", s.name)
@@ -127,10 +137,12 @@ func run(ctx context.Context, bin, allowFile, db, cache, examples string) (err e
 		}
 		docs[d.String()] = out.Bytes()
 		targets = append(targets, sbom.Target{Name: s.name, Digest: d})
+		vexes[d.String()] = j.vex(ctx, s.name, d, out.Bytes(), s.tag, filepath.Join(work, s.file))
 	}
 	read := func(_ context.Context, d name.Digest) ([]byte, error) { return docs[d.String()], nil }
+	readVEX := func(_ context.Context, d name.Digest) ([]byte, error) { return vexes[d.String()], nil }
 	s := sbom.Scanner{Docker: sbom.DockerCLI, Cache: cache, User: fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), DB: db}
-	rep, err := sbom.Audit(ctx, read, s, targets, func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) })
+	rep, err := sbom.Audit(ctx, read, readVEX, s, targets, func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) })
 	if err != nil {
 		return err
 	}

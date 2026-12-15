@@ -36,7 +36,7 @@ import (
 )
 
 var params = Params{Name: "notes", Ctl: "notes-stow", Base: "ubuntu:26.04@sha256:" + strings.Repeat("a", 64),
-	KairosInit: "quay.io/kairos/kairos-init:v4.8.0@sha256:" + strings.Repeat("b", 64), OSVersion: "1.2.0-r2"}
+	KairosInit: "quay.io/kairos/kairos-init:v4.9.3@sha256:" + strings.Repeat("b", 64), OSVersion: "1.2.0-r2"}
 
 func TestDockerfileRendersTheParams(t *testing.T) {
 	t.Parallel()
@@ -1042,7 +1042,7 @@ func TestTheInitStageIsCheckedFirst(t *testing.T) {
 		case !c.ok && (err == nil || ran == nil):
 			t.Errorf("%s: the init stage ran", c.name)
 		case !c.ok && !strings.Contains(string(out), "os bundle: shapes.kairos.kairos_init: its check refuses this system (exit "+c.rc+")") ||
-			!c.ok && !strings.Contains(string(out), ": use kairos-init v4.8.0"):
+			!c.ok && !strings.Contains(string(out), ": use kairos-init v4.9.3"):
 			t.Errorf("%s: the refusal does not name the key and its fix: %s", c.name, out)
 		}
 	}
@@ -1069,7 +1069,7 @@ func TestAReleaseChangesTheRecipesTailAlone(t *testing.T) {
 	for diff < min(len(a), len(b)) && a[diff] == b[diff] {
 		diff++
 	}
-	release := strings.Index(s, "\nRUN set -e; fail() { echo \"shapes.kairos.kairos_init: $*: use kairos-init v4.8.0\" >&2; exit 1; }; \\\n    r=/etc/kairos/kairos-init-init-stage.yaml;")
+	release := strings.Index(s, "\nRUN set -e; fail() { echo \"shapes.kairos.kairos_init: $*: use kairos-init v4.9.3\" >&2; exit 1; }; \\\n    r=/etc/kairos/kairos-init-init-stage.yaml;")
 	last := strings.Index(s, "\nRUN set -e; command -v grub2-editenv")
 	if release < 0 || last < 0 || last > release {
 		t.Fatal("the recipe has no release step after its last check")
@@ -1120,7 +1120,7 @@ func TestTheReleaseStepWritesTheVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(raw)
-	from := strings.Index(s, "RUN set -e; fail() { echo \"shapes.kairos.kairos_init: $*: use kairos-init v4.8.0\" >&2; exit 1; }; \\\n    r=/etc/kairos/kairos-init-init-stage.yaml;")
+	from := strings.Index(s, "RUN set -e; fail() { echo \"shapes.kairos.kairos_init: $*: use kairos-init v4.9.3\" >&2; exit 1; }; \\\n    r=/etc/kairos/kairos-init-init-stage.yaml;")
 	end := strings.Index(s[max(from, 0):], "\n\n")
 	if from < 0 || end < 0 {
 		t.Fatal("no release step")
@@ -1177,7 +1177,7 @@ func TestTheReleaseStepWritesTheVersion(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		if c.refusal != "" {
 			refusal := strings.ReplaceAll(c.refusal, "/etc/", root+"/etc/")
-			if err == nil || !strings.HasPrefix(string(out), "shapes.kairos.kairos_init: "+refusal) || !strings.Contains(string(out), ": use kairos-init v4.8.0") {
+			if err == nil || !strings.HasPrefix(string(out), "shapes.kairos.kairos_init: "+refusal) || !strings.Contains(string(out), ": use kairos-init v4.9.3") {
 				t.Errorf("%s: not refused with %q: %v %s", c.name, c.refusal, err, out)
 			}
 			continue
@@ -1700,7 +1700,7 @@ func TestTheBuildPinsKairosInitsFiles(t *testing.T) {
 	}
 	pins := regexp.MustCompile(`\b[0-9a-f]{64}:(/[^ ;]+)`).FindAllStringSubmatch(dockerfile, -1)
 	if len(pins) != len(entries) || len(pins) == 0 {
-		t.Errorf("the Dockerfile pins %d files, testdata holds %d", len(pins), len(entries))
+		t.Fatalf("the Dockerfile pins %d files, testdata holds %d", len(pins), len(entries))
 	}
 	for _, e := range entries {
 		dir := "/system/oem/"
@@ -1712,10 +1712,11 @@ func TestTheBuildPinsKairosInitsFiles(t *testing.T) {
 			t.Errorf("the Dockerfile does not pin %s", want)
 		}
 	}
-	// After kairos-init's stages, before a step edits one of them (each names it f=<path>).
-	at := strings.Index(dockerfile, "sha256sum -c --status")
-	if at < 0 {
-		t.Fatal("the Dockerfile checks no sum (sha256sum -c --status)")
+	// After kairos-init's stages, before a step edits one of them (each names it f=<path>): the
+	// step holding the first pin.
+	at := strings.Index(dockerfile, pins[0][0])
+	if at < 0 || !strings.Contains(dockerfile[at:], "sha256sum -c --status") {
+		t.Fatal("the Dockerfile checks no sum of kairos-init's files (sha256sum -c --status)")
 	}
 	run := strings.LastIndex(dockerfile[:at], "RUN ")
 	if i := strings.Index(dockerfile, "/kairos-init -s init"); i < 0 || run < 0 || i > run {
@@ -2793,7 +2794,7 @@ func TestTheBuildChecksWhatTheInitrdCarries(t *testing.T) {
 	if out := check(append(slices.DeleteFunc(slices.Clone(want), func(g string) bool { return g == immucore }), immucore+"d -> kairos")); !strings.HasPrefix(out, "os bundle: the initrd does not carry "+immucore+":") {
 		t.Errorf("immucore under another name: %s", out)
 	}
-	if out := check(append(slices.Clone(want), "etc/kairos-release")); out != "os bundle: shapes.kairos.kairos_init: the initrd carries etc/kairos-release, whose version the release step writes after it: use kairos-init v4.8.0" {
+	if out := check(append(slices.Clone(want), "etc/kairos-release")); out != "os bundle: shapes.kairos.kairos_init: the initrd carries etc/kairos-release, whose version the release step writes after it: use kairos-init v4.9.3" {
 		t.Errorf("an initrd carrying the version's file: %s", out)
 	}
 }
@@ -2804,7 +2805,7 @@ func TestTheBuildChecksWhatTheInitrdCarries(t *testing.T) {
 // own steps come after them.
 func TestBundleSharesItsInstallStepsAcrossProjects(t *testing.T) {
 	t.Parallel()
-	base, init := "ubuntu:26.04@sha256:"+strings.Repeat("a", 64), "quay.io/kairos/kairos-init:v4.8.0@sha256:"+strings.Repeat("b", 64)
+	base, init := "ubuntu:26.04@sha256:"+strings.Repeat("a", 64), "quay.io/kairos/kairos-init:v4.9.3@sha256:"+strings.Repeat("b", 64)
 	one, err := Dockerfile(Params{Name: "notes", Ctl: "notes-stow", Base: base, KairosInit: init, OSVersion: "1.2.0"})
 	if err != nil {
 		t.Fatal(err)

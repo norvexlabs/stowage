@@ -24,8 +24,8 @@ import (
 // Syft and Grype are the pinned images that make and scan the documents on the publisher's side
 // (ship, stowage audit).
 const (
-	Syft  = "docker.io/anchore/syft:v1.55.0@sha256:4cc92b64ca74ffca4c94d4c8fcc01f217731375300be14d0b6eeb2e82eaa110a"
-	Grype = "docker.io/anchore/grype:v0.121.3@sha256:fc0e577410baa1ff4956f0927b05c9be6a0459c71517e23c14e44bcd9e19553f"
+	Syft  = "docker.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a"
+	Grype = "docker.io/anchore/grype:v0.122.1@sha256:f51a9094a94d5842328a89f11175dfbec7ca7cf148c7fdd0030d1747cff7df7f"
 	// Key is the image of the scanner a signing release carries (Dockerfile), so a mirror carries
 	// it to an install that audits without reaching the internet.
 	Key = "audit"
@@ -300,11 +300,17 @@ func (s Scanner) Scan(ctx context.Context, doc []byte) ([]Finding, string, error
 	return ParseGrype(out.Bytes(), ev)
 }
 
+// osPackageTypes are grype's types of a package an operating system's package database records
+// (dpkg's, apk's, rpm's, pacman's, portage's). Such a package is one installed package whatever
+// files its SBOM entry was evident by (the database and the package's own metadata, never the
+// code), so its finding names no file.
+var osPackageTypes = []string{"alpm", "apk", "deb", "portage", "rpm"}
+
 // ParseGrype reads grype's JSON answer: its findings, sorted, and when its database was built. ev
 // (Evidence of the scanned document) gives each finding the file its package was found in: a
 // package found in several files (one module in two binaries, as one SPDX package or two) is a
-// finding per file, so an allowance naming one file never accepts another's. Identical matches
-// are one.
+// finding per file, so an allowance naming one file never accepts another's. A package of an OS
+// package database (osPackageTypes) is one finding with no file. Identical matches are one.
 func ParseGrype(raw []byte, ev map[string][]string) ([]Finding, string, error) {
 	var g struct {
 		Matches []struct {
@@ -313,6 +319,7 @@ func ParseGrype(raw []byte, ev map[string][]string) ([]Finding, string, error) {
 				Severity string `json:"severity"`
 				Fix      struct {
 					Versions []string `json:"versions"`
+					State    string   `json:"state"`
 				} `json:"fix"`
 			} `json:"vulnerability"`
 			Artifact struct {
@@ -336,8 +343,12 @@ func ParseGrype(raw []byte, ev map[string][]string) ([]Finding, string, error) {
 	out := make([]Finding, 0, len(g.Matches))
 	for _, m := range g.Matches {
 		f := Finding{ID: m.Vulnerability.ID, Severity: ParseSeverity(m.Vulnerability.Severity),
-			Package: m.Artifact.Name, Version: m.Artifact.Version, Type: m.Artifact.Type, Fixed: m.Vulnerability.Fix.Versions}
+			Package: m.Artifact.Name, Version: m.Artifact.Version, Type: m.Artifact.Type, Fixed: m.Vulnerability.Fix.Versions,
+			State: fixState(m.Vulnerability.Fix.State)}
 		paths := ev[m.Artifact.ID]
+		if slices.Contains(osPackageTypes, m.Artifact.Type) {
+			paths = nil
+		}
 		if len(paths) == 0 {
 			out = append(out, f)
 		}
@@ -349,8 +360,8 @@ func ParseGrype(raw []byte, ev map[string][]string) ([]Finding, string, error) {
 	sortFindings(out)
 	// The same match more than once (from two of grype's namespaces) is one finding, at the
 	// highest severity any gives (the first, as sorted) and fixed by every version any names, each
-	// once, in the matches' sorted order (never compared as versions): a fix one of them knows is
-	// never dropped.
+	// once, in the matches' sorted order (never compared as versions), its state the most hopeful
+	// any gives (FixStates' order): a fix one of them knows is never dropped.
 	type key struct{ id, pkg, version, typ, path string }
 	at := map[key]int{}
 	merged := make([]Finding, 0, len(out))
@@ -363,6 +374,9 @@ func ParseGrype(raw []byte, ev map[string][]string) ([]Finding, string, error) {
 			first := f
 			first.Fixed = nil
 			merged = append(merged, first)
+		}
+		if slices.Index(FixStates, f.State) < slices.Index(FixStates, merged[i].State) {
+			merged[i].State = f.State
 		}
 		for _, v := range f.Fixed {
 			if !slices.Contains(merged[i].Fixed, v) {

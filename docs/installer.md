@@ -106,7 +106,9 @@ refusal is the verb's Result.
   never pulls, and `audit` refuses `--version` — `sbom export --version` pulls no image and
   takes it; the SBOMs are still read from the registry the install records). Before the scans, grype's database is brought up to date once (`grype
   db update`; `--db` imports the file instead), and no scan checks it again. It prints and exits as the publisher's `stowage audit` does
-  (`--json`, `--fail-on`, `--db`, `not audited: <why>`). The scanner's database is kept in
+  (`--json`, `--fail-on`, `--db`, `not audited: <why>`), each artifact's findings given what its
+  newest VEX by a trusted key says of them (read from the same registry, beside its SBOM: no Go
+  vulnerability database and no govulncheck on the install; see "VEX" in [publisher](publisher.md)). The scanner's database is kept in
   `<dir>/.stowage-grype` (about 1 GB; in the user's cache dir when the directory holds no
   install). A disk's SBOM is its bundle's: it is scanned once, and the summary counts a finding
   shared by several artifacts once. A release that is not signed, or was shipped before releases carried SBOMs (no

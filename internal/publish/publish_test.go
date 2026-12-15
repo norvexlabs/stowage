@@ -202,6 +202,7 @@ func (f *fakeCloud) Upload(ctx context.Context, img cloud.Image) (string, error)
 
 type env struct {
 	t       *testing.T
+	vex     VEXJudge // the publisher's, when set
 	disks   *fakeDisks
 	root    string
 	host    string
@@ -268,6 +269,10 @@ type fakeSigner struct {
 	// downOn makes checks of the digests containing it fail the same way.
 	downOn string
 	onSign func(d name.Digest) // runs before a signature is recorded
+	// vexes are the VEXes attested, by digest reference, newest last.
+	vexes map[string][][]byte
+	// goBinary: each SBOM made lists one Go program, /usr/bin/app.
+	goBinary bool
 	// atts are the SBOMs attested, by digest reference; sboms counts those made.
 	atts          map[string][]byte
 	sboms, attest int
@@ -323,6 +328,13 @@ func (f *fakeSigner) SBOM(_ context.Context, d name.Digest, platform string) ([]
 		f.platforms = map[string]string{}
 	}
 	f.platforms[d.String()] = platform
+	if f.goBinary {
+		// The SBOM of an image holding one Go program, /usr/bin/app, its golang.org/x/net found in it.
+		return []byte(`{"spdxVersion":"SPDX-2.3","name":"` + d.String() + `","platform":"` + platform + `",
+ "packages":[{"SPDXID":"SPDXRef-Package-net","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:golang/golang.org/x/net@v0.55.0"}]}],
+ "files":[{"SPDXID":"SPDXRef-File-app","fileName":"usr/bin/app","checksums":[{"algorithm":"SHA256","checksumValue":"` + strings.Repeat("a", 64) + `"}]}],
+ "relationships":[{"spdxElementId":"SPDXRef-Package-net","relatedSpdxElement":"SPDXRef-File-app","relationshipType":"OTHER","comment":"evident-by: x"}]}`), nil
+	}
 	return []byte(`{"spdxVersion":"SPDX-2.3","name":"` + d.String() + `","platform":"` + platform + `"}`), nil
 }
 
@@ -374,6 +386,33 @@ func (f *fakeSigner) Attestation(_ context.Context, d name.Digest) ([]byte, erro
 		return nil, fmt.Errorf("%s: %w", d, ErrNoAttestation)
 	}
 	return doc, nil
+}
+
+// AttestVEX records doc as d's newest VEX.
+func (f *fakeSigner) AttestVEX(_ context.Context, d name.Digest, doc []byte) error {
+	if f.fail {
+		return errors.New("key unavailable")
+	}
+	f.countMu.Lock()
+	defer f.countMu.Unlock()
+	if f.vexes == nil {
+		f.vexes = map[string][][]byte{}
+	}
+	f.vexes[d.String()] = append(f.vexes[d.String()], doc)
+	return nil
+}
+
+// VEX is d's newest VEX.
+func (f *fakeSigner) VEX(_ context.Context, d name.Digest) ([]byte, error) {
+	if f.down || (f.downOn != "" && strings.Contains(d.String(), f.downOn)) {
+		return nil, errors.New("registry unreachable")
+	}
+	f.countMu.Lock()
+	defer f.countMu.Unlock()
+	if v := f.vexes[d.String()]; len(v) > 0 {
+		return v[len(v)-1], nil
+	}
+	return nil, fmt.Errorf("%s: %w", d, ErrNoAttestation)
 }
 
 // Sign signs with key 0, the fake's own, and 1, the second key.
@@ -622,6 +661,9 @@ func (e *env) publisher() (*Publisher, string) {
 		Installer: testInstallers(e.installer), Pull: e.pull, Disks: e.disks, WorkDir: e.t.TempDir(), Anonymous: e.anon, Now: func() time.Time { return e.now }, Log: e.log}
 	if e.signer != nil {
 		pub.Signer, pub.SBOM = e.signer, e.signer
+	}
+	if e.vex != nil {
+		pub.VEX = e.vex
 	}
 	if e.cloud != nil {
 		pub.Cloud, pub.CloudVars = e.cloud, e.cloudVars

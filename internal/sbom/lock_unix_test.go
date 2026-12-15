@@ -30,7 +30,7 @@ func TestAuditWaitsForTheCache(t *testing.T) {
 	cancel()
 	var said []string
 	logf := func(format string, a ...any) { said = append(said, fmt.Sprintf(format, a...)) }
-	_, err = Audit(ctx, read, Scanner{Docker: f.run, Cache: cache}, []Target{{Name: "api", Digest: d}}, logf)
+	_, err = Audit(ctx, read, nil, Scanner{Docker: f.run, Cache: cache}, []Target{{Name: "api", Digest: d}}, logf)
 	if err == nil || !strings.Contains(err.Error(), "waiting for the scanner's cache") || len(f.runs) != 0 {
 		t.Fatalf("%v, %d runs", err, len(f.runs))
 	}
@@ -38,7 +38,7 @@ func TestAuditWaitsForTheCache(t *testing.T) {
 		t.Errorf("said %q", said)
 	}
 	unlock()
-	if _, err := Audit(context.Background(), read, Scanner{Docker: f.run, Cache: cache}, []Target{{Name: "api", Digest: d}}, nil); err != nil {
+	if _, err := Audit(context.Background(), read, nil, Scanner{Docker: f.run, Cache: cache}, []Target{{Name: "api", Digest: d}}, nil); err != nil {
 		t.Fatalf("after the release: %v", err)
 	}
 }
@@ -68,7 +68,7 @@ func TestAuditTakesTheCacheOnceReleased(t *testing.T) {
 	}
 	done := make(chan error)
 	go func() {
-		_, err := Audit(context.Background(), read, Scanner{Docker: f.run, Cache: cache}, []Target{{Name: "api", Digest: d}}, logf)
+		_, err := Audit(context.Background(), read, nil, Scanner{Docker: f.run, Cache: cache}, []Target{{Name: "api", Digest: d}}, logf)
 		done <- err
 	}()
 	<-waiting

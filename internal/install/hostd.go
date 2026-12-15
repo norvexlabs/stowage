@@ -2724,7 +2724,7 @@ func (h *Hostd) writeOS(in *Installer, j *job, prefix, src string) (early bool, 
 	return (noRoom.seen || deploy.seen || refused.seen) && !fin.seen, err
 }
 
-// What kairos-agent upgrade says (Kairos 4.8.0's UpgradeAction.Run, checkStateSpace,
+// What kairos-agent upgrade says (Kairos 4.9.3's UpgradeAction.Run, checkStateSpace,
 // runFinalizeStep and RefuseIfTargetIsDowngrade; internal/kairos/testdata): the state partition has
 // no room for the new system's image (before it writes anything), it failed writing that image, it
 // refused that system (built by an older kairos-init), it hands the finalize to that system.
