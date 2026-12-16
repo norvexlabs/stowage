@@ -16,6 +16,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/norvexlabs/stowage/internal/spec"
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 // Prompter asks the operator for the values the run was not given.
@@ -87,7 +88,7 @@ func Terminal(accessible bool) Prompter {
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stderr.Fd())) {
 		return nil
 	}
-	if os.Getenv("ACCESSIBLE") != "" || os.Getenv("TERM") == "dumb" {
+	if ui.Accessible(os.LookupEnv) {
 		accessible = true
 	}
 	return NewFormPrompter(os.Stdin, os.Stderr, accessible)

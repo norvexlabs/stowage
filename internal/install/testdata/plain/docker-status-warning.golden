@@ -1,0 +1,6 @@
+notes 1.0.0 (revision 1)
+registry  ghcr.io/acme/notes
+tune      default (release)
+app       http://localhost:8080
+api       http://localhost:8000
+warning: the client CA holds "Clients CA", a CA with a P-256 key: no browser date applies to client certificates, but Windows distrusts such roots from 2027-02-23; give --client-ca a P-384 CA once it issues the clients' certificates

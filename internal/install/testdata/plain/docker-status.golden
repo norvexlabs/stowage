@@ -1,0 +1,5 @@
+notes 1.0.0 (revision 1)
+registry  ghcr.io/acme/notes
+tune      default (release)
+app       http://localhost:8080
+api       http://localhost:8000

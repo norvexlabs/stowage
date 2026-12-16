@@ -1,0 +1,15 @@
+stdout:
+notes 1.0.0 (revision 1, channel stable)
+
+NODE            INPUTS               DEPENDS ON                                                                               NOTE
+image/api       sha256:<hex>                                                                                           reads STOWAGE_PROJECT_VERSION
+image/postgres  sha256:<hex>                                                                                           reads STOWAGE_PROJECT_VERSION
+image/web       sha256:<hex>                                                                                           
+image/front     sha256:<hex>                                                                                           
+image/backup    sha256:<hex>                                                                                           
+image/chown     sha256:<hex>                                                                                           
+chart           sha256:<hex>  image/api,image/postgres,image/web,image/front,image/backup,image/chown                  
+installer       sha256:<hex>  image/api,image/postgres,image/web,image/front,image/backup,image/chown                  
+release         sha256:<hex>  chart,image/api,image/backup,image/chown,image/front,image/postgres,image/web,installer  
+
+stderr:

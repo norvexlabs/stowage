@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -28,6 +27,7 @@ import (
 	"github.com/norvexlabs/stowage/internal/registry"
 	"github.com/norvexlabs/stowage/internal/sbom"
 	"github.com/norvexlabs/stowage/internal/spec"
+	"github.com/norvexlabs/stowage/internal/ui"
 	"github.com/norvexlabs/stowage/internal/version"
 )
 
@@ -419,17 +419,18 @@ func planCmd(o *options) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("this stowage's installers: %w", err)
 			}
+			warn := ui.New(o.err, o.json)
 			if len(installers) == 0 {
-				fmt.Fprintln(o.err, "warning: this stowage carries no installer (a build without it): the installer's inputs are not a release build's")
+				warn.Warning("this stowage carries no installer (a build without it): the installer's inputs are not a release build's")
 			}
 			pub := &publish.Publisher{Project: p, Installer: installers, Pull: pull, StowageVersion: o.buildVersion}
 			if err := pub.Unpinned(); err != nil {
-				fmt.Fprintf(o.err, "warning: %v\n", err)
+				warn.Warning(err.Error())
 			}
 			if env, err := pub.PullUnset(); err != nil {
 				return err
 			} else if env != "" {
-				fmt.Fprintf(o.err, "warning: %s is not set: the installer's inputs leave out the pull account ship would bake in\n", env)
+				warn.Warning(env + " is not set: the installer's inputs leave out the pull account ship would bake in")
 			}
 			g, err := pub.Graph(v, revision, channel)
 			if err != nil {
@@ -438,9 +439,9 @@ func planCmd(o *options) *cobra.Command {
 			if o.json {
 				return o.emitJSON(g)
 			}
-			fmt.Fprintf(o.out, "%s %s (revision %d, channel %s)\n\n", p.Spec.Name, v, revision, channel)
-			tw := tabwriter.NewWriter(o.out, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "NODE\tINPUTS\tDEPENDS ON\tNOTE")
+			out := ui.New(o.out, false)
+			fmt.Fprintf(o.out, "%s\n\n", out.Heading(fmt.Sprintf("%s %s (revision %d, channel %s)", p.Spec.Name, v, revision, channel)))
+			var rows [][]string
 			for _, n := range g.Nodes {
 				note := ""
 				switch {
@@ -449,9 +450,9 @@ func planCmd(o *options) *cobra.Command {
 				case n.ReadsVersion:
 					note = "reads " + graph.VersionArg
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", n.ID, registry.Short(n.Inputs), strings.Join(n.Deps, ","), note)
+				rows = append(rows, []string{n.ID, registry.Short(n.Inputs), strings.Join(n.Deps, ","), note})
 			}
-			return tw.Flush()
+			return out.Table([]string{"NODE", "INPUTS", "DEPENDS ON", "NOTE"}, rows)
 		},
 	}
 	c.Flags().IntVar(&revision, "revision", 1, "package revision")

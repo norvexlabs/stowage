@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/norvexlabs/stowage/internal/install"
 	"github.com/norvexlabs/stowage/internal/payload"
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 // version is the Stowage release this installer was built with, set at build time (-ldflags "-X
@@ -33,7 +33,7 @@ func exit(err error, stderr io.Writer) int {
 	if errors.As(err, &code) {
 		return int(code) // the installer it ran printed its error
 	}
-	fmt.Fprintln(stderr, "error:", err)
+	ui.New(stderr, ui.PlainArgs(os.Args[1:])).ErrorLine("error:", err)
 	if _, ok := install.ExitRefusal(err); ok {
 		return install.ExitRefused
 	}

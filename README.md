@@ -269,7 +269,7 @@ its signature checked, from the registry alone; `stowage fetch --json` unpacks i
 | [docs/mirror.md](docs/mirror.md) | sites without internet: `mirror export` and `import` |
 | [docs/vm-create.md](docs/vm-create.md) | creating a VM: `vm seed` for an OpenTofu root, `vm create` by hand, the platforms, the verbs over SSH, the TrueNAS steps |
 | [docs/vm.md](docs/vm.md) | the installer on the Kairos VM: the boot, the host daemon and its verbs, backups, the network, the app socket, the API |
-| [docs/machine-interface.md](docs/machine-interface.md) | what programs read: `describe --json`, `status --json`, the Result object, exit statuses |
+| [docs/machine-interface.md](docs/machine-interface.md) | what programs read: `describe --json`, `status --json`, the Result object, exit statuses, when text is plain or styled (`NO_COLOR`, `ACCESSIBLE`) |
 | [docs/testing.md](docs/testing.md) | building and testing Stowage: what each suite proves and needs, releases |
 | [docs/DESIGN.md](docs/DESIGN.md) | the design, for contributors: format, versioning, build graph, registry, lifecycle, decisions |
 | [CHANGELOG.md](CHANGELOG.md) | Stowage's releases |

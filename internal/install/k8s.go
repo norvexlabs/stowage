@@ -21,6 +21,7 @@ import (
 	"github.com/norvexlabs/stowage/internal/helm"
 	"github.com/norvexlabs/stowage/internal/providers"
 	"github.com/norvexlabs/stowage/internal/registry"
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 // K8sOptions is one run of `<short>-stow k8s`.
@@ -1776,6 +1777,7 @@ func (in *Installer) K8sStatus(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	pr := ui.New(o.Out, false)
 	if st.Installed == nil {
 		fmt.Fprintf(o.Out, "release %s in %s is uninstalled, its history kept (revision %d)", k.Release, k.Namespace, st.Helm.Revision)
 		if p := st.Previous; p != nil {
@@ -1784,9 +1786,10 @@ func (in *Installer) K8sStatus(ctx context.Context) error {
 		fmt.Fprintln(o.Out)
 	} else {
 		r := cur.Release
-		fmt.Fprintf(o.Out, "%s %s (revision %d, %s)\nregistry  %s\n", r.Name, r.Version, r.Revision, r.Channel, cur.Registry)
+		fmt.Fprintln(o.Out, pr.Heading(fmt.Sprintf("%s %s (revision %d, %s)", r.Name, r.Version, r.Revision, r.Channel)))
+		pr.Field(9, "registry", cur.Registry)
 		if url := in.k8sEndpoint(); url != "" {
-			fmt.Fprintf(o.Out, "endpoint  %s\n", url)
+			pr.Field(9, "endpoint", url)
 		}
 	}
 	left, err := in.k8sKitLeftovers(ctx)
@@ -1794,7 +1797,7 @@ func (in *Installer) K8sStatus(ctx context.Context) error {
 		o.logf("the handoffs' leftovers could not be read: %v", err)
 	}
 	for _, name := range left {
-		fmt.Fprintf(o.Out, "leftover  the Secret %s holds what a handoff's run gave, a run under way or one interrupted: once none runs, `kubectl delete job/%s secret/%s --ignore-not-found %s` deletes it\n", name, name, name, k.kubectlWhere())
+		pr.Field(9, "leftover", fmt.Sprintf("the Secret %s holds what a handoff's run gave, a run under way or one interrupted: once none runs, `kubectl delete job/%s secret/%s --ignore-not-found %s` deletes it", name, name, name, k.kubectlWhere()))
 	}
 	_, err = in.helm(ctx, Cmd{Args: []string{"status", k.Release}, Stdout: o.Out})
 	return err

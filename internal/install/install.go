@@ -45,6 +45,7 @@ import (
 	"github.com/norvexlabs/stowage/internal/release"
 	"github.com/norvexlabs/stowage/internal/spec"
 	"github.com/norvexlabs/stowage/internal/tune"
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 // Options is one run of the installer.
@@ -3224,6 +3225,7 @@ const ForwardRules = "nftables.d"
 // redacted), or (not set) when none is: the compose file's default, or off for one the front
 // reads.
 func (in *Installer) tunables(env *EnvFile, tls bool) {
+	pr := ui.New(in.O.Out, false)
 	for _, i := range in.R.Spec.Inputs {
 		if !i.Advanced || !applies(i, in.shape(), tls) {
 			continue
@@ -3235,7 +3237,7 @@ func (in *Installer) tunables(env *EnvFile, tls bool) {
 		case i.Secret:
 			v = redact(v)
 		}
-		fmt.Fprintf(in.O.Out, "%-9s %s=%s\n", "tunable", i.Key, v)
+		pr.Field(9, "tunable", fmt.Sprintf("%s=%s", i.Key, v))
 	}
 }
 
@@ -3247,20 +3249,22 @@ func (in *Installer) Status(ctx context.Context) error {
 	}
 	dir := in.O.Dir
 	get := func(k string) string { v, _ := env.Get(k); return v }
-	fmt.Fprintf(in.O.Out, "%s %s (revision %s)\nregistry  %s\n", get("STOWAGE_NAME"), get("STOWAGE_PROJECT_VERSION"), get("STOWAGE_REVISION"), get("STOWAGE_REGISTRY"))
+	pr := ui.New(in.O.Out, false)
+	fmt.Fprintln(in.O.Out, pr.Heading(fmt.Sprintf("%s %s (revision %s)", get("STOWAGE_NAME"), get("STOWAGE_PROJECT_VERSION"), get("STOWAGE_REVISION"))))
+	pr.Field(9, "registry", get("STOWAGE_REGISTRY"))
 	switch host, problem := in.heldLoginHost(); {
 	case host != "":
-		fmt.Fprintf(in.O.Out, "%-9s held for %s\n", "login", host)
+		pr.Field(9, "login", fmt.Sprintf("held for %s", host))
 	case problem != "":
-		fmt.Fprintf(in.O.Out, "%-9s unreadable: %s\n", "login", problem)
+		pr.Field(9, "login", fmt.Sprintf("unreadable: %s", problem))
 	}
 	p, by := in.tuneProfile(get)
-	fmt.Fprintf(in.O.Out, "%-9s %s (%s)\n", "tune", p, by)
+	pr.Field(9, "tune", fmt.Sprintf("%s (%s)", p, by))
 	// The allowlists' and the input table's states are read once, for the gateway line and the L4
 	// routes' lines.
 	ca := in.l4FactsOf(ctx, get)
 	if g := in.gatewayStatus(ctx, get, &ca); g != "" {
-		fmt.Fprintf(in.O.Out, "%-9s %s\n", "gateway", g)
+		pr.Field(9, "gateway", g)
 	}
 	split := in.volumesSplit()
 	switch unfinished, failed, _ := in.firstInstall(); {
@@ -3278,39 +3282,39 @@ func (in *Installer) Status(ctx context.Context) error {
 		fmt.Fprintln(in.O.Out, "the front waits for the restore, which brings its certificates back (an `acme` or `dns-cloudflare` mode): its routes are not served until then")
 	}
 	for _, r := range in.R.Spec.Front.Routes {
-		fmt.Fprintf(in.O.Out, "%-9s %s\n", r.Name, get(spec.URLVar(r.Name)))
+		pr.Field(9, r.Name, get(spec.URLVar(r.Name)))
 	}
 	// Each L4 route: its protocol and host port, and the endpoint the stack reads when it has one.
 	off, err := in.servicesOff(env)
 	if err != nil {
-		fmt.Fprintf(in.O.Out, "warning: the services whose profiles are off could not be read: %v\n", err)
+		pr.Warning(fmt.Sprintf("the services whose profiles are off could not be read: %v", err))
 	}
 	for _, r := range in.R.Spec.L4.Routes {
 		line := strings.TrimSpace(fmt.Sprintf("%s/%d %s", r.Protocol, r.Port, get(spec.L4Var(r.Name))))
 		if e := in.l4Exposure(r, get, off, ca); e != "" {
 			line += " · " + e
 		}
-		fmt.Fprintf(in.O.Out, "%-9s %s\n", r.Name, line)
+		pr.Field(9, r.Name, line)
 	}
 	if url := in.dockerEndpoint(env); url != "" {
-		fmt.Fprintf(in.O.Out, "%-9s %s\n", "endpoint", url)
+		pr.Field(9, "endpoint", url)
 	}
 	in.tunables(env, get("STOWAGE_TLS_MODE") != Loopback)
 	if get("STOWAGE_TLS_MODE") == "byo" {
 		st, err := certStatus(dir, time.Now(), in.renewHint())
 		if err != nil {
-			fmt.Fprintf(in.O.Out, "warning: the certificate could not be read: %v\n", err)
+			pr.Warning(fmt.Sprintf("the certificate could not be read: %v", err))
 		}
 		in.printCert(st)
 	}
 	for _, w := range in.caWarnings(ctx, in.R.Spec.Front.Routes, get("STOWAGE_TLS_MODE"), in.frontWaits(env), get) {
-		fmt.Fprintf(in.O.Out, "warning: %s\n", w)
+		pr.Warning(w)
 	}
 	if p := in.dockerPressure(ctx); p != nil {
 		if p.Level == "unknown" {
-			fmt.Fprintf(in.O.Out, "%-9s unknown: the disk cannot be read (soft %d%%, hard %d%%)\n", "pressure", p.SoftPct, p.HardPct)
+			pr.Field(9, "pressure", fmt.Sprintf("unknown: the disk cannot be read (soft %d%%, hard %d%%)", p.SoftPct, p.HardPct))
 		} else {
-			fmt.Fprintf(in.O.Out, "%-9s %s: %.1f%% used (soft %d%%, hard %d%%)\n", "pressure", p.Level, p.UsedPct, p.SoftPct, p.HardPct)
+			pr.Field(9, "pressure", fmt.Sprintf("%s: %.1f%% used (soft %d%%, hard %d%%)", p.Level, p.UsedPct, p.SoftPct, p.HardPct))
 		}
 		if l := p.Last; l != nil {
 			fmt.Fprintf(in.O.Out, "          last POST at %s (%s, %.1f%%): %s\n", l.At.Format(time.RFC3339), l.Level, l.UsedPct, l.Result)
@@ -3326,7 +3330,7 @@ func (in *Installer) Status(ctx context.Context) error {
 	// Compose's table says exited; the services down are told apart from one-shots that finished.
 	list, err := in.stackServices(ctx, env, nil)
 	if err != nil {
-		fmt.Fprintf(in.O.Out, "warning: which services are down could not be read: %v\n", err)
+		pr.Warning(fmt.Sprintf("which services are down could not be read: %v", err))
 		return nil
 	}
 	printDown(in.O.Out, list)

@@ -189,8 +189,8 @@ docs-only: a test reads it, so a change to it runs `make check`. Every other com
    e2e-full-vm alone, its `host.go`, `packages.go` (the firmware), `interfaces.go`, `ethtool.go` and `cores.go` e2e-full-vm too; `internal/install`'s `nftables*.go`, `ipvlan*.go` and `cpus*.go` (a service's table, address and cores) smoke-install, the lifecycle suites and e2e-full-vm (e2e-vm's project declares a kernel argument and a package); `internal/install/audit.go` smoke-install, the lifecycle suites and the VM's
    (e2e-kairos, e2e-vm);
    `internal/front` (the front every ship builds) e2e and the lifecycle suites; `internal/spec`,
-   `internal/providers`, `internal/command` and `internal/chown` (read by the installer and the
-   publisher) smoke-install, e2e and the lifecycle suites; the publisher's other packages
+   `internal/providers`, `internal/command`, `internal/chown` and `internal/ui` (read by the
+   installer and the publisher) smoke-install, e2e and the lifecycle suites; the publisher's other packages
    (`internal/hook`, `lock`, `project`, `dockerfile`, `digest`, `changelog`, `gitcmd`, `tofupkg`) e2e and
    the lifecycle suites, as `internal/publish`; `internal/graph` (every ship's skip and re-tag
    decision) e2e, the lifecycle suites and e2e-kairos; `examples/full/audit-allow.yaml` e2e-full and

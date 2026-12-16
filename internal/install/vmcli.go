@@ -22,6 +22,7 @@ import (
 	"github.com/norvexlabs/stowage/internal/lint"
 	"github.com/norvexlabs/stowage/internal/providers"
 	"github.com/norvexlabs/stowage/internal/spec"
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 // The verbs `<short>-stow` takes on a VM, where the OS bundle carries it.
@@ -1063,11 +1064,12 @@ func (c *hostClient) status(ctx context.Context, asJSON, values bool) error {
 	if asJSON {
 		return printJSON(c.out, st)
 	}
-	fmt.Fprintf(c.out, "os         %s %s\n", st.Name, st.OS)
+	pr := ui.New(c.out, false)
+	pr.Field(10, "os", fmt.Sprintf("%s %s", st.Name, st.OS))
 	if st.Installed == nil {
-		fmt.Fprintf(c.out, "installed  no (`sudo %s install` installs it)\n", c.ctl)
+		pr.Field(10, "installed", fmt.Sprintf("no (`sudo %s install` installs it)", c.ctl))
 	} else {
-		fmt.Fprintf(c.out, "installed  %s %s\n", st.Name, st.Installed)
+		pr.Field(10, "installed", fmt.Sprintf("%s %s", st.Name, st.Installed))
 		switch {
 		case st.VolumesSplit:
 			fmt.Fprintf(c.out, "           not running: a restore left the volumes half restored; `sudo %s restore OBJECT` again (with --unrecorded if it had it) finishes it\n", c.ctl)
@@ -1083,10 +1085,10 @@ func (c *hostClient) status(ctx context.Context, asJSON, values bool) error {
 		}
 	}
 	if st.Channel != "" {
-		fmt.Fprintf(c.out, "channel    %s\n", st.Channel)
+		pr.Field(10, "channel", st.Channel)
 	}
 	if st.Tune != "" {
-		fmt.Fprintf(c.out, "tune       %s\n", st.Tune)
+		pr.Field(10, "tune", st.Tune)
 	}
 	if st.Boot != "" {
 		boot := st.Boot
@@ -1096,7 +1098,7 @@ func (c *hostClient) status(ctx context.Context, asJSON, values bool) error {
 		if st.ResetFailed != "" {
 			boot += " (the first boot gave up: " + st.ResetFailed + ")"
 		}
-		fmt.Fprintf(c.out, "boot       %s\n", boot)
+		pr.Field(10, "boot", boot)
 	}
 	if j := st.BootJudged; j != nil {
 		judged := j.Verdict
@@ -1110,57 +1112,57 @@ func (c *hostClient) status(ctx context.Context, asJSON, values bool) error {
 		case j.Verdict == verdictNotInstalled:
 			judged += ": the gate ran before the first install; nothing was judged in this boot"
 		}
-		fmt.Fprintf(c.out, "judged     %s\n", judged)
+		pr.Field(10, "judged", judged)
 	} else if st.BootJudgedError != "" {
-		fmt.Fprintf(c.out, "judged     unknown: %s\n", st.BootJudgedError)
+		pr.Field(10, "judged", fmt.Sprintf("unknown: %s", st.BootJudgedError))
 	} else if st.BootSettled && st.Installed != nil && st.Boot != "" {
-		fmt.Fprintln(c.out, "judged     no verdict: the health gate ended without one in this boot (`journalctl -u "+st.Name+"-health` tells why)")
+		pr.Field(10, "judged", "no verdict: the health gate ended without one in this boot (`journalctl -u "+st.Name+"-health` tells why)")
 	}
 	if !st.BootSettled && st.Boot != "" {
-		fmt.Fprintln(c.out, "settling   the boot or its health gate still runs, or their state cannot be read (`systemctl status "+st.Name+" "+st.Name+"-health`)")
+		pr.Field(10, "settling", "the boot or its health gate still runs, or their state cannot be read (`systemctl status "+st.Name+" "+st.Name+"-health`)")
 	}
 	if fb := st.FailedBoot; fb != nil {
-		fmt.Fprintf(c.out, "failed     %s %s at %s: %s\n           diagnostics: %s\n", st.Name, fb.Release, fb.At.Format(time.RFC3339), fb.Reason, fb.Dir)
+		pr.Field(10, "failed", fmt.Sprintf("%s %s at %s: %s\n           diagnostics: %s", st.Name, fb.Release, fb.At.Format(time.RFC3339), fb.Reason, fb.Dir))
 		if fb.Kept != "" {
 			fmt.Fprintf(c.out, "           kept on this system, as going back is refused: %s\n", strings.ReplaceAll(fb.Kept, "\n", "\n           "))
 		}
 	}
 	if d := st.Disk; d != nil && d.Total > 0 {
-		fmt.Fprintf(c.out, "disk       %s: %s free of %s\n", d.Path, size(d.Available), size(d.Total))
+		pr.Field(10, "disk", fmt.Sprintf("%s: %s free of %s", d.Path, size(d.Available), size(d.Total)))
 	}
 	if p := st.Pressure; p != nil {
 		if p.Level == "unknown" {
-			fmt.Fprintf(c.out, "pressure   unknown: the disk cannot be read (soft %d%%, hard %d%%)\n", p.SoftPct, p.HardPct)
+			pr.Field(10, "pressure", fmt.Sprintf("unknown: the disk cannot be read (soft %d%%, hard %d%%)", p.SoftPct, p.HardPct))
 		} else {
-			fmt.Fprintf(c.out, "pressure   %s: %.1f%% used (soft %d%%, hard %d%%)\n", p.Level, p.UsedPct, p.SoftPct, p.HardPct)
+			pr.Field(10, "pressure", fmt.Sprintf("%s: %.1f%% used (soft %d%%, hard %d%%)", p.Level, p.UsedPct, p.SoftPct, p.HardPct))
 		}
 		if l := p.Last; l != nil {
 			fmt.Fprintf(c.out, "           last POST at %s (%s, %.1f%%): %s\n", l.At.Format(time.RFC3339), l.Level, l.UsedPct, l.Result)
 		}
 	}
 	if ct := st.Cert; ct != nil {
-		fmt.Fprintf(c.out, "cert       %s, valid until %s (%d days)\n", ct.Subject, ct.NotAfter.Format(time.DateOnly), ct.DaysLeft)
+		pr.Field(10, "cert", fmt.Sprintf("%s, valid until %s (%d days)", ct.Subject, ct.NotAfter.Format(time.DateOnly), ct.DaysLeft))
 		if ct.Warning != "" {
-			fmt.Fprintf(c.out, "           warning: %s\n", ct.Warning)
+			fmt.Fprintf(c.out, "           %s %s\n", pr.Warn("warning:"), ct.Warning)
 		}
 	}
 	for _, w := range st.CAWarnings {
-		fmt.Fprintf(c.out, "ca         warning: %s\n", w)
+		pr.Field(10, "ca", pr.Warn("warning:")+" "+w)
 	}
 	if st.RegistryLogin != "" {
-		fmt.Fprintf(c.out, "login      held for %s\n", st.RegistryLogin)
+		pr.Field(10, "login", fmt.Sprintf("held for %s", st.RegistryLogin))
 	}
 	if st.RegistryLoginError != "" {
-		fmt.Fprintf(c.out, "login      unreadable: %s\n", st.RegistryLoginError)
+		pr.Field(10, "login", fmt.Sprintf("unreadable: %s", st.RegistryLoginError))
 	}
 	if st.NetworkWarning != "" {
-		fmt.Fprintf(c.out, "network    warning: %s\n", st.NetworkWarning)
+		pr.Field(10, "network", pr.Warn("warning:")+" "+st.NetworkWarning)
 	}
 	if st.RebootPending {
-		fmt.Fprintln(c.out, "reboot     scheduled")
+		pr.Field(10, "reboot", "scheduled")
 	}
 	if st.Job != "idle" {
-		fmt.Fprintf(c.out, "job        %s\n", st.Job)
+		pr.Field(10, "job", st.Job)
 	}
 	if st.Installed == nil {
 		return nil

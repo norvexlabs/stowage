@@ -10,8 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -29,6 +29,7 @@ import (
 	"github.com/norvexlabs/stowage/internal/sbom"
 	"github.com/norvexlabs/stowage/internal/sigverify"
 	"github.com/norvexlabs/stowage/internal/spec"
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 // lintGate refuses to publish a project with lint errors; warnings are printed and pass.
@@ -354,7 +355,8 @@ func (o *options) printRelease(p *project.Project, r *publish.Ref) error {
 		return o.emitJSON(out)
 	}
 	m := r.Manifest
-	fmt.Fprintf(o.out, "%s %s revision %d · channel %s · tag %s · seq %d\n%s\n", m.Name, m.ProjectVersion, m.Revision, m.Channel, m.Tag, m.ReleaseSeq, r.Digest)
+	out := ui.New(o.out, false)
+	fmt.Fprintf(o.out, "%s\n%s\n", out.Heading(fmt.Sprintf("%s %s revision %d · channel %s · tag %s · seq %d", m.Name, m.ProjectVersion, m.Revision, m.Channel, m.Tag, m.ReleaseSeq)), out.Dim(r.Digest.String()))
 	if r.AuditOverride != "" {
 		fmt.Fprintf(o.out, "published past its audit gate: %s\n", r.AuditOverride)
 	}
@@ -573,7 +575,10 @@ func verifyCmd(o *options) *cobra.Command {
 			if len(args) == 1 {
 				v = args[0]
 			}
+			wait := ui.New(o.err, o.json).Spin("verifying the release on the registry")
+			pub.Log = wait
 			r, err := pub.Verify(cmd.Context(), channel, v, revision)
+			wait.Stop()
 			if err != nil {
 				return err
 			}
@@ -581,7 +586,7 @@ func verifyCmd(o *options) *cobra.Command {
 				return err
 			}
 			if !o.json {
-				fmt.Fprintln(o.out, "ok")
+				fmt.Fprintln(o.out, ui.New(o.out, false).OK("ok"))
 			}
 			return nil
 		},
@@ -726,7 +731,10 @@ func releasesCmd(o *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			wait := ui.New(o.err, o.json).Spin("reading the releases from the registry")
+			pub.Log = wait
 			rs, err := pub.Releases(cmd.Context(), channel)
+			wait.Stop()
 			if err != nil {
 				return err
 			}
@@ -737,17 +745,17 @@ func releasesCmd(o *options) *cobra.Command {
 				}
 				return o.emitJSON(out)
 			}
-			tw := tabwriter.NewWriter(o.out, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "CHANNEL\tVERSION\tREV\tSEQ\tTAG\tDATE\tYANKED")
+			out := ui.New(o.out, false)
+			var rows [][]string
 			for _, r := range rs {
 				m := r.Manifest
 				y := ""
 				if m.Yanked != nil {
-					y = m.Yanked.Reason
+					y = out.Warn(m.Yanked.Reason)
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\t%s\t%s\n", m.Channel, m.ProjectVersion, m.Revision, m.ReleaseSeq, m.Tag, m.Date.Format("2006-01-02 15:04"), y)
+				rows = append(rows, []string{m.Channel, m.ProjectVersion, strconv.Itoa(m.Revision), strconv.Itoa(m.ReleaseSeq), m.Tag, m.Date.Format("2006-01-02 15:04"), y})
 			}
-			return tw.Flush()
+			return out.Table([]string{"CHANNEL", "VERSION", "REV", "SEQ", "TAG", "DATE", "YANKED"}, rows)
 		},
 	}
 	c.Flags().StringVar(&channel, "channel", "", "only this channel")

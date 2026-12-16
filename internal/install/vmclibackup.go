@@ -14,10 +14,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 // backupCommand is `backup` and its verbs, which ask the host daemon.
@@ -259,10 +260,9 @@ func backupCommand(c *hostClient, name string, stdout, stderr io.Writer) *cobra.
 				fmt.Fprintln(stdout, "no backup in the destination or on the host")
 				return nil
 			}
-			tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tSIZE\tTIME")
+			var rows [][]string
 			for _, o := range l {
-				fmt.Fprintf(tw, "%s\t%s\t%s", o.Name, size(uint64(o.Size)), o.Time.UTC().Format(time.RFC3339))
+				row := []string{o.Name, size(uint64(o.Size)), o.Time.UTC().Format(time.RFC3339)}
 				var notes []string
 				if o.Local {
 					notes = append(notes, "local: kept on the host (backup export)")
@@ -271,11 +271,11 @@ func backupCommand(c *hostClient, name string, stdout, stderr io.Writer) *cobra.
 					notes = append(notes, "a profile the release dropped: never pruned")
 				}
 				if len(notes) > 0 {
-					fmt.Fprint(tw, "\t"+strings.Join(notes, "; "))
+					row = append(row, strings.Join(notes, "; "))
 				}
-				fmt.Fprintln(tw)
+				rows = append(rows, row)
 			}
-			return tw.Flush()
+			return ui.New(stdout, asJSON).Table([]string{"NAME", "SIZE", "TIME"}, rows)
 		},
 	}
 	jsonFlag(list)

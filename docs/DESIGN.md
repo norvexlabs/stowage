@@ -1159,6 +1159,11 @@ for layout and colour. Raw `read` prompts are not used.
   line-by-line prompts (not huh's accessible runner, which reads end of input as an answer), no
   cursor movement, readable by screen readers; end of input or Ctrl-C aborts, Enter keeps the
   answer given; colour follows `NO_COLOR`.
+- **Styled output, one rule** (`internal/ui`): styles, tables and spinners only on a terminal and
+  outside `--json`, `--sarif`, accessible mode and `NO_COLOR`; otherwise every helper prints the
+  exact text the command printed before it had styles (tabwriter tables, `%-Ns` fields, silent
+  waits), which tests hold byte for byte against goldens. Suites, the provider and stowage-deploy
+  read only the plain text or `--json`, so styling can never break them.
 - The same binary is the Docker shape's lifecycle command (`<short>-stow` is a name for it), so a
   re-run takes the first install's flags (`--set`, `--answers`, `--domains`, the front's ports) to
   change what the install recorded.

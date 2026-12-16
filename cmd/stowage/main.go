@@ -5,12 +5,12 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/norvexlabs/stowage/internal/cli"
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 // version is set at build time (-ldflags "-X main.version=…").
@@ -29,6 +29,6 @@ func main() {
 	if errors.As(err, &exit) {
 		os.Exit(exit.Code)
 	}
-	fmt.Fprintln(os.Stderr, "stowage:", err)
+	ui.New(os.Stderr, ui.PlainArgs(os.Args[1:])).ErrorLine("stowage:", err)
 	os.Exit(1)
 }

@@ -23,6 +23,7 @@ share; each shape's own fields and verbs are on its page:
 | A secrets file's `export: true`: whether `--secrets` makes the install made again, read before it runs | [below](#a-secrets-files-export-mark) |
 | Exit status: `0` done, `1` failed, `2` unknown (`kit check`), `3` refused | [below](#exit-status) |
 | `kit check`'s verdict: its line and its exit `0` proven, `1` not proven (the status its check exited with said in its line), `2` unknown; `vm kit check` over SSH | [kits.md](kits.md) |
+| Plain and styled text: when the output for people gets colours, tables and spinners, and when it is plain | [below](#plain-and-styled-text) |
 | `secrets export -o -`: the secrets, encrypted to age keys, on standard output (`install --secrets -` takes them back) | [installer.md](installer.md), `secrets export` |
 | The VM's `health`: whether the install is ready, as the health gate judges it | [vm.md](vm.md), `health` |
 | The installer image: one `<short>-stow` per platform, the release's payload appended to it (its tar, its length, `STOWAGE-PAYLOAD1`) | [publisher.md](publisher.md), "To verify an image" |
@@ -570,6 +571,23 @@ installer runs it, and this one fails (exit `1`: `its release manifest needs …
 does not read: run that installer`). A
 reader before Stowage 0.65.0 does not read `needs`: it fails on such a manifest as on any it does
 not decode (exit `1`).
+
+## Plain and styled text
+
+The text output for people is styled only on a terminal: colours, bold headings, `warning:` and
+the error's prefix (`stowage:`, `error:`) in colour, tables laid out by lipgloss (`stowage plan`,
+`stowage releases`, `backup list` on the VM), the key column of `status` (every shape), and a
+spinner on standard error while `stowage releases` and `stowage verify` read the registry. It is
+plain, byte for byte the text below and on each command's page, whenever any of these holds:
+
+- the stream is not a terminal (a pipe, a file, a program reading it) — each stream is judged on
+  its own, so `stowage plan 2>log` styles its table and leaves the log plain;
+- `--json`, `--sarif` or `--accessible` is given;
+- `ACCESSIBLE` is set to a non-empty value, or `TERM=dumb` (accessible mode, as for the prompts);
+- `NO_COLOR` is set, to any value, even empty ([no-color.org](https://no-color.org)).
+
+A plain table is columns two spaces apart; a plain wait prints nothing. A program reads `--json`,
+never the text; the text it may still read (a script's `grep`) is the plain text.
 
 ## Exit status
 

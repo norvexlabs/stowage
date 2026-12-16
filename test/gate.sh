@@ -212,8 +212,8 @@ for f in "${changed[@]}"; do
 		lifecycle "$f"
 		;;
 	# Read by the installer and the publisher alike: the spec's decoding, the providers' settings,
-	# the `command` contract, the volumes' ownership.
-	internal/spec/* | internal/providers/* | internal/command/* | internal/chown/*)
+	# the `command` contract, the volumes' ownership, the terminal output's styled/plain rule.
+	internal/spec/* | internal/providers/* | internal/command/* | internal/chown/* | internal/ui/*)
 		need smoke-install "$f"
 		need e2e "$f"
 		lifecycle "$f"

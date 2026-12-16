@@ -14,6 +14,12 @@ follow [SemVer](https://semver.org/).
   not affected carries a suppression; one that needs looking at has none; an artifact not audited
   is an error notification. The exit status is the same as without it. It is refused with `--json`
   or `--all`.
+- On a terminal, `stowage plan`, `stowage releases` and the VM's `backup list` print their tables
+  styled, `status` (every shape) styles its keys, warnings and errors are coloured, `stowage
+  verify` marks its `ok`, and `stowage releases` and `stowage verify` show a spinner while they
+  read the registry. Outside a terminal, under `--json`, `--sarif` or `--accessible`, in
+  accessible mode (`ACCESSIBLE`, `TERM=dumb`) and with `NO_COLOR` set, the output is unchanged,
+  byte for byte.
 
 ### Changed
 
