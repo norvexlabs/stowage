@@ -221,16 +221,6 @@ Cloud alone proven.
   route. Prove it with an e2e: an upstream reads the header and sees the test client's address
   over IPv4 and IPv6, on a pass-through route and on a TLS route.
 
-- **An HTTP route's client address is a stated, tested contract**: the front's `reverse_proxy`
-  sets `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` by Caddy's default, but the
-  README says nothing of what an upstream may read, and no test holds it: a Caddy upgrade or a
-  front change could drop or loosen it silently, and an upstream would then log or judge by the
-  front's own address, or by a header the client wrote. State it under the front: the upstream
-  gets the client's address in `X-Forwarded-For`, a client-sent value replaced, never appended
-  to (no `trusted_proxies`); without `--ipv6` an IPv6 client is the bridge's IPv4 gateway. Prove
-  it with an e2e: a request with a forged `X-Forwarded-For` reaches an echo upstream with the
-  test client's own address alone, over IPv4 and, with `--ipv6`, over IPv6.
-
 - **A file input on a chart**: lint refuses one asked on the `kubernetes` shape, as the Secret holds
   its recorded form and a chart can only mount a key as it is. A second Secret of the decoded
   contents, named in `.Values.stowage`, would give it the same reach as on Docker and the VM.

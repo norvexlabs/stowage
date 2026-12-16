@@ -2,7 +2,8 @@
 """Stand-in backend for the minimal example: just enough to exercise the Stowage contracts.
 
 serve          migrates the stored schema up to this release's, then readiness on /healthz/ready,
-               liveness on /healthz, the stored schema on /schema
+               liveness on /healthz, the stored schema on /schema, the X-Forwarded-* headers it received
+               on /forwarded
 schema-compat  the `command` provider contract (JSON on stdin/stdout; exit 2 = no answer)
 create-admin   the provision hook contract (env in, KEY=VALUE out, idempotent)
 kit-issue      a handoff's run: what `gives` lists, for the instance it is told, from what `ask` asked:
@@ -55,6 +56,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
         elif self.path == "/schema":
             body = json.dumps({"version": stored()})
+            self.send_response(200)
+        elif self.path == "/forwarded":
+            # What the front tells the upstream of its client: each header's every line, as received.
+            body = json.dumps({h: self.headers.get_all(h, []) for h in ("X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host")})
             self.send_response(200)
         else:
             body = json.dumps({"error": "not found"})

@@ -1158,6 +1158,21 @@ refusal is the verb's Result.
     `lb_try_duration`), its name resolved at each try: a container that stops — a restart, a
     start-first overlap's old one — costs a request a wait, not an error (a `GET` is also tried
     again after the connection failed; another method only when it could not connect).
+  - What the upstream (and the `forward_auth` service) reads of the client: `X-Forwarded-For` is
+    the address the front's connection comes from, alone — a value the client sent is replaced,
+    never appended to, as the front trusts no proxy (no `trusted_proxies`); `X-Forwarded-Proto` is
+    the scheme the client reached the front by (`https` in a TLS mode, `http` in loopback mode),
+    and `X-Forwarded-Host` the `Host` it asked for, each replacing the client's too (the
+    `forward_auth` service also gets `X-Forwarded-Method` and `X-Forwarded-Uri`, the request's).
+    `Host` is passed as the client sent it. Any other header the client sends (`Forwarded`, `X-Real-IP`)
+    reaches the upstream as it is, unless `strip_headers` lists it: an upstream reads its client's
+    address from `X-Forwarded-For` alone, and trusts it only from the front. The address is the
+    one the front sees, as `allow_input` judges it: a client on another host keeps its own through
+    the published ports; this machine's own requests may come from the stack network's gateway;
+    and without `--ipv6` every IPv6 client is that gateway's IPv4 address (Docker's userland
+    proxy). A client on the stack's network is its container's address. The VM runs this front,
+    with `vm create --ipv6`; on Kubernetes the chart's ingress serves the routes, and what it
+    forwards is the ingress controller's: Stowage promises nothing there.
   The values are checked when given (an address, a path `/…`, IPs and CIDRs) and written into
   the Caddyfile, so a change is a re-run's `--set`.
 - `publish_ca: { volume: V }`: the front copies the CA its certificates chain to into the

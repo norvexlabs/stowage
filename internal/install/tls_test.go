@@ -1123,6 +1123,39 @@ func TestARouteRefusesOtherSourcesThenStripsThenAsksTheAuthService(t *testing.T)
 	}
 }
 
+// What an upstream reads of its client is Caddy's own setting of X-Forwarded-For, -Proto and -Host
+// from the connection, a client-sent value replaced: no front, in any mode and with every guard,
+// trusts a proxy (trusted_proxies, which makes Caddy append to a client's X-Forwarded-For and keep
+// its -Proto and -Host), takes the client's address from a header (client_ip_headers), or sets a
+// header toward the upstream itself (header_up).
+func TestNoFrontTrustsAClientsForwardedHeaders(t *testing.T) {
+	t.Parallel()
+	f := spec.Front{TLSModes: []string{"internal", "none"}, Routes: []spec.Route{
+		{Name: "web", DomainInput: "WEB_DOMAIN", Upstream: "web:80", StripHeaders: []string{"X-Forwarded-*"}},
+		{Name: "api", DomainInput: "WEB_DOMAIN", Path: "/api", Upstream: "api:9090", AllowInput: "SOURCES",
+			ForwardAuth: &spec.ForwardAuth{AddressInput: "AUTH", CopyHeaders: []string{"X-User"}}},
+		{Name: "ops", DomainInput: "OPS_DOMAIN", Upstream: "api:9091", BasicAuth: &spec.BasicAuth{User: "ops", Secret: "PW"}},
+	}}
+	vals := map[string]string{"SOURCES": "192.0.2.0/24", "AUTH": "auth:4180"}
+	get := func(k string) string { return vals[k] }
+	logins := map[string]login{"ops": {User: "ops", Hash: "$2a$10$x"}}
+	domains := map[string]string{"web": "web.example.test", "api": "web.example.test", "ops": "ops.example.test"}
+	for name, cf := range map[string]string{
+		"loopback": loopbackCaddyfile(f, nil, get, logins),
+		"internal": tlsCaddyfile(f, nil, "internal", domains, acmeIssuer{}, "443", false, get, logins),
+		"acme":     tlsCaddyfile(f, nil, "acme", domains, acmeIssuer{Email: "ops@example.test"}, "443", false, get, logins),
+	} {
+		if !strings.Contains(cf, "reverse_proxy api:9090") || !strings.Contains(cf, "forward_auth auth:4180") {
+			t.Fatalf("%s: the Caddyfile proxies none of the routes:\n%s", name, cf)
+		}
+		for _, bad := range []string{"trusted_proxies", "client_ip_headers", "header_up"} {
+			if strings.Contains(cf, bad) {
+				t.Errorf("%s: the Caddyfile holds %s, so a client's X-Forwarded-* may reach the upstream:\n%s", name, bad, cf)
+			}
+		}
+	}
+}
+
 // A route with a login refuses a source its allowlist leaves out first, then asks for the login,
 // whose Authorization the upstream never sees; with no password it refuses everyone.
 func TestARouteAsksForItsLogin(t *testing.T) {

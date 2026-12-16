@@ -3,6 +3,17 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.71.0]
+
+### Added
+
+- What an upstream behind the front reads of its client is stated and held: `X-Forwarded-For`
+  is the address the front's connection comes from alone (a value the client sent is replaced,
+  never appended to; the front trusts no proxy), `X-Forwarded-Proto` and `X-Forwarded-Host` are
+  the front's, and without `--ipv6` an IPv6 client is the stack network's IPv4 gateway. Other
+  client headers (`Forwarded`, `X-Real-IP`) pass as sent unless `strip_headers` lists them; on
+  Kubernetes the chart's ingress decides.
+
 ## [0.70.0] - 2026-12-16
 
 ### Added

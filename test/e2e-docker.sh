@@ -126,6 +126,46 @@ sum=$(sha256sum "$D/.env" "$D/compose.yaml")
 [[ $(sha256sum "$D/.env" "$D/compose.yaml") == "$sum" ]] || fail "a re-run changed .env or compose.yaml"
 running 1.0.0 1
 
+step "what an upstream reads of its client: X-Forwarded-For the client's address alone (a forged one replaced), -Proto and -Host the front's; over IPv4, then IPv6 (--ipv6)"
+# The forged headers every request below sends; the API's /forwarded echoes the ones it receives.
+FORGED=(-H 'X-Forwarded-For: 203.0.113.9' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-Host: forged.example')
+# svc <service>: the stack's container of that service.
+svc() { docker ps -q --filter "label=com.docker.compose.project=$(project)" --filter "label=com.docker.compose.service=$1"; }
+# addr <service> <IPAddress|GlobalIPv6Address>: that container's address on the stack's default network.
+addr() { docker inspect -f "{{(index .NetworkSettings.Networks \"$(project)_default\").$2}}" "$(svc "$1")"; }
+# net_ipv6: whether the stack's default network has IPv6 (true or false). An address read on a
+# network without it is no empty string but Docker's rendering of none ("invalid IP").
+net_ipv6() { docker network inspect -f '{{.EnableIPv6}}' "$(project)_default"; }
+# forwarded_from_api <front address literal> <want>: the API's container, a client on the stack's
+# network, asks the front's api route (the spec's second, so port 10001 in the front's container)
+# for /forwarded with the forged headers; the API must see its own address alone, want.
+forwarded_from_api() {
+	docker exec "$(svc api)" python3 -c 'import sys, urllib.request
+h = {"X-Forwarded-For": "203.0.113.9", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "forged.example", "Host": "notes.test"}
+print(urllib.request.urlopen(urllib.request.Request(sys.argv[1], headers=h), timeout=10).read().decode())' "http://$1:10001/forwarded" >"$WORK/forwarded.json" ||
+		{ stack_logs >&2; fail "a request to the front at $1 from the stack's network"; }
+	jq -e --arg a "$2" '. == {"X-Forwarded-For": [$a], "X-Forwarded-Proto": ["http"], "X-Forwarded-Host": ["notes.test"]}' "$WORK/forwarded.json" >/dev/null ||
+		{ cat "$WORK/forwarded.json"; fail "through the front at $1 the upstream does not read its client's address $2 alone, or a forged X-Forwarded-Proto or -Host"; }
+}
+# From this host, through the published port: the front's client is whatever address Docker hands
+# it, one address, never the forged one.
+curl -sf --max-time 10 "${FORGED[@]}" "http://127.0.0.1:$API_PORT/forwarded" >"$WORK/forwarded-host.json" || fail "GET /forwarded through the api route"
+jq -e '."X-Forwarded-For" as $f | ($f | length) == 1 and ($f[0] | test("^[0-9]+(\\.[0-9]+){3}$")) and $f[0] != "203.0.113.9" and
+	."X-Forwarded-Proto" == ["http"] and ."X-Forwarded-Host" == ["127.0.0.1:'"$API_PORT"'"]' "$WORK/forwarded-host.json" >/dev/null ||
+	{ cat "$WORK/forwarded-host.json"; fail "a forged X-Forwarded-* from this host reached the upstream, or X-Forwarded-For is not one address"; }
+forwarded_from_api "$(addr stowage-front IPAddress)" "$(addr api IPAddress)"
+[[ $(net_ipv6) == false ]] || fail "the stack's network has IPv6 before --ipv6"
+# --ipv6 makes the stack's network again with IPv6: an IPv6 client is seen by its own address.
+"${CTL[@]}" --dir "$D" --no-input --ipv6 >"$WORK/rerun-ipv6.log" 2>&1 || { cat "$WORK/rerun-ipv6.log"; fail "re-run --ipv6"; }
+running 1.0.0 1
+front6=$(addr stowage-front GlobalIPv6Address) api6=$(addr api GlobalIPv6Address)
+[[ $(net_ipv6) == true && $front6 == *:* && $api6 == *:* ]] || fail "--ipv6 gave the front ($front6) or the API ($api6) no IPv6 address"
+forwarded_from_api "[$front6]" "$api6"
+forwarded_from_api "$(addr stowage-front IPAddress)" "$(addr api IPAddress)"
+"${CTL[@]}" --dir "$D" --no-input --ipv6=false >"$WORK/rerun-ipv4.log" 2>&1 || { cat "$WORK/rerun-ipv4.log"; fail "re-run --ipv6=false"; }
+running 1.0.0 1
+[[ $(net_ipv6) == false ]] || { cat "$WORK/rerun-ipv4.log"; fail "--ipv6=false left the stack's network with IPv6"; }
+
 step "--given on a re-run: an input replaced and logged, then given back"
 given() {
 	printf 'project: notes\ninputs: {ADMIN_EMAIL: %s}\n' "$1" | "${CTL[@]}" --dir "$D" --no-input --given - >"$WORK/given.log" 2>&1 || { cat "$WORK/given.log"; fail "--given $1"; }
