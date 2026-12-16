@@ -15,6 +15,12 @@ follow [SemVer](https://semver.org/).
   is an error notification. The exit status is the same as without it. It is refused with `--json`
   or `--all`.
 
+### Changed
+
+- Base images repinned to their upstreams' latest builds: the OS bundle's Ubuntu 26.04 base, the
+  scanner's grype image, the Go builder of the scanner and the backup runner, the disk tools' Debian
+  base, and the examples' Postgres, Python and BusyBox images.
+
 ## [0.69.0] - 2026-12-16
 
 ### Added

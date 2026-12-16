@@ -25,7 +25,7 @@ import (
 // (ship, stowage audit).
 const (
 	Syft  = "docker.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a"
-	Grype = "docker.io/anchore/grype:v0.122.1@sha256:f51a9094a94d5842328a89f11175dfbec7ca7cf148c7fdd0030d1747cff7df7f"
+	Grype = "docker.io/anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c"
 	// Key is the image of the scanner a signing release carries (Dockerfile), so a mirror carries
 	// it to an install that audits without reaching the internet.
 	Key = "audit"

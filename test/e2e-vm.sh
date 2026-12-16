@@ -44,7 +44,7 @@
 # fallback then cross between the two Stowages' OS bundles, both ways.
 set -euo pipefail
 
-PG=postgres:18-alpine@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395
+PG=postgres:18-alpine@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d
 . "$(dirname "$0")/vm.sh"
 vm_env
 . "$(dirname "$0")/lib.sh"

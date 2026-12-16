@@ -1,9 +1,9 @@
-FROM python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d AS build
+FROM python:3.13-alpine@sha256:8451adc2cf05f2fb0c76ef80e3a9f9b6866b1d20137f6d39e9dc955c41cb7f56 AS build
 ARG FEATURES=core
 COPY server/ /src/server/
 RUN echo "features: ${FEATURES}" > /src/build-info
 
-FROM python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d AS runtime
+FROM python:3.13-alpine@sha256:8451adc2cf05f2fb0c76ef80e3a9f9b6866b1d20137f6d39e9dc955c41cb7f56 AS runtime
 ARG STOWAGE_PROJECT_VERSION=dev
 ENV ATLAS_VERSION=${STOWAGE_PROJECT_VERSION}
 # "true": this release reads a schema newer than its own, so a rollback to it is allowed until a

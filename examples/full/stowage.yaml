@@ -249,7 +249,7 @@ shapes:
     unserved: [ingest]                                            # no route of the chart serves the ingest: its senders reach it their own way
     guarded: [api, ops, echo-udp]                                 # the chart's ingress or the operator's asks for the login, the certificate and the authentication service; the cluster's firewall holds echo-udp's sources
   kairos:
-    base: ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c
+    base: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     kairos_init: quay.io/kairos/kairos-init:v4.9.3@sha256:0fee48fe520f6ed5db04717765f72410830e331a3c0d83f79db8240dd75e0e21
     disk_formats: [raw, qcow2, ova, vhd, gce, iso, netboot]
     cloud_publish: [aws, azure, gcp]

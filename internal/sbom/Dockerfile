@@ -6,7 +6,7 @@
 # `stowage ship` builds it for each signing project and publishes it next to the project's images;
 # this file's bytes are its inputs. The base is pinned by digest. grype is cross-compiled on the
 # publisher's own platform, and its version read from its build information, never run there.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS builder
 ARG TARGETOS TARGETARCH
 WORKDIR /build
 RUN go mod init build \

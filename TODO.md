@@ -24,7 +24,7 @@ Cloud alone proven.
      GO-2026-6824), the scanner over grype 0.122.1 (go-jose 4.1.7 over 4.1.6, x/net 0.65.0 over
      0.62.0) and the backup runner over rclone 1.76.1 (x/net 0.65.0 over 0.62.0). The
      canonical form is a later upstream release that carries the module at that version or later.
-     Move the recipe to that release and drop its `--replace` / `go get`. Checked 2026-12-15:
+     Move the recipe to that release and drop its `--replace` / `go get`. Checked 2026-12-16:
      Caddy 2.11.9 and grype 0.122.1 are the latest; rclone 1.76.1 carries pkg/sftp 1.13.13
      (GO-2026-7077) and chi 5.5.0.
    - Alpine packages raised over a pinned base: `zlib>=1.4` (CVE-2026-4738), `libssl3>=3.5.10-r0`
@@ -33,7 +33,7 @@ Cloud alone proven.
      (BusyBox, CVE-2026-140044) in `internal/front/Dockerfile` and `internal/backup/Dockerfile`.
      These make the image depend on what Alpine's mirror serves at build time, so the recipe's
      digest no longer decides the image. The canonical form is a base image whose own build
-     carries the fix: repin its digest and drop the raise. Checked 2026-12-15: the latest builds
+     carries the fix: repin its digest and drop the raise. Checked 2026-12-16: the latest builds
      of alpine 3.24.4 and caddy 2.11.9-alpine still ship zlib 1.3.2-r1, OpenSSL 3.5.9 and BusyBox
      1.37.0-r31; python 3.13-alpine and postgres 18-alpine, on Alpine 3.25.0, carry the fixes (the
      examples' raises over them are gone).
@@ -51,7 +51,7 @@ Cloud alone proven.
      once Docker ships a fixed build. Docker's containerd.io 2.4.3 builds runc 1.5.3 with
      golang.org/x/net 0.55.0, but runc compiles x/net's bpf package alone (its vendor/modules.txt),
      and containerd v2.4.3 none of x/net's html: the scanner matches by version, and the binaries
-     are stripped, so govulncheck cannot judge them. Checked 2026-12-15: containerd's release/2.4
+     are stripped, so govulncheck cannot judge them. Checked 2026-12-16: containerd's release/2.4
      pins runc v1.6.0 (x/net 0.63.0), so containerd.io 2.4.4 should clear it; runc's release-1.5
      stays on x/net 0.55.0; containerd 2.4 and Compose v5.8.1 still require x/net 0.60.0
      (GO-2026-6860, in a package neither compiles). Caddy's master no longer requires go-jose/v3:
