@@ -605,6 +605,33 @@ It is plain, byte for byte the text below and on each command's page, whenever a
 - `ACCESSIBLE` is set to a non-empty value, or `TERM=dumb` (accessible mode, as for the prompts);
 - `NO_COLOR` is set, to any value, even empty ([no-color.org](https://no-color.org)).
 
+`<short>-stow`, on every shape, styles the same way, standard error (its run log) and standard
+output each judged on its own:
+
+- the run log of every verb (install, `upgrade`, `rollback`, `reset-db`, `backup`, `restore`,
+  `network`, the `k8s` and VM verbs): a line's leading `warning:`, `error:` and `note:` in colour,
+  a tool's prefix (`helm:`, `kubectl:`, `tuning:`) dimmed, the verb a step starts with
+  (`pulling`, `starting`, `restoring`…) in bold; the rest of each line is never changed. A VM's
+  or a Docker host's job (an upgrade, a backup, a restore), followed from its log, gets the same
+  styles on its indented lines;
+- a spinner on standard error while it waits: each image pull, helm's install, upgrade,
+  rollback and uninstall (`--wait`), the provision Job on Kubernetes, the VM's first install
+  waiting for the release's images, and each job a VM's or a Docker host's daemon runs while it
+  is followed. What the tool or the job prints meanwhile is printed a whole line at a time above
+  the spinner. On a terminal, a tool the installer waits for writes to a pipe, not to the
+  terminal itself;
+- tables with a header: `ps` (every shape: service, state and health, image; on Docker read from
+  Compose's JSON in place of Compose's own table) and `tune`'s report (state, setting, value),
+  the states coloured; `down:` in colour;
+- `updates`: `no upgrade` in bold, the release an upgrade installs in colour; `kit check`'s
+  verdict (`proven`, `unknown`, `not proven`) in colour, `kit create`'s keys and code styled; a
+  byo certificate's line in `status` and its warning.
+
+Every question `<short>-stow` asks is a huh form on a terminal, plain numbered lines in
+accessible mode. Without a terminal, or with `--no-input`, nothing is asked: flags, `--answers`
+and `--yes` give what a question would, a default is taken where there is one, and a
+confirmation or a value with none refuses, naming the flag (or the pipe) that gives it.
+
 A plain table is columns two spaces apart; a plain wait prints nothing. A program reads `--json`,
 never the text; the text it may still read (a script's `grep`) is the plain text.
 

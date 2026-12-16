@@ -1248,7 +1248,7 @@ func (in *Installer) k8sDeploy(ctx context.Context, upgrade bool) (err error) {
 	if awaited {
 		o.logf("helm: not waiting for the release to be ready: it awaits its data (label %s on the Secret %s), so a release that is not ready is neither failed nor rolled back; `%s` once the backup is loaded runs the provision hook and ends the wait", restoreAwaitedLabel, k.provisionName(), in.k8sCtl("provision"))
 	}
-	if _, err := in.helm(ctx, Cmd{Args: args, Stream: o.Log}); err != nil {
+	if err := in.helmWaited(ctx, "helm: waiting for "+k.Release, args); err != nil {
 		if sysctls {
 			err = fmt.Errorf("%w\na node whose kubelet does not allow the pods' sysctls refuses them (SysctlForbidden), as does a namespace whose Pod Security level is not privileged: `%s` prints the kubelet's setting", err, in.k8sCtl("tune"))
 		}
@@ -1668,7 +1668,7 @@ func (in *Installer) K8sRollback(ctx context.Context) (err error) {
 	}
 	mutated = !o.DryRun // helm rolls the release back
 	o.logf("helm: rolling %s in %s back to revision %d", k.Release, k.Namespace, to)
-	if _, err := in.helm(ctx, Cmd{Args: args, Stream: o.Log}); err != nil {
+	if err := in.helmWaited(ctx, "helm: rolling "+k.Release+" back", args); err != nil {
 		return err
 	}
 	if o.DryRun {

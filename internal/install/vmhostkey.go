@@ -161,7 +161,7 @@ func printHostKey(out, errOut io.Writer, k *VMHostKey, err error, asJSON bool) e
 		return werr
 	}
 	if k.Note != "" && errOut != nil {
-		fmt.Fprintln(errOut, "note: "+k.Note)
+		fmt.Fprintln(errOut, runPrinter(errOut).LogLine("note: "+k.Note))
 	}
 	return err
 }

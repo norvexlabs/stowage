@@ -42,7 +42,7 @@ func newCommandOn(platform string, r *Release, self string, stdout, stderr io.Wr
 	if r.Manifest.Bundled() {
 		return vmCommand(r, self, stdout, stderr, terminal, clientTimes{})
 	}
-	o := Options{Out: stdout, Log: stderr, Docker: ExecTool{Bin: "docker"}, SSH: ExecTool{Bin: "ssh"}, Self: self, K8s: tools,
+	o := Options{Out: stdout, Log: stderr, term: newRunTerm(stderr), Docker: ExecTool{Bin: "docker"}, SSH: ExecTool{Bin: "ssh"}, Self: self, K8s: tools,
 		Tune: hostTune(r.Ctl(), runHost, tune.SystemLook, ""), Platform: platform}
 	if _, err := os.Stat("/proc/self/exe"); err == nil {
 		o.SelfExe = "/proc/self/exe" // the running file, even when its path was replaced since

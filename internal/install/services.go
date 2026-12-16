@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 // maxLogTail bounds `logs --tail`, as the VM's daemon does.
@@ -33,11 +35,15 @@ func (in *Installer) stackService(ctx context.Context, name string) (*EnvFile, e
 	return env, nil
 }
 
-// Ps prints the stack's services, their state and health: Compose's table, or its JSON lines.
+// Ps prints the stack's services, their state and health: Compose's table, or its JSON lines; on a
+// terminal (styled), the table every shape's ps prints (printServices), read from that JSON.
 func (in *Installer) Ps(ctx context.Context, asJSON bool) error {
 	env, err := in.open()
 	if err != nil {
 		return err
+	}
+	if pr := runPrinter(in.O.Out); pr.On && !asJSON {
+		return in.psTable(ctx, env, pr)
 	}
 	args := []string{"ps", "--all"}
 	if asJSON {
@@ -45,6 +51,17 @@ func (in *Installer) Ps(ctx context.Context, asJSON bool) error {
 	}
 	_, err = in.O.Docker.Run(ctx, Cmd{Args: append(in.composeBase(), args...), Env: env.Environ(in.O.environ()), Stdout: in.O.Out, Stream: in.O.Log})
 	return err
+}
+
+// psTable prints the stack's services as every shape's ps does (printServices), from the list
+// status reads (stackServices: a declared service with no container is listed, a front held
+// while the install awaits its data is not down).
+func (in *Installer) psTable(ctx context.Context, env *EnvFile, pr ui.Printer) error {
+	list, err := in.stackServices(ctx, env, nil)
+	if err != nil {
+		return err
+	}
+	return printServices(pr, list)
 }
 
 // Logs prints a service's last tail log lines (1 to maxLogTail), and with follow the ones it

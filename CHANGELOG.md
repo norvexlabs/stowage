@@ -21,6 +21,18 @@ follow [SemVer](https://semver.org/).
   wait; `stowage audit` colours its verdict and counts by severity; `stowage lint` colours its
   errors and warnings. Outside a terminal, under `--json` or `--sarif`, in accessible mode and with
   `NO_COLOR` set, the output is unchanged, byte for byte.
+### Changed
+
+- On a terminal, `<short>-stow` (every shape) styles its run log: `warning:`, `error:` and
+  `note:` in colour, the verb a step starts with in bold, a tool's prefix dimmed, a VM's or a
+  Docker host's job log alike. It shows a spinner while it pulls an image, while helm installs,
+  upgrades, rolls back or uninstalls, while the provision Job runs on Kubernetes, while a VM's
+  first install waits for the release's images and while a job it follows runs; what the tool
+  or the job prints meanwhile appears a whole line at a time above it. `ps` (every shape) and
+  `tune` print tables with a header and coloured states (on Docker, `ps` reads Compose's JSON in
+  place of Compose's own table), `updates` and `kit check`'s verdict stand out. Outside a
+  terminal, under `--json` or `--accessible`, in accessible mode or with `NO_COLOR`, the text is
+  unchanged byte for byte.
 
 ## [0.70.0] - 2026-12-16
 

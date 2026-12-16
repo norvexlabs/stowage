@@ -43,7 +43,7 @@ const bootLockWait = 10 * time.Minute
 // times are the client's clocks (tests shorten them; zero is the real ones).
 func vmCommand(r *Release, self string, stdout, stderr io.Writer, terminal func(accessible bool) Prompter, times clientTimes) *cobra.Command {
 	name := r.Spec.Name
-	o := Options{Out: stdout, Log: stderr, Docker: ExecTool{Bin: "docker"}, Self: self, Dir: VMDir(name), Offline: true, Preloaded: true,
+	o := Options{Out: stdout, Log: stderr, term: newRunTerm(stderr), Docker: ExecTool{Bin: "docker"}, Self: self, Dir: VMDir(name), Offline: true, Preloaded: true,
 		Firewall: PortRules, HostsFile: VMHostsFile(name), Host: HostTool{}, Tune: vmTune(r.Ctl()), TunedAtBoot: true}
 	if _, err := os.Stat("/proc/self/exe"); err == nil {
 		o.SelfExe = "/proc/self/exe"
@@ -1183,15 +1183,7 @@ func (c *hostClient) services(ctx context.Context, asJSON bool) error {
 	if asJSON {
 		return printJSON(c.out, list)
 	}
-	for _, s := range list {
-		state := s.State
-		if s.Health != "" {
-			state += " (" + s.Health + ")"
-		}
-		fmt.Fprintf(c.out, "%-20s %-22s %s\n", s.Service, state, s.Image)
-	}
-	printDown(c.out, list)
-	return nil
+	return printServices(runPrinter(c.out), list)
 }
 
 func (c *hostClient) updates(ctx context.Context, channel, version string) (Update, error) {
@@ -1226,28 +1218,31 @@ func printUpdate(w io.Writer, u Update) {
 
 // printUpdateOf prints u, the release an upgrade of what runs (the VM's OS, a Docker install, a
 // helm release) would install, or that there is none to, every shape's `updates` alike; upgrade
-// is the shape's upgrade verb.
+// is the shape's upgrade verb. Styled, "no upgrade" and the release an upgrade installs stand out.
 func printUpdateOf(w io.Writer, u Update, runs, upgrade string) {
+	pr := runPrinter(w)
+	none := pr.Heading("no upgrade")
 	if u.LeftByRollback {
-		fmt.Fprintf(w, "no upgrade on %s: the install went back from %s, and the boot does not upgrade to it again: a new revision of %s is the way forward\n", u.Channel, u.Target, u.Target.Version)
+		fmt.Fprintf(w, "%s on %s: the install went back from %s, and the boot does not upgrade to it again: a new revision of %s is the way forward\n", none, u.Channel, u.Target, u.Target.Version)
 		return
 	}
 	if u.Follows != "" {
 		defer fmt.Fprintf(w, "%s follows %s: `%s --version` moves it on %s alone\n", runs, u.Follows, upgrade, u.Follows)
 	}
 	if u.NoInstaller {
-		fmt.Fprintf(w, "no upgrade on %s: %s runs %s; %s, after it, was published without an installer, which `%s --version` fetches\n", u.Channel, runs, u.Current, u.Target, upgrade)
+		fmt.Fprintf(w, "%s on %s: %s runs %s; %s, after it, was published without an installer, which `%s --version` fetches\n", none, u.Channel, runs, u.Current, u.Target, upgrade)
 		return
 	}
 	if !u.Available {
-		fmt.Fprintf(w, "no upgrade on %s: %s runs %s, the release found is %s\n", u.Channel, runs, u.Current, u.Target)
+		fmt.Fprintf(w, "%s on %s: %s runs %s, the release found is %s\n", none, u.Channel, runs, u.Current, u.Target)
 		return
 	}
+	target := pr.OK(u.Target.String())
 	if u.Rewrite {
-		fmt.Fprintf(w, "%s on %s: the VM runs it from the passive system (a boot that failed went back to it); an upgrade writes it to the active slot again\n", u.Target, u.Channel)
+		fmt.Fprintf(w, "%s on %s: the VM runs it from the passive system (a boot that failed went back to it); an upgrade writes it to the active slot again\n", target, u.Channel)
 		return
 	}
-	fmt.Fprintf(w, "%s on %s: %s runs %s\n", u.Target, u.Channel, runs, u.Current)
+	fmt.Fprintf(w, "%s on %s: %s runs %s\n", target, u.Channel, runs, u.Current)
 	if u.Changelog != "" {
 		fmt.Fprintf(w, "\n%s\n", strings.TrimSpace(u.Changelog))
 	}
@@ -1291,6 +1286,8 @@ type jobEvents struct {
 	job *JobStatus
 	// ended is the job's job.ended, lost its job.lost.
 	ended, lost *Event
+	// pr styles the job's log lines (ui.Printer.LogLine); plain, they are printed as they are.
+	pr ui.Printer
 }
 
 // read tells the job's end or loss was read: from then on it is the follow's answer, whatever a
@@ -1385,7 +1382,7 @@ func (c *hostClient) rebootNote(j JobStatus, seen rebootSeen) string {
 // logged prints j's log lines (from f.since on) and moves f.since past them.
 func (c *hostClient) logged(w io.Writer, f *jobEvents, j JobStatus) {
 	for _, l := range j.Log {
-		fmt.Fprintf(w, "  %s\n", l)
+		fmt.Fprintf(w, "  %s\n", f.pr.LogLine(l))
 	}
 	f.since = max(f.since, j.LogTotal)
 }
@@ -1454,7 +1451,13 @@ func (c *hostClient) readOn(ctx context.Context, f *jobEvents) {
 // the journal's number is followed by the job's log alone, which the follow says. A context that
 // ends is never the job's end (stopped). Every request is bounded (its wait and the client's patience).
 func (c *hostClient) followJob(ctx context.Context, w io.Writer, started JobStarted) (JobStatus, error) {
-	f := &jobEvents{started: started}
+	f := &jobEvents{started: started, pr: runPrinter(w)}
+	if f.pr.On {
+		// A spinner below the job's log while it runs.
+		wait := f.pr.Wait(strings.TrimSpace(started.Job + " " + started.Target))
+		defer wait.Stop()
+		w = wait
+	}
 	if started.Events == nil {
 		f.blind = true
 		fmt.Fprintf(w, "the event journal does not hold this %s's start (%s): it is followed by its log alone\n",

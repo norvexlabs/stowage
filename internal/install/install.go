@@ -154,7 +154,9 @@ type Options struct {
 	// own Result there.
 	Machine io.Writer
 	Log     io.Writer // progress, docker output
-	Docker  Tool
+	// term is the terminal Log is styled on, nil when it is plain (runlog.go).
+	term   *runTerm
+	Docker Tool
 	// SSH is ssh, which the vm verbs reach a VM with (link).
 	SSH  Tool
 	Rand io.Reader
@@ -231,8 +233,6 @@ func hostPlatform() string { return runtime.GOOS + "/" + runtime.GOARCH }
 
 // platform is the platform this installer runs on (Options.Platform).
 func (o *Options) platform() string { return cmp.Or(o.Platform, hostPlatform()) }
-
-func (o *Options) logf(format string, a ...any) { fmt.Fprintf(o.Log, format+"\n", a...) }
 
 // cos is where Kairos marks the system it booted.
 func (o *Options) cos() string { return cmp.Or(o.Cos, kairosCos) }
@@ -3333,7 +3333,7 @@ func (in *Installer) Status(ctx context.Context) error {
 		pr.Warning(fmt.Sprintf("which services are down could not be read: %v", err))
 		return nil
 	}
-	printDown(in.O.Out, list)
+	printDown(pr, list)
 	return nil
 }
 
@@ -3895,7 +3895,10 @@ func (in *Installer) fetchList(ctx context.Context, env *EnvFile, list []image, 
 	defer cleanup()
 	for _, r := range missing {
 		in.O.logf("pulling %s", r)
-		if _, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"pull", "--quiet", r}, Env: cfg, Stream: in.O.Log}); err != nil {
+		log, stop := in.O.wait("pulling " + imageName(r))
+		_, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"pull", "--quiet", r}, Env: cfg, Stream: log})
+		stop()
+		if err != nil {
 			return fmt.Errorf("%w\nnothing was written; for an install without registry access, load the images and use --offline", err)
 		}
 	}

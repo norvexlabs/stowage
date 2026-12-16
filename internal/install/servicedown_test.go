@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 func TestServiceDown(t *testing.T) {
@@ -162,7 +164,7 @@ func TestStackServicesNamesTheMissingAndSkipsOneOffs(t *testing.T) {
 func TestPrintDown(t *testing.T) {
 	t.Parallel()
 	var b bytes.Buffer
-	printDown(&b, []Service{
+	printDown(ui.Printer{W: &b}, []Service{
 		{Service: "api", State: "exited", ExitCode: 137, OOMKilled: true, MemLimit: 96 << 20},
 		{Service: "seed", State: "exited"},
 		{Service: "web", State: "running"},

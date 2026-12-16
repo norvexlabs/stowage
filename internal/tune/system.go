@@ -764,17 +764,22 @@ func Drift(items []Item) int {
 	return n
 }
 
-// Print writes the report.
+// Print writes the report: a line per item, its state, its setting and its value (Value).
 func Print(w io.Writer, items []Item) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, it := range items {
-		if it.State == Advice || it.State == NA {
-			fmt.Fprintf(tw, "%s\t%s %s\t%s\n", it.State, it.Kind, it.Name, strings.TrimSpace(it.Have+" "+it.Want))
-			continue
-		}
-		fmt.Fprintf(tw, "%s\t%s %s\t%s → %s\n", it.State, it.Kind, it.Name, it.Have, it.Want)
+		fmt.Fprintf(tw, "%s\t%s %s\t%s\n", it.State, it.Kind, it.Name, it.Value())
 	}
 	return tw.Flush()
+}
+
+// Value is what the report says of the item's value: what the host has → what it wants, or for
+// advice and an item that does not apply, the two as one sentence.
+func (it Item) Value() string {
+	if it.State == Advice || it.State == NA {
+		return strings.TrimSpace(it.Have + " " + it.Want)
+	}
+	return it.Have + " → " + it.Want
 }
 
 // daemonValue is the JSON at path in the daemon file raw (canonical: keys sorted), and whether

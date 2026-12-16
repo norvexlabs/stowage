@@ -715,12 +715,9 @@ Cloud alone proven.
 
 - **Provision hook networks**: the hook joins the project's `default` network only; a stack whose
   services live on named networks only would need `hooks.provision` to name one.
-- **Charm UI in the installer** (`<short>-stow`, every shape), through the styled/plain rule and
-  the helpers `stowage` uses (`internal/ui`: the run log's checklist and progress bar, spinners,
-  tables, fields): styles for the installer's run log and warnings, its audit's print
-  (`sbom.Report.PrintTo`/`PrintAllTo`, as `stowage audit`); spinners and progress for its pulls
-  and waits; tables for its listings (`ps`, `tune`'s system table, `releases` and `updates` on an
-  install); huh for every prompt.
+- **Charm UI, leftovers**: `<short>-stow audit` printed through `sbom.Report.PrintTo`/`PrintAllTo`
+  (styled as `stowage audit`); a progress bar for `vm create`'s disk download (its `N% of M MiB`
+  lines today) and registry downloads; a spinner on `updates` while it reads the registry.
 
 - **Yank freshness**: a yank writes a new signed manifest, but the earlier, un-yanked one stays
   validly signed, so someone with registry write access and without the key can re-tag it back.

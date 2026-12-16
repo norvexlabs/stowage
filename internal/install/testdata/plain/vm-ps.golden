@@ -1,0 +1,4 @@
+api                  running (healthy)      ghcr.io/acme/notes/notes-api@sha256:11
+a-service-with-a-long-name exited                 ghcr.io/acme/notes/notes-web@sha256:22
+seed                 exited                 ghcr.io/acme/notes/notes-api@sha256:11
+down: a-service-with-a-long-name exited 1

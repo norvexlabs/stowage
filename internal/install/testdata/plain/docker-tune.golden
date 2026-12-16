@@ -1,0 +1,7 @@
+this host: 4096 MiB, 24 CPUs, the default profile
+differs  sysctl net.core.netdev_max_backlog         1 → ≥ 1000
+differs  sysctl net.netfilter.nf_conntrack_max      1 → ≥ 268435
+differs  sysctl net.netfilter.nf_conntrack_buckets  1 → ≥ 67108
+differs  module tun                                 absent → present
+4 settings differ: `notes-stow tune --apply` (as root) writes and applies them, `notes-stow tune --print` prints the files
+--- log

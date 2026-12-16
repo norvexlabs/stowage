@@ -1,0 +1,33 @@
+1.1.0 (revision 2) on stable: the install runs 1.0.0 (revision 1)
+
+## 1.1.0
+- a fix
+---
+1.1.0 (revision 2) on stable: this OS runs 1.0.0 (revision 1)
+
+## 1.1.0
+- a fix
+===
+no upgrade on stable: the install runs 1.0.0 (revision 1), the release found is 1.0.0 (revision 1)
+---
+no upgrade on stable: this OS runs 1.0.0 (revision 1), the release found is 1.0.0 (revision 1)
+===
+no upgrade on stable: the install runs 1.0.0 (revision 1); 1.1.0 (revision 1), after it, was published without an installer, which `upgrade --version` fetches
+the install follows 1.0: `upgrade --version` moves it on 1.0 alone
+---
+no upgrade on stable: this OS runs 1.0.0 (revision 1); 1.1.0 (revision 1), after it, was published without an installer, which `upgrade --version` fetches
+this OS follows 1.0: `upgrade --version` moves it on 1.0 alone
+===
+no upgrade on stable: the install went back from 2.0.0 (revision 1), and the boot does not upgrade to it again: a new revision of 2.0.0 is the way forward
+---
+no upgrade on stable: the install went back from 2.0.0 (revision 1), and the boot does not upgrade to it again: a new revision of 2.0.0 is the way forward
+===
+1.0.0 (revision 1) on stable: the VM runs it from the passive system (a boot that failed went back to it); an upgrade writes it to the active slot again
+---
+1.0.0 (revision 1) on stable: the VM runs it from the passive system (a boot that failed went back to it); an upgrade writes it to the active slot again
+===
+no upgrade on stable: the install runs 1.0.0 (revision 1), the release found is 1.0.0 (revision 1)
+---
+no upgrade on stable: this OS runs 1.0.0 (revision 1), the release found is 1.0.0 (revision 1)
+the install runs 2.0.0 (revision 1), which this OS (1.0.0 (revision 1)) does not carry: `upgrade --version 2.0.0` writes its OS
+===

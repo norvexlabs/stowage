@@ -307,7 +307,9 @@ refusal is the verb's Result.
 - `status --json`, `describe` (`--json`), `--json` on the verbs that change an install and the
   exit status of every run: the machine interface, in [machine-interface.md](machine-interface.md).
 - `ps` prints `docker compose ps --all` of the stack (the front among its services), `--json`
-  Compose's JSON, one service per line. `logs SERVICE` prints a service's last `--tail` lines
+  Compose's JSON, one service per line; on a terminal, the table every shape's `ps` prints
+  (service, state and health, image, with a header, then a `down:` line per service down), read
+  from that JSON ([machine-interface.md](machine-interface.md#plain-and-styled-text)). `logs SERVICE` prints a service's last `--tail` lines
   (1 to 5000, default 200, no colour), and with `--follow` the lines it writes next until
   interrupted. `restart`, `stop` and `start SERVICE` run Compose's verb on one service, under
   the install's lifecycle lock (refused while a provision, upgrade, rollback or reset-db runs,

@@ -735,6 +735,8 @@ func (in *Installer) clearHookJob(ctx context.Context) error {
 // stderr, and the keys the record step wrote): nil when it completed.
 func (in *Installer) awaitHookJob(ctx context.Context) error {
 	k := in.O.K8s
+	_, stop := in.O.wait("waiting for the provision Job " + k.hookJob())
+	defer stop()
 	deadline := time.Now().Add(provisionTimeout + k8sHookGrace + time.Minute)
 	var stuckSince time.Time
 	var stuckKind string
@@ -864,9 +866,10 @@ func (in *Installer) hookLogs(ctx context.Context, pod *k8sJob) {
 			continue
 		}
 		if len(out) > 0 {
-			fmt.Fprintf(in.O.Log, "%s", out)
+			log := in.O.logOut()
+			fmt.Fprintf(log, "%s", out)
 			if !bytes.HasSuffix(out, []byte("\n")) {
-				fmt.Fprintln(in.O.Log)
+				fmt.Fprintln(log)
 			}
 		}
 	}

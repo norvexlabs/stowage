@@ -106,7 +106,7 @@ func sshSourceWarning(w io.Writer, conn string, sources []string, ctl string) {
 			return
 		}
 	}
-	fmt.Fprintf(w, "warning: this session comes from %s, which none of the new sources holds: no new SSH connection from there will be let in; confirm it from a source they hold, or let the window undo it (`%s ssh-allow revert` now)\n", a, ctl)
+	runPrinter(w).Warning(fmt.Sprintf("this session comes from %s, which none of the new sources holds: no new SSH connection from there will be let in; confirm it from a source they hold, or let the window undo it (`%s ssh-allow revert` now)", a, ctl))
 }
 
 func printSSHAllow(w io.Writer, a SSHAllow) {

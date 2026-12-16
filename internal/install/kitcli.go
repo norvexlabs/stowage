@@ -55,7 +55,7 @@ func kitCommand(r *Release, stdout, stderr io.Writer, terminal func(bool) Prompt
 		if err == nil {
 			return nil
 		}
-		fmt.Fprintln(stderr, "error:", err)
+		runPrinter(stderr).ErrorLine("error:", err)
 		return ExitCode(KitUnknown)
 	}
 	lead, use := 0, ""
@@ -144,7 +144,8 @@ func kitCommand(r *Release, stdout, stderr io.Writer, terminal func(bool) Prompt
 			}
 			done = true
 			_, _ = io.WriteString(stderr, issued.Log)
-			if _, err := fmt.Fprintf(stdout, "kit   %s\ncode  %s\ngive them apart: `--kit %s` on an install of %s takes it, asking the code, which is shown only here\n", file, issued.Code, file, h.For); err != nil {
+			pr := runPrinter(stdout)
+			if _, err := fmt.Fprintf(stdout, "%s   %s\n%s  %s\ngive them apart: `--kit %s` on an install of %s takes it, asking the code, which is shown only here\n", pr.Key("kit"), file, pr.Key("code"), pr.Heading(issued.Code), file, h.For); err != nil {
 				return fmt.Errorf("the code could not be shown, so %s cannot be opened: %w; the project's script decides whether it can be issued again", file, err)
 			}
 			return nil
@@ -173,25 +174,26 @@ func kitCommand(r *Release, stdout, stderr io.Writer, terminal func(bool) Prompt
 		RunE: func(cmd *cobra.Command, args []string) error {
 			args = hosted(args)
 			code, err := verbs.check(cmd, args[0], args[1])
+			pr, epr := runPrinter(stdout), runPrinter(stderr)
 			// No answer is unknown, never negative: a script must not read it as not proven.
 			if err != nil {
-				fmt.Fprintln(stderr, "error:", err)
-				fmt.Fprintf(stdout, "%s %s: unknown\n", args[0], args[1])
+				epr.ErrorLine("error:", err)
+				fmt.Fprintf(stdout, "%s %s: %s\n", args[0], args[1], pr.Warn("unknown"))
 				return ExitCode(KitUnknown)
 			}
 			if code < 0 {
-				fmt.Fprintln(stderr, "error: the check was stopped, or could not start: its Job's log says why")
+				epr.ErrorLine("error:", "the check was stopped, or could not start: its Job's log says why")
 				code = KitUnknown // it said nothing
 			}
 			switch code {
 			case KitProven:
-				fmt.Fprintf(stdout, "%s %s: proven\n", args[0], args[1])
+				fmt.Fprintf(stdout, "%s %s: %s\n", args[0], args[1], pr.OK("proven"))
 				return nil
 			case KitUnknown:
-				fmt.Fprintf(stdout, "%s %s: unknown\n", args[0], args[1])
+				fmt.Fprintf(stdout, "%s %s: %s\n", args[0], args[1], pr.Warn("unknown"))
 				return ExitCode(KitUnknown)
 			default:
-				fmt.Fprintf(stdout, "%s %s: not proven (its check, or starting it, exited %d)\n", args[0], args[1], code)
+				fmt.Fprintf(stdout, "%s %s: %s (its check, or starting it, exited %d)\n", args[0], args[1], pr.Error("not proven"), code)
 				return ExitCode(1)
 			}
 		},

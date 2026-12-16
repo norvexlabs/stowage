@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -207,11 +206,4 @@ func (in *Installer) declaredServices(ctx context.Context, env *EnvFile) ([]stri
 		return nil, fmt.Errorf("compose config --services: %w", err)
 	}
 	return strings.Fields(string(out)), nil
-}
-
-// printDown prints a line for each service down (downOnes), and why.
-func printDown(w io.Writer, list []Service) {
-	for _, s := range downOnes(list) {
-		fmt.Fprintf(w, "down: %s %s\n", s.Service, s.Why())
-	}
 }

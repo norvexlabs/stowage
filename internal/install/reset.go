@@ -668,7 +668,7 @@ func (in *Installer) K8sReset(ctx context.Context) error {
 		}
 	}
 	o.logf("helm: uninstalling %s in %s", k.Release, k.Namespace)
-	if _, err := in.helm(ctx, Cmd{Args: []string{"uninstall", k.Release, "--wait", "--timeout", timeout}, Stream: o.Log}); err != nil {
+	if err := in.helmWaited(ctx, "helm: uninstalling "+k.Release, []string{"uninstall", k.Release, "--wait", "--timeout", timeout}); err != nil {
 		return kept(err, claims)
 	}
 	if len(claims) > 0 {
@@ -690,7 +690,7 @@ func (in *Installer) K8sReset(ctx context.Context) error {
 	}
 	args := helmDeploy(major, k, chart, valuesFile, !awaited)
 	o.logf("helm: installing %s %s (chart %s) in %s again", m.Name, m.ProjectVersion, m.Artifacts.Chart.Version, k.Namespace)
-	if _, err := in.helm(ctx, Cmd{Args: args, Stream: o.Log}); err != nil {
+	if err := in.helmWaited(ctx, "helm: waiting for "+k.Release, args); err != nil {
 		return kept(err, nil)
 	}
 	fmt.Fprintf(o.Out, "release %s in %s runs %s %s (revision %d), as first installed\n", k.Release, k.Namespace, m.Name, m.ProjectVersion, m.Revision)

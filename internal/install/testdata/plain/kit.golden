@@ -1,0 +1,26 @@
+kit   <tmp>
+code  the-code
+give them apart: `--kit <tmp>` on an install of target takes it, asking the code, which is shown only here
+--- stderr
+issued for site-1
+--- ok
+client site-1: proven
+--- stderr
+--- ok
+client site-1: unknown
+--- stderr
+--- exit status 2
+client site-1: not proven (its check, or starting it, exited 5)
+--- stderr
+--- exit status 1
+client site-1: unknown
+--- stderr
+error: the check was stopped, or could not start: its Job's log says why
+--- exit status 2
+client site-1: unknown
+--- stderr
+error: the cluster is gone
+--- exit status 2
+--- stderr
+error: accepts 2 arg(s), received 1
+--- exit status 2

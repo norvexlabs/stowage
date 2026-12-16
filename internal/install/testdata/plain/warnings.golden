@@ -1,0 +1,6 @@
+cert      CN=notes.example.org, valid until 2027-01-02 (9 days)
+warning: the certificate expires in 9 day(s), on 2027-01-02: renew it
+warning: this session comes from 192.0.2.9, which none of the new sources holds: no new SSH connection from there will be let in; confirm it from a source they hold, or let the window undo it (`notes-stow ssh-allow revert` now)
+ecdsa-sha2-nistp384 AAAA
+--- stderr
+note: the name holds a space

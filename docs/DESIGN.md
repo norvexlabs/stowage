@@ -1173,6 +1173,13 @@ for layout and colour. Raw `read` prompts are not used.
   drawn again after it: pushes run when no Docker command does, so nothing else writes there
   meanwhile. Builds and disk images show Docker's own progress, no spinner; a live list redrawn
   in place (bubbletea) would fight Docker for the cursor.
+- **The installer's run log is styled in one place** (`Options.logf`): the line's start alone
+  (`warning:`, a step's verb), so no message is written twice. Its terminal is shared by every
+  copy of the run's options, and a log that is no longer it (a job's, a buffer) or a run under
+  `--json` stays plain. A wait's spinner takes the tool's output through a pipe and prints it a
+  whole line at a time, as a piece of a line would be erased by the next frame; plain, the tool
+  gets the log itself, as before. Compose's `up` is no such wait: on a terminal it draws its own
+  progress, which a pipe would turn off.
 - The same binary is the Docker shape's lifecycle command (`<short>-stow` is a name for it), so a
   re-run takes the first install's flags (`--set`, `--answers`, `--domains`, the front's ports) to
   change what the install recorded.

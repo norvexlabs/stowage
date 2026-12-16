@@ -403,7 +403,10 @@ func (in *Installer) awaitPreload(ctx context.Context) error {
 		return nil
 	}
 	in.O.logf("waiting for %s (loading the release's images)…", unit)
-	if _, err := in.O.Host.Run(ctx, Cmd{Args: []string{"systemctl", "start", unit}}); err != nil {
+	_, stop := in.O.wait("loading the release's images")
+	_, err = in.O.Host.Run(ctx, Cmd{Args: []string{"systemctl", "start", unit}})
+	stop()
+	if err != nil {
 		in.preloadErr = err
 		in.O.logf("%s did not finish (%v): the install goes on if every image is loaded (`journalctl -u %s` tells why it failed)", unit, err, unit)
 	}

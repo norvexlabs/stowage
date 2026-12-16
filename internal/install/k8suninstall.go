@@ -231,7 +231,7 @@ func (in *Installer) K8sUninstall(ctx context.Context) (err error) {
 	timeout := k.Timeout.String()
 	if rel != nil {
 		o.logf("helm: uninstalling %s in %s", k.Release, k.Namespace)
-		if _, err := in.helm(ctx, Cmd{Args: []string{"uninstall", k.Release, "--wait", "--timeout", timeout}, Stream: o.Log}); err != nil {
+		if err := in.helmWaited(ctx, "helm: uninstalling "+k.Release, []string{"uninstall", k.Release, "--wait", "--timeout", timeout}); err != nil {
 			return err
 		}
 	}

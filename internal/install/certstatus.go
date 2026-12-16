@@ -64,9 +64,10 @@ func (in *Installer) printCert(st *CertStatus) {
 	if st == nil {
 		return
 	}
-	fmt.Fprintf(in.O.Out, "%-9s %s, valid until %s (%d days)\n", "cert", st.Subject, st.NotAfter.Format(time.DateOnly), st.DaysLeft)
+	pr := runPrinter(in.O.Out)
+	pr.Field(9, "cert", fmt.Sprintf("%s, valid until %s (%d days)", st.Subject, st.NotAfter.Format(time.DateOnly), st.DaysLeft))
 	if st.Warning != "" {
-		fmt.Fprintf(in.O.Out, "warning: %s\n", st.Warning)
+		pr.Warning(st.Warning)
 	}
 }
 

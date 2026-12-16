@@ -314,7 +314,7 @@ func (in *Installer) Tune(ctx context.Context, t TuneOptions) error {
 		}
 	}
 	fmt.Fprintf(in.O.Out, "this host: %d MiB, %d CPUs, the %s profile\n", h.MemBytes>>20, h.CPUs, h.Profile)
-	if err := tune.Print(in.O.Out, items); err != nil {
+	if err := printTune(runPrinter(in.O.Out), items); err != nil {
 		return err
 	}
 	n := tune.Drift(items)
