@@ -164,8 +164,8 @@ type Report struct {
 	// GateRun: the run judges by the release's gate (--fail-on gate), whose line then says the
 	// run's exit status rather than how the gate would judge now.
 	GateRun bool `json:"-"`
-	// Again is the command line that ran the audit, as its user typed it but --all, --json and
-	// --fail-on (AuditAgain): the print's hints add a flag to it.
+	// Again is the command line that ran the audit, as its user typed it but --all, --json,
+	// --sarif and --fail-on (AuditAgain): the print's hints add a flag to it.
 	Again string `json:"-"`
 }
 

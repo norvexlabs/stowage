@@ -131,12 +131,6 @@ Cloud alone proven.
 
 ## Should
 
-- **`audit --sarif`** (beyond parity: the parity deployment reads the verdict and `--json`):
-  the audit's findings as SARIF 2.1.0 for a code-scanning view, each with its standing (accepted,
-  not affected) as a suppression. Today `sbom export DIR` gives the SBOMs and the VEX restated for
-  grype and Trivy, which write SARIF themselves (`grype sbom:DIR/<artifact>.spdx.json --vex
-  DIR/<artifact>.openvex.json -o sarif`); the gate's acceptances are not in it.
-
 - **The operator's release-specific verbs run by the pinned release's own installer**: the same
   rule as on the box ("a release is run by the installer it carries"): the
   operator's release-specific verbs run by the pinned release's own `<short>-stow` (published for

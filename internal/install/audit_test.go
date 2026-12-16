@@ -450,8 +450,8 @@ func TestAnUnreadInstallerSaysWhyNoGateIsApplied(t *testing.T) {
 }
 
 // The print's hints are the run's own command line: the program's path, its arguments and the
-// flags given (a slice's values joined, a value quoted where a shell needs it), but --all, --json
-// and --fail-on; the help names the program and the standard formats.
+// flags given (a slice's values joined, a value quoted where a shell needs it), but --all, --json,
+// --sarif and --fail-on; the help names the program and the standard formats.
 func TestAuditAgainIsTheRunsOwnCommandLine(t *testing.T) {
 	t.Parallel()
 	var got string
@@ -465,23 +465,38 @@ func TestAuditAgainIsTheRunsOwnCommandLine(t *testing.T) {
 	audit.Flags().String("fail-on", "none", "")
 	audit.Flags().Bool("all", false, "")
 	audit.Flags().Bool("json", false, "")
+	audit.Flags().Bool("sarif", false, "")
 	audit.Flags().Bool("os", false, "")
 	audit.Flags().Bool("offline", true, "")
 	audit.Flags().StringSlice("shapes", nil, "")
 	root.AddCommand(audit)
-	root.SetArgs([]string{"audit", "1.0.0", "--dir", "/srv/my notes", "--fail-on", "gate", "--all", "--json", "--channel", "beta", "--os", "--offline=false", "--shapes", "docker,kairos"})
+	root.SetArgs([]string{"audit", "1.0.0", "--dir", "/srv/my notes", "--fail-on", "gate", "--all", "--json", "--sarif", "--channel", "beta", "--os", "--offline=false", "--shapes", "docker,kairos"})
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
 	}
 	if want := "notes-stow audit 1.0.0 --channel=beta --dir='/srv/my notes' --offline=false --os --shapes=docker,kairos"; got != want {
 		t.Errorf("%q, want %q", got, want)
 	}
-	for _, want := range []string{"notes-stow audit --all", "notes-stow sbom export DIR", "--vex DIR/api.openvex.json", "Stowage's own shape"} {
+	for _, want := range []string{"notes-stow audit --all", "notes-stow sbom export DIR", "--vex DIR/api.openvex.json", "Stowage's own shape", "notes-stow audit --sarif", "--sarif gives every finding"} {
 		if !strings.Contains(audit.Long, want) {
 			t.Errorf("the help lacks %q:\n%s", want, audit.Long)
 		}
 	}
 	if long := sbom.ExportLong("stowage"); !strings.Contains(long, "stowage audit scans the same documents") || !strings.Contains(long, "OpenVEX") {
 		t.Errorf("sbom export's help:\n%s", long)
+	}
+}
+
+// The installer's audit takes one format: --sarif with --json or --all is refused, naming the
+// flags, before anything is read.
+func TestInstallerAuditSARIFRefusesAnotherFormat(t *testing.T) {
+	t.Parallel()
+	r, self := testInstaller(t, "1.0.0")
+	for _, other := range []string{"--json", "--all"} {
+		cmd := Command(r, self, io.Discard, io.Discard)
+		cmd.SetArgs([]string{"audit", "--sarif", other, "--dir", t.TempDir()})
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "[all json sarif]") {
+			t.Errorf("--sarif %s: %v", other, err)
+		}
 	}
 }

@@ -3,6 +3,18 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.70.0]
+
+### Added
+
+- `audit --sarif` (the publisher's and the installer's) prints the audit as SARIF 2.1.0 for a
+  code-scanning view such as GitHub code scanning: a rule per advisory with its severity score, a
+  result per finding in each artifact, located in the artifact and the file it was found in. A
+  finding the release's gate accepts (with the allowance's reason and expiry) or its VEX says is
+  not affected carries a suppression; one that needs looking at has none; an artifact not audited
+  is an error notification. The exit status is the same as without it. It is refused with `--json`
+  or `--all`.
+
 ## [0.69.0] - 2026-12-16
 
 ### Added

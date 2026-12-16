@@ -512,7 +512,7 @@ func releaseFlags(c *cobra.Command, f *AuditOptions, o *Options) {
 func auditCommand(in *Installer, o *Options, prepare func() error, dirFlag func(*cobra.Command), stdout io.Writer) *cobra.Command {
 	var f AuditOptions
 	var failOn string
-	var asJSON, all bool
+	var asJSON, all, sarif bool
 	c := &cobra.Command{
 		Use:   "audit",
 		Short: "Check a release's SBOMs are attested by a trusted key and scan them for known vulnerabilities",
@@ -543,6 +543,8 @@ func auditCommand(in *Installer, o *Options, prepare func() error, dirFlag func(
 			switch {
 			case asJSON:
 				err = rep.JSON(stdout)
+			case sarif:
+				err = rep.SARIF(stdout, StowageVersion)
 			case all:
 				err = rep.PrintAll(stdout)
 			default:
@@ -561,13 +563,14 @@ func auditCommand(in *Installer, o *Options, prepare func() error, dirFlag func(
 	c.Flags().BoolVar(&all, "all", false, "print every finding, each advisory in each file, not the verdict and what needs attention alone")
 	c.Flags().BoolVar(&f.OS, "os", false, "audit the VM's OS alone (the OS bundle and its disks), which the audit leaves out without it")
 	c.Flags().BoolVar(&asJSON, "json", false, "machine-readable output")
-	c.MarkFlagsMutuallyExclusive("all", "json")
+	c.Flags().BoolVar(&sarif, "sarif", false, sbom.SARIFUsage)
+	c.MarkFlagsMutuallyExclusive("all", "json", "sarif")
 	dirFlag(c)
 	return c
 }
 
 // AuditAgain is the command line that ran an audit (cmd, given args), as its user can type it
-// again: the command's path, its arguments, and each flag given but --all, --json and --fail-on,
+// again: the command's path, its arguments, and each flag given but --all, --json, --sarif and --fail-on,
 // each value quoted for a shell where it needs it.
 func AuditAgain(cmd *cobra.Command, args []string) string {
 	parts := strings.Fields(cmd.CommandPath())
@@ -576,7 +579,7 @@ func AuditAgain(cmd *cobra.Command, args []string) string {
 	}
 	cmd.Flags().Visit(func(f *pflag.Flag) {
 		switch {
-		case f.Name == "all" || f.Name == "json" || f.Name == "fail-on":
+		case f.Name == "all" || f.Name == "json" || f.Name == "sarif" || f.Name == "fail-on":
 		case f.Value.Type() == "bool":
 			if f.Value.String() == "true" {
 				parts = append(parts, "--"+f.Name)

@@ -52,7 +52,7 @@ stowage -C <project> plan [--revision N] [--channel C] [--json]   # build graph 
 stowage -C <project> lock [--update]                  # pin this stowage in stowage.lock
 stowage -C <project> ship [--channel C] [--revision N] [--disks] [--audit-db FILE] [--audit-override REASON] [--json]   # build what changed, push, audit, move the pointer
 stowage -C <project> verify [<version>] [--channel C] [--revision N] [--json]
-stowage -C <project> audit [<version>] [--channel C] [--revision N] [--db FILE] [--fail-on S|gate] [--os] [--all | --json]   # the release's SBOMs, scanned: the verdict first
+stowage -C <project> audit [<version>] [--channel C] [--revision N] [--db FILE] [--fail-on S|gate] [--os] [--all | --json | --sarif]   # the release's SBOMs, scanned: the verdict first
 stowage -C <project> sbom export [<version>] DIR [--channel C] [--revision N]   # the release's SBOMs and VEX, verified, as files (SPDX, OpenVEX)
 stowage -C <project> promote <version> --from C --to C [--revision N] [--audit-db FILE] [--audit-override REASON] [--json]
 stowage -C <project> yank <version> --reason TEXT [--channel C] [--revision N]
@@ -162,8 +162,41 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   their VEX says are not affected)]`. Counts use `not rated yet` for a finding grype rates
   `unknown`. It ends `Every finding, each advisory in each file: `<this run> --all`.` when any was
   found. `<this run>` is the command line that ran (`stowage audit` with its version and flags,
-  `--all`, `--json` and `--fail-on` left out; the installer's `<short>-stow audit …`), so the hint
+  `--all`, `--json`, `--sarif` and `--fail-on` left out; the installer's `<short>-stow audit …`), so the hint
   is copied as it is.
+
+  `--sarif` prints the report as SARIF 2.1.0 instead (not with `--all` or `--json`), for a
+  code-scanning view (GitHub code scanning, among others); the exit status is the same as
+  without it. It is one run of the tool `stowage` (its `version` the Stowage release that ran
+  the audit), `automationDetails.id` `stowage-audit/<project>/` (`stowage-audit/<project>/os/`
+  with `--os`: a view that replaces a category's alerts with its latest upload's keeps the two
+  apart), and the release in the run's `properties` (`project`, `version`, `revision`, `channel`,
+  `tag`, `dbBuilt`, `os`). A rule per advisory, sorted by id: `shortDescription`,
+  `fullDescription` and `help` name it and its severity, `helpUri` its page for a `CVE-` (NVD),
+  `GHSA-` (GitHub) or `GO-` (the Go vulnerability database) id, `defaultConfiguration.level`
+  and `properties.security-severity` by its findings' highest severity (critical `9.5`, high
+  `8.0`, medium `5.5`, low `2.0`, negligible `0.5`, none when not rated yet), `properties.tags`
+  `security`, `vulnerability`. A result per finding in each artifact (as `--all` lists them),
+  sorted by artifact, platform, advisory, package, version, type and file: its `level` by its own
+  severity (`error` at high and critical, `warning` at medium, `note` below and when not rated
+  yet), its message as `--all`'s line (`<id> (<severity>) in <package> <version> (<type>) in
+  <artifact>[ in <file>]: <fix>`), one location: `physicalLocation.artifactLocation.uri` the
+  artifact's name, its platform and the file the package was found in when the SBOM says
+  (`api/usr/bin/api`, `installer/linux/arm64`, `api` for a deb), and a `logicalLocation` of kind
+  `module`, the package (`fullyQualifiedName` `<artifact>/<package>`);
+  `partialFingerprints` `stowageFinding/v1` and `primaryLocationLineHash` the same hash of its
+  artifact, platform, advisory, package, type and file (not its version: a finding an upgrade
+  keeps stays one alert); and `properties` `artifact`, `digest`, `owner`, `package`,
+  `installedVersion`, `type`, `source`, `path`, `severity`, `fixState`, `fixedIn` and `standing`
+  (`attention`, `fixable-lower`, `fixable-unrated`, `no-fix`, `wont-fix`, `accepted`,
+  `not-affected`, the order of the default print's). A finding the artifact's VEX says is not
+  affected carries a suppression `{kind: external, status: accepted, justification: "not
+  affected: the artifact's VEX says the binary does not link the vulnerable code
+  (vulnerable_code_not_present)"}`; one the release's gate accepts, `{kind: external, status:
+  accepted, justification: "accepted by the release's gate: <reason>", properties: {expires}}`;
+  any other none: it needs looking at. An artifact not audited has no result: the invocation's
+  `executionSuccessful` is false and a `toolExecutionNotifications` entry of level `error` says
+  `<artifact> (<digest>): not audited: <why>`. The same report gives the same bytes.
 
   `--all` prints every finding instead (not with `--json`), with the same gate lines and notes
   (the gate record not applied, the VM's OS left out), by severity, highest first (the artifact, the CVE, the
@@ -337,9 +370,10 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   `DIR/<artifact>.openvex.json`, each image of the installer index but the linux/amd64 one, whose
   SBOM the index carries, `DIR/installer/<os>-<arch>.spdx.json` — a folder no image key can name
   —, `DIR/index.json`; see the installer's `sbom export` in [installer](installer.md) for what
-  each holds). It is the standard path to another scanner, a dashboard or a SARIF report: `grype
+  each holds). It is the standard path to another scanner or a dashboard: `grype
   sbom:DIR/<artifact>.spdx.json --vex DIR/<artifact>.openvex.json -o sarif`; `audit --json` is
-  Stowage's own shape. `audit --help` and `sbom export --help` say so, with examples.
+  Stowage's own shape, and `audit --sarif` gives the audit's own findings, the gate's acceptances
+  among them, as SARIF. `audit --help` and `sbom export --help` say so, with examples.
 - `prune` without a version deletes every release of the channel except the pointer's. With a
   version, it deletes every revision of that version, and the pointer moves back when it held
   one. An immutable channel is refused: yank instead. `--keep N` (1 or more; not with a version)

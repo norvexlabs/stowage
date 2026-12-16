@@ -20,8 +20,14 @@ Examples:
   PROG audit --fail-on gate       exit 1 where the release's own gate refuses now
   PROG audit --fail-on high       exit 1 on a finding at high or above
   PROG audit --json               the report as JSON, in Stowage's own shape
+  PROG audit --sarif              the report as SARIF 2.1.0, for a code-scanning view
 
-For a scanner, a dashboard or a SARIF report of your own, take the standard formats:
+--sarif gives every finding as a result, its rule the advisory; a finding the release's gate
+accepts (the allowance's reason and expiry) or its VEX says is not affected carries a
+suppression, one that needs looking at none; an artifact not audited is an error notification.
+The exit status is the same as without it.
+
+For a scanner or a dashboard of your own, take the standard formats:
 PROG sbom export DIR writes each artifact's SBOM (SPDX) and its VEX (OpenVEX), verified, e.g.
   grype sbom:DIR/api.spdx.json --vex DIR/api.openvex.json -o sarif
   trivy sbom --vex DIR/api.openvex.json DIR/api.spdx.json`, "PROG", prog)

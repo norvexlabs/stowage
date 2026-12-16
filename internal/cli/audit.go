@@ -15,7 +15,7 @@ import (
 func auditCmd(o *options) *cobra.Command {
 	var channel, failOn, db string
 	var revision int
-	var all, osOnly bool
+	var all, osOnly, sarif bool
 	c := &cobra.Command{
 		Use:   "audit [<version>]",
 		Short: "Check a release's SBOMs are attested by a trusted key and scan them for known vulnerabilities",
@@ -61,6 +61,8 @@ func auditCmd(o *options) *cobra.Command {
 			switch {
 			case o.json:
 				err = rep.JSON(o.out)
+			case sarif:
+				err = rep.SARIF(o.out, o.buildVersion)
 			case all:
 				err = rep.PrintAll(o.out)
 			default:
@@ -79,7 +81,8 @@ func auditCmd(o *options) *cobra.Command {
 	c.Flags().BoolVar(&all, "all", false, "print every finding, each advisory in each file, not the verdict and what needs attention alone")
 	c.Flags().BoolVar(&osOnly, "os", false, "audit the VM's OS alone (the OS bundle and its disks), which the audit leaves out without it")
 	c.Flags().BoolVar(&o.json, "json", false, "machine-readable output")
-	c.MarkFlagsMutuallyExclusive("all", "json")
+	c.Flags().BoolVar(&sarif, "sarif", false, sbom.SARIFUsage)
+	c.MarkFlagsMutuallyExclusive("all", "json", "sarif")
 	return c
 }
 

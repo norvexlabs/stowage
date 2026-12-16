@@ -66,7 +66,7 @@ refusal is the verb's Result.
 <short>-stow tune --apply | --revert [--profile default|network] [--yes] [--restart-docker] [--no-input] [--accessible]
 <short>-stow mirror export [--channel C] [--version V [--revision N]] [--shapes S,…] [--output FILE] [--disks F,…|none]
 <short>-stow mirror import FILE --to PREFIX [--registry-ca FILE] [--older]
-<short>-stow audit [--version V [--channel C] [--revision N]] [--registry PREFIX [--registry-ca FILE]] [--db FILE] [--fail-on S|gate] [--os] [--all | --json] [--offline] [--dir D]
+<short>-stow audit [--version V [--channel C] [--revision N]] [--registry PREFIX [--registry-ca FILE]] [--db FILE] [--fail-on S|gate] [--os] [--all | --json | --sarif] [--offline] [--dir D]
 <short>-stow sbom export DIR [--version V [--channel C] [--revision N]] [--registry PREFIX [--registry-ca FILE]] [--dir D]
 ```
 
@@ -103,8 +103,8 @@ refusal is the verb's Result.
   (`{project, version, revision, channel, tag, format: "spdx-2.3+json", artifacts: [{name,
   platform, digest, file, error, vex, vex_error}]}`, `platform` an installer image's alone, `file`
   and `vex` relative to `DIR`), for the operator's own tools (Dependency-Track, Trivy, grype): the
-  standard path for a scanner, a dashboard or a SARIF report of their own — `audit --json` is
-  Stowage's own shape. The VEX (OpenVEX 0.2.0) restates the newest one a trusted key attested of
+  standard path for a scanner or a dashboard of their own — `audit --json` is
+  Stowage's own shape, `audit --sarif` the audit's findings as SARIF. The VEX (OpenVEX 0.2.0) restates the newest one a trusted key attested of
   the artifact (see "VEX" in [publisher](publisher.md)) for tools that match a statement to a
   package of the SBOM: a `not_affected` statement (`vulnerable_code_not_present`) per
   vulnerability (with its aliases) and Go package, its product the package's purl as the SBOM
@@ -131,7 +131,7 @@ refusal is the verb's Result.
   never pulls, and `audit` refuses `--version` — `sbom export --version` pulls no image and
   takes it; the SBOMs are still read from the registry the install records). Before the scans, grype's database is brought up to date once (`grype
   db update`; `--db` imports the file instead), and no scan checks it again. It prints and exits as the publisher's `stowage audit` does
-  (the verdict first, `--all`, `--json`, `--fail-on`, `--db`, `not audited: <why>`, its hints in
+  (the verdict first, `--all`, `--json`, `--sarif`, `--fail-on`, `--db`, `not audited: <why>`, its hints in
   its own command line: `<short>-stow audit … --all`), each artifact's findings given what its
   newest VEX by a trusted key says of them (read from the same registry, beside its SBOM: no Go
   vulnerability database and no govulncheck on the install; see "VEX" in [publisher](publisher.md)),

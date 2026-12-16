@@ -179,6 +179,12 @@ scanner_fresh "$REG/notes"
 "${CTL[@]}" audit --dir "$D" --db "$GRYPE_DB" --json >"$WORK/audit.json" 2>"$WORK/audit.log" || { cat "$WORK/audit.log" "$WORK/audit.json"; fail "audit"; }
 [[ $(jq -r .version "$WORK/audit.json") == 1.0.0 && $(jq '[.subjects[] | select(.error)] | length' "$WORK/audit.json") == 0 && $(jq '.subjects | length' "$WORK/audit.json") -ge 7 ]] ||
 	{ cat "$WORK/audit.json"; fail "not every artifact of 1.0.0 was audited"; }
+# --sarif: the same findings as SARIF 2.1.0, a result each, those not affected suppressed.
+"${CTL[@]}" audit --dir "$D" --db "$GRYPE_DB" --sarif >"$WORK/audit.sarif" 2>"$WORK/audit-sarif.log" || { cat "$WORK/audit-sarif.log" "$WORK/audit.sarif"; fail "audit --sarif"; }
+[[ $(jq -r '.version + " " + .runs[0].tool.driver.name' "$WORK/audit.sarif") == "2.1.0 stowage" &&
+	$(jq '.runs[0].results | length' "$WORK/audit.sarif") == $(jq '[.subjects[].findings[]] | length' "$WORK/audit.json") &&
+	$(jq '[.runs[0].results[] | select(.suppressions)] | length' "$WORK/audit.sarif") == $(jq '[.subjects[].findings[] | select(.vex.status == "not_affected" or .accepted)] | length' "$WORK/audit.json") ]] ||
+	{ cat "$WORK/audit.sarif"; fail "audit --sarif: not the report's findings as SARIF 2.1.0"; }
 "${CTL[@]}" audit --dir "$D" --db "$GRYPE_DB" >"$WORK/audit.txt" 2>&1 || { cat "$WORK/audit.txt"; fail "audit, printed"; }
 grep -q '^notes 1.0.0 (revision 1, stable, ' "$WORK/audit.txt" && grep -Eq '^  [0-9]+ artifacts audited' "$WORK/audit.txt" &&
 	grep -Eq '^(OK: nothing needs your attention\.|[0-9]+ findings? needs? your attention\.)$' "$WORK/audit.txt" || { cat "$WORK/audit.txt"; fail "the audit's report: its verdict first"; }

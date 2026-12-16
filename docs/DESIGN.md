@@ -725,7 +725,13 @@ Off until the project configures a key (`signing: { provider: cosign-key, keys: 
   SBOMs, and the VEX restated per package purl, because grype and Trivy match a statement's product
   against the SBOM's packages (the attested VEX names each program by a purl subpath, which
   neither matches); a package is said not affected only where every program holding it is, as a
-  purl cannot tell two programs apart. SARIF is theirs to write from these (grype `-o sarif`). The
+  purl cannot tell two programs apart; grype writes SARIF from these (`-o sarif`), without the
+  gate's acceptances. `audit --sarif` is the audit's own findings as SARIF for a code-scanning
+  view, each standing a suppression (VEX not affected, accepted by the gate: external, accepted)
+  rather than a finding left out, so the view shows what was waived and why; the physical
+  location is the artifact and file, as a view needs one and no source line holds a finding; the
+  fingerprint leaves the installed version out, so an upgrade that keeps a finding keeps its
+  alert; the VM's OS is a category apart, as `--os` is a separate audit. The
   gate record is applied by every audit that finds it (it marks, it never hides); a record not
   applied is said in the verdict with why, since its log line scrolled away above thousands of
   findings.
