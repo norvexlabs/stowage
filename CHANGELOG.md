@@ -19,6 +19,9 @@ follow [SemVer](https://semver.org/).
 
 ### Changed
 
+- The OS bundle no longer carries Pebble, the service manager an official `ubuntu` base from
+  26.04 ships (it is built as a rock): the VM boots systemd, and Pebble's findings leave the
+  bundle's audit.
 - `audit` prints one block per artifact with something to act on — whose it is and what fixes
   it, once, then each package needing attention and the rest counted by standing —, the most
   urgent first; every other artifact on one line (`OK; 31 with no fix yet (2 high); …`), and those

@@ -354,7 +354,9 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
     account logs in there with a password, but GRUB has none either, and its menu edits the
     kernel's command line: whoever reaches the hypervisor's console or the serial port has root,
     so they are as trusted as the hypervisor), the QEMU
-    and VMware guest agents, `multipathd` masked, and `apt-daily.timer`, `apt-daily-upgrade.timer`
+    and VMware guest agents, no Pebble (the service manager of a base built as a rock, as the
+    official `ubuntu` images are from 26.04: `/usr/bin/pebble` and `/var/lib/pebble` are removed,
+    the bundle booting systemd), `multipathd` masked, and `apt-daily.timer`, `apt-daily-upgrade.timer`
     and `motd-news.timer` (an image-based system is never upgraded in place, and fetches no news)
     masked; the project's `host.kernel_args`, appended to the command line by the image's own boot
     script (`/etc/cos/bootargs.cfg`, after Kairos's arguments, on every entry but the recovery

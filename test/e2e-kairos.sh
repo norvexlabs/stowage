@@ -127,6 +127,7 @@ docker cp "$ctr:/usr/lib/systemd/system/notes-tune.service" "$WORK/tune.service"
 own=$(docker export "$ctr" | tar -t | grep -E '^etc/(systemd|ssh)/.*notes' | grep -vxE 'etc/ssh/sshd_config\.d/(00-notes-hardening|90-notes-hostkeys)\.conf' || true)
 [[ -z $own ]] || fail "the bundle ships files of its own in Kairos's persistent /etc: $own"
 docker cp "$ctr:/usr/sbin/ethtool" "$WORK/ethtool" || fail "the bundle has no ethtool"
+if docker cp "$ctr:/usr/bin/pebble" "$WORK/pebble" 2>/dev/null; then fail "the bundle carries its base's Pebble"; fi
 docker cp "$ctr:/usr/share/notes-preload" "$WORK/preload"
 for img in api web postgres front backup chown; do
 	tar="$WORK/preload/$img.tar"

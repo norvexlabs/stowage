@@ -13,8 +13,11 @@ FROM {{.Base}} AS image
 
 # The build takes Ubuntu alone: its package names, Docker's repository and the purge below are
 # Ubuntu's. Guest agents: kairos-init only starts them, on the hypervisor its DMI check matches.
-# tzdata-legacy (the zones' old names, e.g. US/Eastern) where the base has it.
-RUN . /etc/os-release && { [ "$ID" = ubuntu ] || { echo "shapes.kairos.base: $PRETTY_NAME: the OS bundle's build takes Ubuntu" >&2; exit 1; }; } \
+# tzdata-legacy (the zones' old names, e.g. US/Eastern) where the base has it. A base built as a
+# rock (rockcraft: the official ubuntu images from 26.04) carries Pebble, its service manager, in
+# no package: the bundle boots systemd, so it is removed, and with it its findings in the audit.
+RUN rm -rf /usr/bin/pebble /var/lib/pebble \
+    && . /etc/os-release && { [ "$ID" = ubuntu ] || { echo "shapes.kairos.base: $PRETTY_NAME: the OS bundle's build takes Ubuntu" >&2; exit 1; }; } \
     && apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl ethtool gnupg jq nftables open-vm-tools qemu-guest-agent tzdata \
         $(apt-cache show tzdata-legacy >/dev/null 2>&1 && echo tzdata-legacy) \
