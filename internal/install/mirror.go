@@ -85,8 +85,11 @@ func (in *Installer) registryClient(prefix string) (*registry.Client, error) {
 }
 
 func (in *Installer) clientWith(kc authn.Keychain) (*registry.Client, error) {
-	// A download's resumes are said where the run logs.
-	opts := []registry.Option{registry.WithLog(in.O.Log)}
+	// A download's resumes are said where the run logs; on a terminal, its progress is a bar.
+	opts := []registry.Option{registry.WithLog(in.O.logWriter())}
+	if t := in.O.styledLog(); t != nil {
+		opts = append(opts, registry.WithProgress(t))
+	}
 	ca, err := in.registryCA()
 	if err != nil || ca == nil {
 		return registry.New(kc, opts...), err
@@ -468,9 +471,9 @@ func (in *Installer) mirrorLock(ctx context.Context, prefix string) (func(), err
 		return nil, err
 	}
 	sum := sha256.Sum256([]byte(prefix))
-	unlock, err := flock.Take(ctx, filepath.Join(dir, "mirror-"+hex.EncodeToString(sum[:8])+".lock"), flock.Create, true, 100*time.Millisecond, func() {
-		in.O.logf("waiting for another import into %s", prefix)
-	})
+	waiting, stop := in.O.lockWait("waiting for another import into " + prefix)
+	unlock, err := flock.Take(ctx, filepath.Join(dir, "mirror-"+hex.EncodeToString(sum[:8])+".lock"), flock.Create, true, 100*time.Millisecond, waiting)
+	stop()
 	if err != nil && ctx.Err() != nil {
 		return nil, fmt.Errorf("waiting for another import into %s: %w", prefix, err)
 	}

@@ -16,7 +16,7 @@ import (
 func auditCmd(o *options) *cobra.Command {
 	var channel, failOn, db string
 	var revision int
-	var all, osOnly, sarif bool
+	var all, osOnly bool
 	c := &cobra.Command{
 		Use:   "audit [<version>]",
 		Short: "Check a release's SBOMs are attested by a trusted key and scan them for known vulnerabilities",
@@ -43,7 +43,7 @@ func auditCmd(o *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			wait := ui.New(o.err, o.json || sarif).Spin("auditing the release: its SBOMs read and scanned")
+			wait := o.log().Spin(sbom.AuditWait)
 			pub.Log = wait
 			rep, err := pub.Audit(cmd.Context(), channel, v, revision, *s, gate, osOnly)
 			wait.Stop()
@@ -65,7 +65,7 @@ func auditCmd(o *options) *cobra.Command {
 			switch {
 			case o.json:
 				err = rep.JSON(o.out)
-			case sarif:
+			case o.sarif:
 				err = rep.SARIF(o.out, o.buildVersion)
 			case all:
 				err = rep.PrintAllTo(ui.New(o.out, false))
@@ -85,7 +85,7 @@ func auditCmd(o *options) *cobra.Command {
 	c.Flags().BoolVar(&all, "all", false, "print every finding, each advisory in each file, not the verdict and what needs attention alone")
 	c.Flags().BoolVar(&osOnly, "os", false, "audit the VM's OS alone (the OS bundle and its disks), which the audit leaves out without it")
 	c.Flags().BoolVar(&o.json, "json", false, "machine-readable output")
-	c.Flags().BoolVar(&sarif, "sarif", false, sbom.SARIFUsage)
+	c.Flags().BoolVar(&o.sarif, "sarif", false, sbom.SARIFUsage)
 	c.MarkFlagsMutuallyExclusive("all", "json", "sarif")
 	return c
 }
@@ -108,12 +108,6 @@ func (o *options) docker() sbom.Docker {
 	return sbom.DockerCLI
 }
 
-// exportLine prints an artifact sbom export wrote: its name in a column of 12, its digest, its
-// SBOM's path and its VEX's.
-func exportLine(p ui.Printer, dir string, a sbom.Exported) {
-	p.Field(12, a.Name, a.Digest+"  "+filepath.Join(dir, a.File)+sbom.VEXText(dir, a))
-}
-
 func sbomCmd(o *options) *cobra.Command {
 	root := &cobra.Command{Use: "sbom", Short: "A release's SBOMs (SPDX), attested by the release key"}
 	var channel string
@@ -132,14 +126,14 @@ func sbomCmd(o *options) *cobra.Command {
 			if len(args) == 2 {
 				v = args[0]
 			}
-			wait := ui.New(o.err, false).Spin("exporting the release's SBOMs")
+			wait := o.log().Spin("exporting the release's SBOMs")
 			pub.Log = wait
 			idx, err := pub.ExportSBOMs(cmd.Context(), channel, v, revision, dir)
 			wait.Stop()
 			out := ui.New(o.out, false)
 			for _, a := range idx.Artifacts {
 				if a.File != "" {
-					exportLine(out, dir, a)
+					sbom.ExportLine(out, dir, a)
 				}
 			}
 			return err

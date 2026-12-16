@@ -450,7 +450,9 @@ func vmCommand(r *Release, self string, stdout, stderr io.Writer, terminal func(
 		Short: "The release an upgrade would install: the channel's latest, or --version's",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			wait := runPrinter(stderr).Spin(updatesWait)
 			u, err := c.updates(cmd.Context(), channel, version)
+			wait.Stop()
 			if err != nil {
 				return err
 			}

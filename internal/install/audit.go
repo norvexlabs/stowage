@@ -530,7 +530,9 @@ func auditCommand(in *Installer, o *Options, prepare func() error, dirFlag func(
 			if err := prepare(); err != nil {
 				return err
 			}
+			_, stop := in.O.wait(sbom.AuditWait)
 			rep, err := in.Audit(cmd.Context(), f)
+			stop()
 			if err != nil {
 				return err
 			}
@@ -546,9 +548,9 @@ func auditCommand(in *Installer, o *Options, prepare func() error, dirFlag func(
 			case sarif:
 				err = rep.SARIF(stdout, StowageVersion)
 			case all:
-				err = rep.PrintAll(stdout)
+				err = rep.PrintAllTo(runPrinter(stdout))
 			default:
-				err = rep.Print(stdout)
+				err = rep.PrintTo(runPrinter(stdout))
 			}
 			if err != nil {
 				return err
@@ -611,10 +613,13 @@ func sbomCommand(in *Installer, o *Options, prepare func() error, dirFlag func(*
 			if err := prepare(); err != nil {
 				return err
 			}
+			_, stop := in.O.wait("exporting the release's SBOMs")
 			idx, err := in.ExportSBOMs(cmd.Context(), f, args[0])
+			stop()
+			out := runPrinter(stdout)
 			for _, a := range idx.Artifacts {
 				if a.File != "" {
-					fmt.Fprintf(stdout, "%-12s %s  %s%s\n", a.Name, a.Digest, filepath.Join(args[0], a.File), sbom.VEXText(args[0], a))
+					sbom.ExportLine(out, args[0], a)
 				}
 			}
 			return err

@@ -37,7 +37,8 @@ const TitleAnnotation = "org.opencontainers.image.title"
 // checked. A layer read cut short is resumed where it stopped (see blobReader). A file of that name already
 // holding the layer is kept, not fetched again; any other is refused, never replaced. The file is
 // 0644: what it holds is published, and a program running as another user (a hypervisor) reads
-// it. progress, when set, is called as bytes arrive.
+// it. As bytes arrive, the client's Progress (WithProgress) is shown them, and progress, when set,
+// is called with them while that Progress does not show them.
 func (c *Client) Download(ctx context.Context, d name.Digest, artifactType, layer types.MediaType, dir, fallback string, progress func(done, total int64)) (string, v1.Hash, error) {
 	desc, err := c.Get(ctx, d)
 	if err != nil {
@@ -87,6 +88,16 @@ func (c *Client) Download(ctx context.Context, d name.Digest, artifactType, laye
 	}
 	defer os.Remove(tmp.Name()) // a no-op once renamed
 	var r io.Reader = rc
+	if c.progress != nil {
+		label := blobLabel(l.Annotations, l.Digest)
+		defer c.progress.ProgressDone(label)
+		shownOr := progress
+		progress = func(done, total int64) {
+			if !c.progress.Progress(label, done, total) && shownOr != nil {
+				shownOr(done, total)
+			}
+		}
+	}
 	if progress != nil {
 		r = &counter{r: r, total: l.Size, progress: progress}
 	}
@@ -164,6 +175,15 @@ func holds(path string, want v1.Hash, size int64) (bool, error) {
 		}
 	}
 	return false, fmt.Errorf("%s exists and is not %s: move it away", path, want)
+}
+
+// blobLabel names a blob of annotations ann and digest d on a progress bar, short: its title,
+// else its short digest.
+func blobLabel(ann map[string]string, d v1.Hash) string {
+	if t := ann[TitleAnnotation]; t != "" {
+		return t
+	}
+	return Short(d.String())
 }
 
 // counter reports the bytes read through it.

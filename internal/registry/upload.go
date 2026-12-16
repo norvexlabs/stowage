@@ -203,13 +203,8 @@ func cmpLabel(b Blob) string {
 	return b.digest.String()
 }
 
-// progressLabel names a blob on a progress bar, short: its title, else its short digest.
-func progressLabel(b Blob) string {
-	if t := b.Annotations[TitleAnnotation]; t != "" {
-		return t
-	}
-	return Short(b.digest.String())
-}
+// progressLabel names a blob on a progress bar (blobLabel).
+func progressLabel(b Blob) string { return blobLabel(b.Annotations, b.digest) }
 
 type upload struct {
 	hc       *http.Client

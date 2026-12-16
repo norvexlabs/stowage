@@ -590,7 +590,9 @@ publisher's side, styled too:
   `push …: … of … (… %)` lines a plain log gets every 30 seconds; its retries and its end are
   logged as lines all the same;
 - a spinner while `stowage yank`, `prune`, `audit`, `sbom export`, `resolve` and `fetch` read or
-  write the registry or scan;
+  write the registry or scan; a line logged meanwhile (a registry download's resume, a warning)
+  erases the spinner's line first and is printed above it, never on the same line;
+- a disk a ship downloads from the registry to register on a cloud is a progress bar too;
 - `stowage audit`'s verdict, each module's state and every count in its severity's colour
   (critical and high as errors, medium as a warning, the lower ones dimmed), `audit --all`'s
   severities likewise;
@@ -617,9 +619,17 @@ output each judged on its own:
 - a spinner on standard error while it waits: each image pull, helm's install, upgrade,
   rollback and uninstall (`--wait`), the provision Job on Kubernetes, the VM's first install
   waiting for the release's images, and each job a VM's or a Docker host's daemon runs while it
-  is followed. What the tool or the job prints meanwhile is printed a whole line at a time above
-  the spinner. On a terminal, a tool the installer waits for writes to a pipe, not to the
-  terminal itself;
+  is followed, `audit` while it reads and scans the SBOMs, `sbom export`, `updates` (every shape)
+  while it reads the registry, and a wait for a lock another run holds (an import into the same
+  mirror, a Docker host's backup or restore) after its line. What the tool or the job prints
+  meanwhile, and what the registry client logs (a download's resume), is printed a whole line at
+  a time above the spinner. On a terminal, a tool the installer waits for writes to a pipe, not
+  to the terminal itself;
+- a download from the registry (`vm create`'s disk, `vm seed`'s) is a progress bar with its bytes
+  on the last line, in place of `vm create`'s `  N% of M MiB` lines; a line logged meanwhile is
+  printed above it;
+- `audit`'s verdict, each module's state and every count in its severity's colour, `audit
+  --all`'s severities likewise, as `stowage audit`; `sbom export`'s key column;
 - tables with a header: `ps` (every shape: service, state and health, image; on Docker read from
   Compose's JSON in place of Compose's own table) and `tune`'s report (state, setting, value),
   the states coloured; `down:` in colour;

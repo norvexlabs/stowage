@@ -180,7 +180,7 @@ func TestPlainExportLineIsUnchanged(t *testing.T) {
 		{Name: "front", Digest: "sha256:ef", File: "front.spdx.json", VEXError: "unreadable"},
 	} {
 		var b bytes.Buffer
-		exportLine(ui.Printer{W: &b}, "out", a)
+		sbom.ExportLine(ui.Printer{W: &b}, "out", a)
 		if want := fmt.Sprintf("%-12s %s  %s%s\n", a.Name, a.Digest, filepath.Join("out", a.File), sbom.VEXText("out", a)); b.String() != want {
 			t.Errorf("%q, want %q", b.String(), want)
 		}

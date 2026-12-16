@@ -57,7 +57,7 @@ type Client struct {
 	awaitedOnce sync.Once
 	roots       *x509.CertPool
 	log         io.Writer // a large blob's push: its progress and its retries
-	progress    Progress  // a large blob's push, shown as it goes in place of its progress lines
+	progress    Progress  // a large blob's push and a download, shown as they go in place of their progress lines
 	ceilings    sync.Map  // registry host → *chunkCeiling: the largest chunk it takes
 }
 
@@ -79,16 +79,17 @@ func WithRootCAs(pool *x509.CertPool) Option { return func(c *Client) { c.roots 
 // resumes, to w.
 func WithLog(w io.Writer) Option { return func(c *Client) { c.log = w } }
 
-// Progress is shown a large blob's chunked push as it goes: Progress at each chunk the registry
-// acknowledges, reporting whether it shows it, and ProgressDone once the push ends, done or failed.
+// Progress is shown a large blob's chunked push and a layer's download (Download) as they go:
+// Progress at each chunk the registry acknowledges or bytes that arrive, reporting whether it
+// shows it, and ProgressDone once the transfer ends, done or failed.
 type Progress interface {
 	Progress(label string, done, total int64) bool
 	ProgressDone(label string)
 }
 
-// WithProgress has the client show a large blob's push to p in place of the progress lines it
-// logs every so often (WithLog), while p reports it shows it; its retries and its end are logged
-// all the same.
+// WithProgress has the client show a large blob's push and a download to p, in place of the
+// progress lines it logs every so often (WithLog) and of a download's own progress function, while
+// p reports it shows them; retries, resumes and a push's end are logged all the same.
 func WithProgress(p Progress) Option { return func(c *Client) { c.progress = p } }
 
 // maxCA bounds a CA file.

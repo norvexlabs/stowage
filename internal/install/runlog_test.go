@@ -101,6 +101,82 @@ func TestStyledLogAndWait(t *testing.T) {
 	}
 }
 
+// What a registry client logs (a download's resume) goes where the log goes when it is written:
+// through the wait under way, its spinner's line erased first; plain, to the log itself.
+func TestRegistryLogGoesThroughTheWait(t *testing.T) {
+	t.Parallel()
+	var b bytes.Buffer
+	if w := (&Options{Log: &b}).logWriter(); w != io.Writer(&b) {
+		t.Errorf("plain, the registry's log is %T", w)
+	}
+	f, o := styledLogFile(t)
+	reg := o.logWriter()
+	_, stop := o.wait("reading the releases")
+	io.WriteString(reg, "download x: EOF; resuming at 3 of 9 bytes\n")
+	stop()
+	io.WriteString(reg, "after\n")
+	out := readLog(t, f)
+	if !strings.Contains(out, "\r\x1b[2Kdownload x: EOF; resuming at 3 of 9 bytes\n") || !strings.HasSuffix(out, "\r\x1b[2Kafter\n") {
+		t.Errorf("%q", out)
+	}
+}
+
+// On a terminal, a download is a bar on the last line, which each line logged erases first; once
+// it ends the bar is erased and the log is the terminal again. A wait's spinner holds the line:
+// no bar is shown then, and the download says its progress as lines.
+func TestStyledDownloadIsABar(t *testing.T) {
+	t.Parallel()
+	f, o := styledLogFile(t)
+	reg := o.logWriter()
+	if !o.term.Progress("atlas.qcow2", 5, 10) {
+		t.Fatal("the bar is not shown")
+	}
+	io.WriteString(reg, "download atlas.qcow2: EOF; resuming at 5 of 10 bytes\n")
+	o.term.ProgressDone("atlas.qcow2")
+	o.term.ProgressDone("atlas.qcow2")
+	if o.term.bar != nil || o.term.out() != io.Writer(f) {
+		t.Error("the ended bar is still the log's")
+	}
+	out := readLog(t, f)
+	if got := ansi.Strip(out); !strings.Contains(got, "atlas.qcow2") || !strings.Contains(got, "5 B of 10 B (50 %)") || !strings.Contains(out, "\r\x1b[2Kdownload atlas.qcow2: EOF") || !strings.HasSuffix(out, "\r\x1b[2K") {
+		t.Errorf("%q", out)
+	}
+	_, stop := o.wait("pulling")
+	defer stop()
+	if o.term.Progress("atlas.qcow2", 5, 10) || o.term.bar != nil {
+		t.Error("a bar is shown under a wait's spinner")
+	}
+}
+
+// A lock's wait is logged once it begins, a spinner below it on a terminal until it ends; a lock
+// taken at once says nothing.
+func TestLockWait(t *testing.T) {
+	t.Parallel()
+	var b bytes.Buffer
+	o := Options{Log: &b}
+	_, stop := o.lockWait("waiting for x")
+	stop()
+	waiting, stop := o.lockWait("waiting for x")
+	waiting()
+	stop()
+	if b.String() != "waiting for x\n" {
+		t.Errorf("plain: %q", b.String())
+	}
+	f, so := styledLogFile(t)
+	waiting, stop = so.lockWait("waiting for x")
+	waiting()
+	if so.term.wait == nil {
+		t.Error("no spinner while the lock is waited for")
+	}
+	stop()
+	if so.term.wait != nil {
+		t.Error("the spinner outlives the wait")
+	}
+	if got := ansi.Strip(readLog(t, f)); !strings.HasPrefix(got, "waiting for x\n") || !strings.Contains(got, "waiting for the lock") {
+		t.Errorf("%q", got)
+	}
+}
+
 func TestImageName(t *testing.T) {
 	t.Parallel()
 	for ref, want := range map[string]string{

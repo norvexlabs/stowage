@@ -85,7 +85,7 @@ func (l *RunLog) draw(force bool) {
 	label = ansi.Truncate(label, maxLabel, "…")
 	bar := progress.New(progress.WithWidth(barWidth), progress.WithoutPercentage(), progress.WithDefaultBlend())
 	frac := float64(done) / float64(total)
-	fmt.Fprintf(l.w, "%s%s %s %s", eraseLine, dim.Render(label), bar.ViewAs(frac),
+	fmt.Fprintf(l.out(), "%s%s %s %s", eraseLine, dim.Render(label), bar.ViewAs(frac),
 		dim.Render(fmt.Sprintf("%s of %s (%d %%)", ByteSize(done), ByteSize(total), done*100/total)))
 	l.drawn, l.drewAt = true, now
 }
@@ -93,7 +93,7 @@ func (l *RunLog) draw(force bool) {
 // erase erases the bar's line when it is drawn. Called with mu held.
 func (l *RunLog) erase() {
 	if l.drawn {
-		fmt.Fprint(l.w, eraseLine)
+		fmt.Fprint(l.out(), eraseLine)
 		l.drawn = false
 	}
 }

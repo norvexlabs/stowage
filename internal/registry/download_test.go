@@ -331,3 +331,29 @@ func TestDownloadResumesACutRead(t *testing.T) {
 		}
 	})
 }
+
+// A download is shown to the client's Progress, labelled by its title, and its own progress
+// function is called only while that Progress does not show it.
+func TestDownloadShowsItsProgress(t *testing.T) {
+	t.Parallel()
+	for _, hidden := range []bool{false, true} {
+		host, _ := blobHost(t, func(w http.ResponseWriter, _ int, blob []byte, off int64) { whole(w, blob, off) })
+		d := pushDisk(t, New(authn.DefaultKeychain), host, "atlas.qcow2", resumeDisk)
+		rec := &progressRecord{hidden: hidden}
+		c := New(authn.DefaultKeychain, WithProgress(rec))
+		var called []int64
+		_, _, err := c.Download(context.Background(), d, kind, kind, t.TempDir(), "f", func(done, total int64) {
+			called = append(called, done)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := len(rec.done)
+		if rec.label != "atlas.qcow2" || rec.total != int64(len(resumeDisk)) || n == 0 || rec.done[n-1] != int64(len(resumeDisk)) || rec.ended != 1 {
+			t.Errorf("hidden %v: shown %+v", hidden, rec)
+		}
+		if hidden != (len(called) > 0) || (hidden && fmt.Sprint(called) != fmt.Sprint(rec.done)) {
+			t.Errorf("hidden %v: its own progress called with %v, shown %v", hidden, called, rec.done)
+		}
+	}
+}

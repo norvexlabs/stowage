@@ -77,9 +77,9 @@ func (in *Installer) dockerHostd(ctx context.Context) (*Hostd, func(), error) {
 		return nil, nil, err
 	}
 	lock := filepath.Join(h.O.Dir, hostLock)
-	unlock, err := flock.Take(ctx, lock, flock.Create, true, 100*time.Millisecond, func() {
-		in.O.logf("another backup or restore of this install runs: waiting for it")
-	})
+	waiting, stop := in.O.lockWait("another backup or restore of this install runs: waiting for it")
+	unlock, err := flock.Take(ctx, lock, flock.Create, true, 100*time.Millisecond, waiting)
+	stop()
 	if err != nil && ctx.Err() != nil {
 		err = fmt.Errorf("waiting for another backup or restore of this install: %w", err)
 	}

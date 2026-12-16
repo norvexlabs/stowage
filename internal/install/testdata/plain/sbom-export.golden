@@ -1,0 +1,3 @@
+api          sha256:aaaa  out dir/api.spdx.json  out dir/api.openvex.json
+installer-linux-amd64 sha256:bbbb  out dir/installer.spdx.json
+dé           sha256:cccc  out dir/d.spdx.json  (its VEX: unreadable)

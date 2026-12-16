@@ -579,7 +579,7 @@ func verifyCmd(o *options) *cobra.Command {
 			if len(args) == 1 {
 				v = args[0]
 			}
-			wait := ui.New(o.err, o.json).Spin("verifying the release on the registry")
+			wait := o.log().Spin("verifying the release on the registry")
 			pub.Log = wait
 			r, err := pub.Verify(cmd.Context(), channel, v, revision)
 			wait.Stop()
@@ -667,7 +667,7 @@ func yankCmd(o *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			wait := ui.New(o.err, false).Spin("yanking " + args[0] + " on the registry")
+			wait := o.log().Spin("yanking " + args[0] + " on the registry")
 			defer wait.Stop()
 			pub.Log = wait
 			return pub.Yank(cmd.Context(), channel, args[0], revision, reason)
@@ -703,7 +703,7 @@ func pruneCmd(o *options) *cobra.Command {
 				v = args[0]
 			}
 			var pruned []string
-			wait := ui.New(o.err, false).Spin("pruning the channel " + channel + " on the registry")
+			wait := o.log().Spin("pruning the channel " + channel + " on the registry")
 			pub.Log = wait
 			if keeping {
 				pruned, err = pub.PruneKeep(cmd.Context(), channel, keep)
@@ -742,7 +742,7 @@ func releasesCmd(o *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			wait := ui.New(o.err, o.json).Spin("reading the releases from the registry")
+			wait := o.log().Spin("reading the releases from the registry")
 			pub.Log = wait
 			rs, err := pub.Releases(cmd.Context(), channel)
 			wait.Stop()

@@ -33,6 +33,12 @@ follow [SemVer](https://semver.org/).
   place of Compose's own table), `updates` and `kit check`'s verdict stand out. Outside a
   terminal, under `--json` or `--accessible`, in accessible mode or with `NO_COLOR`, the text is
   unchanged byte for byte.
+- On a terminal, `<short>-stow audit` colours its verdict and counts as `stowage audit` does and
+  shows a spinner while it scans, as `sbom export`, `updates` (every shape) and a wait for another
+  run's lock do; `vm create`'s disk download, and any download from the registry, is a progress
+  bar in place of its progress lines. A line the registry logs while a spinner or a bar is shown
+  (a download's resume) no longer lands on the spinner's line, on either command. `stowage audit
+  --sarif` keeps its log plain, as `--json` does.
 
 ## [0.70.0] - 2026-12-16
 

@@ -1179,7 +1179,11 @@ for layout and colour. Raw `read` prompts are not used.
   `--json` stays plain. A wait's spinner takes the tool's output through a pipe and prints it a
   whole line at a time, as a piece of a line would be erased by the next frame; plain, the tool
   gets the log itself, as before. Compose's `up` is no such wait: on a terminal it draws its own
-  progress, which a pipe would turn off.
+  progress, which a pipe would turn off. Whatever else writes to the log while a spinner or a
+  download's bar holds the last line (a registry client's resumes) writes through the terminal's
+  current writer — the wait, else the bar, else the terminal — chosen at each write, so it erases
+  that line first; the publisher's run log does the same while its spinner spins (`RunLog.Spin`).
+  A bar is never drawn under a spinner: the download then says its progress as lines.
 - The same binary is the Docker shape's lifecycle command (`<short>-stow` is a name for it), so a
   re-run takes the first install's flags (`--set`, `--answers`, `--domains`, the front's ports) to
   change what the install recorded.

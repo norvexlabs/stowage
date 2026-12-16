@@ -165,15 +165,20 @@ func (in *Installer) Updates(ctx context.Context, channel, v string) (Update, er
 	if err != nil {
 		return Update{}, err
 	}
+	_, stop := in.O.wait(updatesWait)
 	m, err := upgradeTarget(ctx, c, prefix, project, channel, v, trust, in.O.logf)
 	if err != nil && channel == follows { // `upgrade --version` reads the channel followed alone
 		err = overlapFirst(ctx, c, prefix, project, channel, cur, r, v, trust, in.dockerHop(), err)
 	}
+	stop()
 	if err != nil {
 		return Update{}, err
 	}
 	return installUpdate(m, channel, follows, cur, r)
 }
+
+// updatesWait is what a spinner says while `updates` reads the channel's releases.
+const updatesWait = "reading the releases from the registry"
 
 // updatesHandoff is the fix of a Docker `updates` that another installer, ctl, answers (it knows
 // why): its `updates` with this run's arguments, or, for an installer from before `updates`, a
@@ -218,7 +223,9 @@ func (in *Installer) K8sUpdates(ctx context.Context, channel, v string) (Update,
 	}
 	r := cur.Release
 	channel = cmp.Or(channel, r.Channel)
+	_, stop := in.O.wait(updatesWait)
 	m, err := upgradeTarget(ctx, c, prefix, r.Name, channel, v, trust, in.O.logf)
+	stop()
 	if err != nil {
 		return Update{}, in.k8sUnsigned(ctx, c, prefix, cur, channel, v, trust, err)
 	}

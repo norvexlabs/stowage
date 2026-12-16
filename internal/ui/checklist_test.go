@@ -203,3 +203,38 @@ func TestTheBarFitsALine(t *testing.T) {
 		t.Errorf("%d columns: %q", w, s)
 	}
 }
+
+// Styled, a line the log takes while its spinner spins goes through the spinner: the spinner's
+// line erased first, so the two never share a line; once stopped, the log writes as before.
+func TestStyledRunLogWritesThroughItsSpinner(t *testing.T) {
+	t.Parallel()
+	var b syncBuffer
+	l := Printer{W: &b, On: true}.RunLog()
+	s := l.Spin("reading the registry")
+	for !strings.Contains(ansi.Strip(b.String()), "reading the registry") {
+		time.Sleep(time.Millisecond)
+	}
+	fmt.Fprintln(l, "download x: EOF; resuming at 3 of 9 bytes")
+	s.Stop()
+	out := b.String()
+	if !strings.Contains(out, eraseLine+"download x: EOF; resuming at 3 of 9 bytes\n") {
+		t.Errorf("the line was not written through the spinner: %q", out)
+	}
+	fmt.Fprintln(l, "after")
+	if b.String() != out+"after\n" {
+		t.Errorf("stopped, the log writes as it is: %q", b.String())
+	}
+}
+
+// Plain, the log's spinner prints nothing and the log's lines pass as they are.
+func TestPlainRunLogSpinnerPrintsNothing(t *testing.T) {
+	t.Parallel()
+	var b bytes.Buffer
+	l := Printer{W: &b}.RunLog()
+	s := l.Spin("reading the registry")
+	fmt.Fprintln(l, "download x: EOF; resuming at 3 of 9 bytes")
+	s.Stop()
+	if b.String() != "download x: EOF; resuming at 3 of 9 bytes\n" {
+		t.Errorf("%q", b.String())
+	}
+}

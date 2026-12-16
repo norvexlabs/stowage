@@ -1272,7 +1272,7 @@ func vmCreateCommand(in *Installer, o *Options, prepare func() error, terminal f
 				in.O.Prompt = terminal(*accessible)
 			}
 			in.O.Cert, in.O.Key, in.O.CA, in.O.ClientCA = expandHome(in.O.Cert), expandHome(in.O.Key), expandHome(in.O.CA), expandHome(in.O.ClientCA)
-			c.Progress = downloadProgress(in.O.Log)
+			c.Progress = downloadProgress(in.O.logWriter())
 			if c.RegistryLogin, err = readLoginFlag(loginFile, cmd.InOrStdin(), secretsFile); err != nil {
 				return err
 			}
@@ -1440,7 +1440,8 @@ func machineFlags(f *pflag.FlagSet, c *VMCreate, s *spec.Spec, seed bool) {
 	f.StringVar(&c.BaseURL, "base-url", "", "metal-ipxe: the https URL the machine reads its boot script, the release's kernel, initrd and root filesystem and its cloud-config from"+baseURL)
 }
 
-// downloadProgress reports a download to w at every tenth of it.
+// downloadProgress reports a download to w at every tenth of it: what a log that shows no progress
+// bar gets (registry.WithProgress).
 func downloadProgress(w io.Writer) func(done, total int64) {
 	last := int64(-1)
 	return func(done, total int64) {

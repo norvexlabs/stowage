@@ -37,7 +37,7 @@ func resolveCmd(o *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			wait := ui.New(o.err, o.json).Spin("resolving the release on the registry")
+			wait := o.log().Spin("resolving the release on the registry")
 			res, err := install.Resolve(cmd.Context(), c, q)
 			wait.Stop()
 			if err != nil {
@@ -89,7 +89,7 @@ func resolveAfter(cmd *cobra.Command, o *options, q *install.ResolveRequest, key
 	if err != nil {
 		return err
 	}
-	wait := ui.New(o.err, o.json).Spin("reading the channel's releases on the registry")
+	wait := o.log().Spin("reading the channel's releases on the registry")
 	list, err := install.ResolveAfter(cmd.Context(), c, *q)
 	wait.Stop()
 	if err != nil {
@@ -154,7 +154,7 @@ func releaseClient(cmd *cobra.Command, o *options, verb string, q *install.Resol
 // loginClient is a registry client with the Docker configuration's login, trusting ca (a PEM
 // file, --registry-ca) besides the system's CAs when given.
 func (o *options) loginClient(ca string) (*registry.Client, error) {
-	opts := append(slices.Clip(o.registryOpts), registry.WithLog(o.err))
+	opts := append(slices.Clip(o.registryOpts), registry.WithLog(o.log()))
 	if ca != "" {
 		pem, err := registry.ReadCA(ca)
 		if err != nil {

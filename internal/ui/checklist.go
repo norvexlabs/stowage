@@ -32,6 +32,7 @@ type RunLog struct {
 	drawn   bool      // the bar's line is on the terminal
 	drewAt  time.Time // when the bar was last drawn
 	now     func() time.Time
+	spin    *Spinner // the spinner the log is written through while it spins (Spin), nil when none
 }
 
 // runStep is a step of the run and the warnings logged while it ran.
@@ -90,7 +91,7 @@ func (l *RunLog) line(s string) error {
 	if len(l.steps) > 0 {
 		text = "  " + text
 	}
-	if _, err := fmt.Fprintln(l.w, text); err != nil {
+	if _, err := fmt.Fprintln(l.out(), text); err != nil {
 		return err
 	}
 	l.draw(true)
@@ -111,7 +112,7 @@ func (l *RunLog) Step(name string) {
 	l.flush()
 	l.erase()
 	l.steps = append(l.steps, runStep{name: name})
-	fmt.Fprintln(l.w, stepStyle.Render(stepMark+" "+name))
+	fmt.Fprintln(l.out(), stepStyle.Render(stepMark+" "+name))
 	l.draw(true)
 }
 
@@ -130,7 +131,7 @@ func (l *RunLog) Finish(err error) {
 	if len(l.steps) == 0 {
 		return
 	}
-	fmt.Fprintln(l.w)
+	fmt.Fprintln(l.out())
 	for i, s := range l.steps {
 		mark, style := doneMark, ok
 		text := s.name
@@ -142,9 +143,40 @@ func (l *RunLog) Finish(err error) {
 			mark, style = failMark, failed
 			text += " — stopped here"
 		}
-		fmt.Fprintf(l.w, "%s %s\n", style.Render(mark), text)
+		fmt.Fprintf(l.out(), "%s %s\n", style.Render(mark), text)
 	}
 	l.steps = nil
+}
+
+// Spin shows a spinner and msg below the log until the spinner's Stop, as Printer.Spin does on
+// the log's writer, styled when the log is: while it spins, what the log writes (a line another
+// goroutine logs, a registry's resume) goes through the spinner, its line erased first, so the two
+// never share a line. Plain, the spinner prints nothing and the log is written as it is.
+func (l *RunLog) Spin(msg string) *Spinner {
+	s := Printer{W: l.w, On: l.on}.Spin(msg)
+	if !l.on {
+		return s
+	}
+	s.stopped = func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.spin == s {
+			l.spin = nil
+		}
+	}
+	l.mu.Lock()
+	l.spin = s
+	l.mu.Unlock()
+	return s
+}
+
+// out is where the styled log writes: the spinner under way, else the log's writer. Called with
+// mu held.
+func (l *RunLog) out() io.Writer {
+	if l.spin != nil {
+		return l.spin
+	}
+	return l.w
 }
 
 // flush writes a line not ended as a line. Called with mu held.

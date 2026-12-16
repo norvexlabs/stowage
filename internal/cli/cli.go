@@ -73,17 +73,19 @@ type options struct {
 	// test, when on, makes every command's project a test release.
 	test     testRelease
 	json     bool
+	sarif    bool // audit's --sarif: the run's text, as under --json, is plain
 	now      func() time.Time
 	out, err io.Writer
 	// runLog is the run log on err (log), made once per run.
 	runLog *ui.RunLog
 }
 
-// log is the run's log on standard error: what the publisher logs, styled on a terminal (not
-// under --json), the run's steps and a push's progress with it; plain, err itself.
+// log is the run's log on standard error: what the publisher and its registry client log, styled
+// on a terminal (not under --json or --sarif), the run's steps, a transfer's progress and a wait's
+// spinner (RunLog.Spin) with it; plain, err itself.
 func (o *options) log() *ui.RunLog {
 	if o.runLog == nil {
-		o.runLog = ui.New(o.err, o.json).RunLog()
+		o.runLog = ui.New(o.err, o.json || o.sarif).RunLog()
 	}
 	return o.runLog
 }

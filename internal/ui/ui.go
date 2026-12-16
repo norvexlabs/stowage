@@ -176,6 +176,9 @@ type Spinner struct {
 	done chan struct{}
 	wg   sync.WaitGroup
 	once sync.Once
+	// stopped, when set, is called once Stop ended the spinner (RunLog.Spin's: the log no longer
+	// writes through it).
+	stopped func()
 }
 
 // Spin shows a spinner and msg on p's writer until Stop, which erases its line. Not styled, it
@@ -235,5 +238,8 @@ func (s *Spinner) Stop() {
 		s.mu.Lock()
 		s.on = false
 		s.mu.Unlock()
+		if s.stopped != nil {
+			s.stopped()
+		}
 	})
 }

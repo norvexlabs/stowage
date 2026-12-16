@@ -29,7 +29,7 @@ func fetchCmd(o *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			wait := ui.New(o.err, o.json).Spin("fetching the release's " + args[2] + " from the registry")
+			wait := o.log().Spin("fetching the release's " + args[2] + " from the registry")
 			res, err := install.Fetch(cmd.Context(), c, q, args[3])
 			wait.Stop()
 			if err != nil {

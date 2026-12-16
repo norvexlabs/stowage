@@ -727,7 +727,8 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   `--out` (default the current directory) under the layer's title less its `.zst`
   (`<name>-<version>.<format>`), decompressed as it is written, checking the compressed layer's
   size and digest and the disk file's own digest; a file of that name holding that disk is kept,
-  any other is refused, never replaced. Progress (of the compressed bytes) is reported every tenth.
+  any other is refused, never replaced. Progress (of the compressed bytes) is reported every tenth
+  (`  N% of M MiB` lines), or, on a terminal, shown as a progress bar on the last line.
   A download cut short (a dropped connection, a stream reset) resumes from the byte reached with
   a ranged request (`Range: bytes=N-`; a registry or CDN that ignores the range is read again with
   the bytes already read skipped), logging `download <file> (<digest>): <error>; resuming at N of

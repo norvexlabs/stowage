@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 // IndexFile is the export's index, beside the documents.
@@ -130,6 +132,16 @@ func exportVEX(ctx context.Context, vex AttestedVEX, t Target, doc []byte, dir s
 // vexFile is where Export writes t's VEX: its SBOM's file, .openvex.json for .spdx.json.
 func vexFile(t Target) string {
 	return strings.TrimSuffix(exportFile(t), ".spdx.json") + ".openvex.json"
+}
+
+// AuditWait is what a spinner says while an audit reads and scans a release's SBOMs.
+const AuditWait = "auditing the release: its SBOMs read and scanned"
+
+// ExportLine prints a line of what `sbom export` wrote, an artifact's: its name in a column of 12
+// (styled as a key), its digest, its SBOM's path and its VEX's (VEXText); plain, the
+// "%-12s %s  %s%s" it always printed.
+func ExportLine(p ui.Printer, dir string, a Exported) {
+	p.Field(12, a.Name, a.Digest+"  "+filepath.Join(dir, a.File)+VEXText(dir, a))
 }
 
 // VEXText is what `sbom export` prints after an artifact's SBOM file: its VEX file in dir, or why

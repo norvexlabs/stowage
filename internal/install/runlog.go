@@ -17,6 +17,10 @@ type runTerm struct {
 	f    *os.File
 	mu   sync.Mutex
 	wait *ui.Wait // the wait under way, nil when none
+	// bar is the log while a download shows its progress bar on the last line (Progress): each
+	// line written erases the bar first and draws it again after; nil when none is shown.
+	bar       *ui.RunLog
+	transfers map[string]bool // the downloads the bar shows, by label
 }
 
 // newRunTerm is the terminal the run's log, log, is styled on: nil when its output is plain — not
@@ -65,14 +69,63 @@ func (o *Options) logOut() io.Writer {
 	return o.Log
 }
 
-// out is the wait under way, else the terminal.
+// out is the wait under way, else the progress bar's log while one is shown, else the terminal.
 func (t *runTerm) out() io.Writer {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.wait != nil {
 		return t.wait
 	}
+	if t.bar != nil {
+		return t.bar
+	}
 	return t.f
+}
+
+// Write writes b where the log goes now (out): what a registry client logs (a download's resume)
+// erases a spinner's line or a bar first, and never shares it.
+func (t *runTerm) Write(b []byte) (int, error) { return t.out().Write(b) }
+
+// Progress shows a download on a bar on the terminal's last line (ui.RunLog.Progress), reporting
+// whether it shows it: not while a wait's spinner holds that line, nor with total unknown.
+func (t *runTerm) Progress(label string, done, total int64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.wait != nil || total <= 0 {
+		return false
+	}
+	if t.bar == nil {
+		t.bar = ui.Printer{W: t.f, On: true}.RunLog()
+		t.transfers = map[string]bool{}
+	}
+	t.transfers[label] = true
+	return t.bar.Progress(label, done, total)
+}
+
+// ProgressDone ends the download label's bar; once none is left, the bar's line is erased and the
+// log written to the terminal again.
+func (t *runTerm) ProgressDone(label string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.transfers[label] {
+		return
+	}
+	delete(t.transfers, label)
+	t.bar.ProgressDone(label)
+	if len(t.transfers) == 0 {
+		t.bar.Finish(nil) // a line not ended yet, written; no step was started, so no checklist
+		t.bar, t.transfers = nil, nil
+	}
+}
+
+// logWriter is where what the run logs from outside Options (a registry client's resumes, a
+// download's progress lines) is written: on a styled terminal, through the wait or the bar under
+// way when it is written (runTerm.Write); else the log itself.
+func (o *Options) logWriter() io.Writer {
+	if t := o.styledLog(); t != nil {
+		return t
+	}
+	return o.Log
 }
 
 // wait shows a spinner and msg below the log while a wait lasts, until stop: log is where the
@@ -98,6 +151,18 @@ func (o *Options) wait(msg string) (log io.Writer, stop func()) {
 		}
 		t.mu.Unlock()
 	}
+}
+
+// lockWait is the wait for a lock another run holds: waiting, which flock.Take calls once the
+// wait begins, logs msg and, on a terminal, shows a spinner until stop, called once Take returns
+// (it does nothing when Take never waited).
+func (o *Options) lockWait(msg string) (waiting func(), stop func()) {
+	end := func() {}
+	waiting = func() {
+		o.logf("%s", msg)
+		_, end = o.wait("waiting for the lock")
+	}
+	return waiting, func() { end() }
 }
 
 // imageName is the image ref names, its repository's last element without a tag or digest: what a

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/norvexlabs/stowage/internal/sbom"
 )
 
 // The plain text of the run log, the listings and the verdicts the terminal styles: a writer that
@@ -134,4 +136,34 @@ func TestPlainWarningsAndNotesAreUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	plainGolden(t, "warnings", out.String()+"--- stderr\n"+errb.String())
+}
+
+// sbom export's lines, through the printer of a writer that is no terminal: a name shorter than
+// the column, one longer, one not in ASCII, with and without a VEX, and an artifact not written.
+func TestPlainSBOMExportIsUnchanged(t *testing.T) {
+	t.Parallel()
+	var b bytes.Buffer
+	out := runPrinter(&b)
+	for _, a := range []sbom.Exported{
+		{Name: "api", Digest: "sha256:aaaa", File: "api.spdx.json", VEX: "api.openvex.json"},
+		{Name: "installer-linux-amd64", Digest: "sha256:bbbb", File: "installer.spdx.json"},
+		{Name: "dé", Digest: "sha256:cccc", File: "d.spdx.json", VEXError: "unreadable"},
+		{Name: "skipped", Digest: "sha256:dddd", Error: "gone"},
+	} {
+		if a.File != "" {
+			sbom.ExportLine(out, "out dir", a)
+		}
+	}
+	plainGolden(t, "sbom-export", b.String())
+}
+
+// vm create's download, on a log that is no terminal: a line at each tenth reached.
+func TestPlainVMCreateDownloadIsUnchanged(t *testing.T) {
+	t.Parallel()
+	var b bytes.Buffer
+	p := downloadProgress((&Options{Log: &b}).logWriter())
+	for _, done := range []int64{0, 1 << 20, 3<<20 + 7, 5 << 20, 9<<20 + 1, 10 << 20} {
+		p(done, 10<<20)
+	}
+	plainGolden(t, "vm-create-download", b.String())
 }
