@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -67,10 +68,25 @@ func TestPlainPrinterPrintsThePlainText(t *testing.T) {
 	t.Parallel()
 	var b bytes.Buffer
 	p := Printer{W: &b}
-	for _, f := range []func(string) string{p.Heading, p.OK, p.Warn, p.Error, p.Dim} {
+	for _, f := range []func(string) string{p.Heading, p.Bold, p.OK, p.Warn, p.Error, p.Dim} {
 		if got := f("text · ü"); got != "text · ü" {
 			t.Errorf("styled off: %q", got)
 		}
+	}
+	if w := p.Width(); w != 0 {
+		t.Errorf("plain, a width of %d", w)
+	}
+	if w := (Printer{W: os.Stdout}).Width(); w != 0 {
+		t.Errorf("plain on a file, a width of %d", w)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	if n := (Printer{W: w, On: true}).Width(); n != 0 {
+		t.Errorf("styled on a pipe, a width of %d", n)
 	}
 	p.Warning("the disk is full")
 	p.ErrorLine("error:", fmt.Errorf("refusing: x"))

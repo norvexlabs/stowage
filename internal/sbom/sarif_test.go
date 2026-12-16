@@ -296,3 +296,30 @@ func TestSARIFIsDeterministicAndStable(t *testing.T) {
 		t.Errorf("no finding:\n%s", out)
 	}
 }
+
+// A rule carries its advisory's aliases (every finding's, once, sorted) in its properties, and
+// its description as its fullDescription when the database gives one; without, neither changes.
+func TestSARIFRuleAliasesAndDescription(t *testing.T) {
+	t.Parallel()
+	r := sarifReport()
+	r.Subjects[0].Findings[1].Aliases = []string{"GHSA-b"}
+	r.Subjects[1].Findings[0].Aliases = []string{"GHSA-a", "GHSA-b"}
+	r.Subjects[1].Findings[0].Description = "openssl: a flaw"
+	doc, _ := sarifOf(t, r)
+	rules := at(t, doc, "runs", 0, "tool", "driver", "rules").([]any)
+	for _, rule := range rules {
+		id := at(t, rule, "id")
+		props := at(t, rule, "properties").(map[string]any)
+		full := at(t, rule, "fullDescription", "text").(string)
+		switch id {
+		case "CVE-2026-2":
+			if a, _ := json.Marshal(props["aliases"]); string(a) != `["GHSA-a","GHSA-b"]` || full != "openssl: a flaw" {
+				t.Errorf("%s: aliases %s, fullDescription %q", id, a, full)
+			}
+		default:
+			if _, has := props["aliases"]; has || full != at(t, rule, "shortDescription", "text") {
+				t.Errorf("%s: aliases or a description it lacks: %v %q", id, props, full)
+			}
+		}
+	}
+}

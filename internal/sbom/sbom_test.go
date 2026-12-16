@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/google/go-containerregistry/pkg/name"
 
@@ -160,6 +161,8 @@ func FuzzEvidence(f *testing.F) {
 func FuzzParseGrype(f *testing.F) {
 	f.Add([]byte(grypeOut))
 	f.Add([]byte(`{"matches":null}`))
+	f.Add([]byte(`{"matches":[{"vulnerability":{"id":"X\u001b[2K","description":"a\u001b]0;t\u0007\nb","fix":{"versions":["1\u009b"]}},"relatedVulnerabilities":[{"id":"Y\u202e"}],"artifact":{"name":"p\r"}}]}`))
+	f.Add([]byte(`{"matches":[{"vulnerability":{"id":"X"},"relatedVulnerabilities":[{"id":"Y"},{"id":"X"},{"id":"Y"}],"artifact":{"id":"a","name":"p"}},{"vulnerability":{"id":"X"},"relatedVulnerabilities":[{"id":"A"}],"artifact":{"id":"a","name":"p"}}]}`))
 	f.Add([]byte(`{"matches":[{"vulnerability":{"id":"X","fix":{"versions":["2","2"]}},"artifact":{"name":"p"}}]}`))
 	f.Add([]byte(`{"matches":[{"vulnerability":{"id":"X","severity":"High","fix":{"versions":["2"]}},"artifact":{"id":"a","name":"p","version":"1"}},{"vulnerability":{"id":"X","severity":"Low","fix":{"versions":["3"]}},"artifact":{"id":"b","name":"p","version":"1"}}]}`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
@@ -179,6 +182,14 @@ func FuzzParseGrype(f *testing.F) {
 				if slices.Index(f.Fixed, v) != i {
 					t.Errorf("a version twice: %v", f.Fixed)
 				}
+			}
+			for _, text := range append([]string{f.ID, f.Package, f.Version, f.Type, f.Source, f.Description}, append(f.Fixed, f.Aliases...)...) {
+				if strings.ContainsFunc(text, func(r rune) bool { return r != '\n' && r != '\t' && unicode.IsControl(r) }) {
+					t.Errorf("a control rune reaches the report: %q", text)
+				}
+			}
+			if !slices.IsSorted(f.Aliases) || slices.Contains(f.Aliases, f.ID) || len(slices.Compact(slices.Clone(f.Aliases))) != len(f.Aliases) {
+				t.Errorf("aliases not sorted, distinct and other than the id: %+v", f)
 			}
 		}
 		// Every fix version of every match survives in its finding.
@@ -202,7 +213,8 @@ func FuzzParseGrype(f *testing.F) {
 		for _, m := range in.Matches {
 			for _, v := range m.Vulnerability.Fix.Versions {
 				if !slices.ContainsFunc(got, func(f Finding) bool {
-					return f.ID == m.Vulnerability.ID && f.Package == m.Artifact.Name && f.Version == m.Artifact.Version && slices.Contains(f.Fixed, v)
+					return f.ID == printable(m.Vulnerability.ID, false) && f.Package == printable(m.Artifact.Name, false) &&
+						f.Version == printable(m.Artifact.Version, false) && slices.Contains(f.Fixed, printable(v, false))
 				}) {
 					t.Errorf("fix %s of %s in %s dropped: %+v", v, m.Vulnerability.ID, m.Artifact.Name, got)
 				}
@@ -705,5 +717,66 @@ func TestCountsAreDistinct(t *testing.T) {
 	r := Report{Subjects: []Subject{{Name: "os", Findings: []Finding{f}}, {Name: "disk-qcow2", Findings: []Finding{f}}, {Name: "web", Findings: []Finding{{ID: "CVE-1", Severity: Critical, Package: "openssl", Version: "1.1", Type: "apk"}}}}}
 	if n := r.Counts()[Critical]; n != 2 {
 		t.Errorf("%d critical, want 2", n)
+	}
+}
+
+// A match's related vulnerabilities are its aliases (its own id left out, each once, sorted), and
+// its description is its own, else a related one's; two matches of one finding give every alias
+// of both and the first description, and a finding of one file never shares another's.
+func TestParseGrypeAliasesAndDescription(t *testing.T) {
+	t.Parallel()
+	raw := `{"matches":[
+ {"vulnerability":{"id":"GHSA-1","severity":"High","description":"","fix":{"versions":["2"]}},
+  "relatedVulnerabilities":[{"id":"GHSA-1"},{"id":"CVE-9"},{"id":"CVE-9"}],
+  "artifact":{"id":"a","name":"p","version":"1","type":"go-module"}},
+ {"vulnerability":{"id":"GHSA-1","severity":"High","description":"own","fix":{"versions":["2"]}},
+  "relatedVulnerabilities":[{"id":"CVE-3"}],
+  "artifact":{"id":"a","name":"p","version":"1","type":"go-module"}},
+ {"vulnerability":{"id":"CVE-5","severity":"Low","description":"its own","fix":{}},
+  "relatedVulnerabilities":[{"id":"CVE-5","description":"nvd's"}],
+  "artifact":{"name":"q","version":"1","type":"deb"}}]}`
+	f, _, err := ParseGrype([]byte(raw), map[string][]string{"a": {"/x", "/y"}})
+	if err != nil || len(f) != 3 {
+		t.Fatalf("%+v %v", f, err)
+	}
+	for _, g := range f[:2] {
+		if !slices.Equal(g.Aliases, []string{"CVE-3", "CVE-9"}) || g.Description != "own" {
+			t.Errorf("merged: %+v", g)
+		}
+	}
+	f[0].Aliases[0] = "changed"
+	if f[1].Aliases[0] != "CVE-3" {
+		t.Error("two files' findings share their aliases")
+	}
+	if f[2].Aliases != nil || f[2].Description != "its own" {
+		t.Errorf("its own id is no alias, its own description first: %+v", f[2])
+	}
+	// One match in two files, a related record's description taken (trimmed): two findings that
+	// share no aliases.
+	one := `{"matches":[{"vulnerability":{"id":"GO-1","fix":{}},"relatedVulnerabilities":[{"id":"CVE-1","description":" from NVD \n"}],
+  "artifact":{"id":"a","name":"p","version":"1","type":"go-module"}}]}`
+	f, _, err = ParseGrype([]byte(one), map[string][]string{"a": {"/x", "/y"}})
+	if err != nil || len(f) != 2 || f[0].Description != "from NVD" {
+		t.Fatalf("%+v %v", f, err)
+	}
+	f[0].Aliases[0] = "changed"
+	if f[1].Aliases[0] != "CVE-1" {
+		t.Error("one match's findings in two files share their aliases")
+	}
+}
+
+// Text grype gives reaches the operator's terminal: each control or format rune of it is a '?',
+// the description keeping its lines and tabs.
+func TestParseGrypeTextIsPrintable(t *testing.T) {
+	t.Parallel()
+	raw := `{"matches":[{"vulnerability":{"id":"GO-1\u001b[2K","description":" a\u001b]0;t\u0007\n\tb \u202e","fix":{"versions":["2\u009b"]}},
+ "relatedVulnerabilities":[{"id":"CVE-1\r"}],"artifact":{"name":"p\u2028","version":"1","type":"go-module","upstreams":[{"name":"s\u0000"}]}}]}`
+	f, _, err := ParseGrype([]byte(raw), nil)
+	if err != nil || len(f) != 1 {
+		t.Fatalf("%+v %v", f, err)
+	}
+	g := f[0]
+	if g.ID != "GO-1?[2K" || g.Description != "a?]0;t?\n\tb ?" || g.Fixed[0] != "2?" || g.Aliases[0] != "CVE-1?" || g.Package != "p?" || g.Source != "s?" {
+		t.Errorf("%+v", g)
 	}
 }

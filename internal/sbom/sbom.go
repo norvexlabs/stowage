@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/norvexlabs/stowage/internal/installerbin"
 )
@@ -300,6 +301,21 @@ func (s Scanner) Scan(ctx context.Context, doc []byte) ([]Finding, string, error
 	return ParseGrype(out.Bytes(), ev)
 }
 
+// printable is text grype's answer gives (the database's, the SBOM's), trimmed, each control or
+// format rune in it ('\n' and '\t' aside when lines) a '?': it is printed to an operator's
+// terminal, where an escape would restyle, move or hide what the audit says.
+func printable(text string, lines bool) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if lines && (r == '\n' || r == '\t') {
+			return r
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.In(r, unicode.Zl, unicode.Zp) {
+			return '?'
+		}
+		return r
+	}, text))
+}
+
 // osPackageTypes are grype's types of a package an operating system's package database records
 // (dpkg's, apk's, rpm's, pacman's, portage's). Such a package is one installed package whatever
 // files its SBOM entry was evident by (the database and the package's own metadata, never the
@@ -315,13 +331,20 @@ func ParseGrype(raw []byte, ev map[string][]string) ([]Finding, string, error) {
 	var g struct {
 		Matches []struct {
 			Vulnerability struct {
-				ID       string `json:"id"`
-				Severity string `json:"severity"`
-				Fix      struct {
+				ID          string `json:"id"`
+				Severity    string `json:"severity"`
+				Description string `json:"description"`
+				Fix         struct {
 					Versions []string `json:"versions"`
 					State    string   `json:"state"`
 				} `json:"fix"`
 			} `json:"vulnerability"`
+			// RelatedVulnerabilities are the advisory's records in other namespaces: its aliases
+			// (a GHSA's CVE) and their descriptions.
+			RelatedVulnerabilities []struct {
+				ID          string `json:"id"`
+				Description string `json:"description"`
+			} `json:"relatedVulnerabilities"`
 			Artifact struct {
 				ID      string `json:"id"`
 				Name    string `json:"name"`
@@ -346,11 +369,25 @@ func ParseGrype(raw []byte, ev map[string][]string) ([]Finding, string, error) {
 	}
 	out := make([]Finding, 0, len(g.Matches))
 	for _, m := range g.Matches {
-		f := Finding{ID: m.Vulnerability.ID, Severity: ParseSeverity(m.Vulnerability.Severity),
-			Package: m.Artifact.Name, Version: m.Artifact.Version, Type: m.Artifact.Type, Fixed: m.Vulnerability.Fix.Versions,
-			State: fixState(m.Vulnerability.Fix.State)}
+		fixed := make([]string, len(m.Vulnerability.Fix.Versions))
+		for i, v := range m.Vulnerability.Fix.Versions {
+			fixed[i] = printable(v, false)
+		}
+		f := Finding{ID: printable(m.Vulnerability.ID, false), Severity: ParseSeverity(m.Vulnerability.Severity),
+			Package: printable(m.Artifact.Name, false), Version: printable(m.Artifact.Version, false), Type: printable(m.Artifact.Type, false),
+			Fixed: fixed, State: fixState(m.Vulnerability.Fix.State), Description: printable(m.Vulnerability.Description, true)}
+		if len(fixed) == 0 {
+			f.Fixed = nil
+		}
+		for _, r := range m.RelatedVulnerabilities {
+			if id := printable(r.ID, false); id != "" && id != f.ID && !slices.Contains(f.Aliases, id) {
+				f.Aliases = append(f.Aliases, id)
+			}
+			f.Description = cmp.Or(f.Description, printable(r.Description, true))
+		}
+		slices.Sort(f.Aliases)
 		if u := m.Artifact.Upstreams; len(u) > 0 && u[0].Name != m.Artifact.Name {
-			f.Source = u[0].Name
+			f.Source = printable(u[0].Name, false)
 		}
 		paths := ev[m.Artifact.ID]
 		if slices.Contains(osPackageTypes, m.Artifact.Type) {
@@ -368,7 +405,8 @@ func ParseGrype(raw []byte, ev map[string][]string) ([]Finding, string, error) {
 	// The same match more than once (from two of grype's namespaces) is one finding, at the
 	// highest severity any gives (the first, as sorted) and fixed by every version any names, each
 	// once, in the matches' sorted order (never compared as versions), its state the most hopeful
-	// any gives (FixStates' order): a fix one of them knows is never dropped.
+	// any gives (FixStates' order): a fix one of them knows is never dropped. Its aliases are every
+	// match's, sorted, and its description the first any gives.
 	type key struct{ id, pkg, version, typ, path string }
 	at := map[key]int{}
 	merged := make([]Finding, 0, len(out))
@@ -379,7 +417,7 @@ func ParseGrype(raw []byte, ev map[string][]string) ([]Finding, string, error) {
 			i = len(merged)
 			at[k] = i
 			first := f
-			first.Fixed = nil
+			first.Fixed, first.Aliases = nil, nil
 			merged = append(merged, first)
 		}
 		if slices.Index(FixStates, f.State) < slices.Index(FixStates, merged[i].State) {
@@ -390,6 +428,13 @@ func ParseGrype(raw []byte, ev map[string][]string) ([]Finding, string, error) {
 				merged[i].Fixed = append(merged[i].Fixed, v)
 			}
 		}
+		for _, a := range f.Aliases {
+			if !slices.Contains(merged[i].Aliases, a) {
+				merged[i].Aliases = append(merged[i].Aliases, a)
+			}
+		}
+		slices.Sort(merged[i].Aliases)
+		merged[i].Description = cmp.Or(merged[i].Description, f.Description)
 	}
 	return merged, g.Descriptor.DB.Status.Built, nil
 }

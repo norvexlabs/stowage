@@ -286,9 +286,9 @@ func TestPrintSplitsByOwnerAndFix(t *testing.T) {
 		"2 artifacts, vulnerabilities: 2 critical, 3 high, 1 medium, 1 low\n",
 		"  the project's: fixable 1 critical, 1 high, 1 medium, 1 low; no fix yet 1 critical; won't fix none; not affected (code not linked) 1 high\n",
 		"  Stowage's: fixable 1 high; no fix yet none; won't fix 1 high; not affected (code not linked) none\n",
-		"CVE-C q 1 (go-module) no fix yet\n", "CVE-F q 1 (go-module) won't fix\n",
-		"GO-1 m v1 (go-module) in /bin/api fixed in v2; not affected: code not linked\n",
-		"GO-2 m v1 (go-module) in /bin/api fixed in v2; affected: code linked\n",
+		"CVE-C - q 1 (go-module) no fix yet\n", "CVE-F - q 1 (go-module) won't fix\n",
+		"GO-1 - m v1 (go-module) in /bin/api fixed in v2; not affected: code not linked\n",
+		"GO-2 - m v1 (go-module) in /bin/api fixed in v2; affected: code linked\n",
 	} {
 		if !strings.Contains(spaces.ReplaceAllString(b.String(), " "), spaces.ReplaceAllString(want, " ")) {
 			t.Errorf("missing %q in\n%s", want, b.String())

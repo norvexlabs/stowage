@@ -8,11 +8,24 @@ the release's gate accepted CVE-0 in api until 2026-01-01: expired, its findings
 front, built by Stowage: 1 finding needs your attention: a Stowage release that fixes it, then a ship
   stdlib go1.24.1 (go-module): 1 advisory (1 critical), fixed when built with Go 1.24.2
   fixable, lower severity: 1 (1 negligible): a fix exists: a Stowage release that fixes it, then a ship
+  accepted by the release's gate: 1 (1 high), the earliest until 2027-03-01
+  SEVERITY    ADVISORY  CVE           PACKAGE           INSTALLED  FIX     STANDING                   DESCRIPTION
+  critical    GO-2      CVE-2026-100  stdlib            go1.24.1   1.24.2  attention                  net/http: a request smuggling flaw lets a crafted chunked body reach the next r…
+  high        CVE-12    -             musl              1.2        1.3     accepted until 2027-03-01  -
+  negligible  GO-4      -             golang.org/x/net  0.1.0      0.3.0   -                          -
 
 api, the project's image: 1 finding needs your attention: rebuild it with the fix, then a ship
   curl 8 (deb): 1 advisory (1 high), a fix exists upstream (8.2)
   fixable, lower severity: 1 (1 medium): a fix exists: rebuild it with the fix, then a ship
   no fix published yet: 1 (1 low), all in bash
+  no fix coming, its maintainer declines one: 1 (1 medium)
+  not affected: 1 (1 high): the artifact's VEX says the vulnerable code is not linked
+  SEVERITY  ADVISORY  CVE         PACKAGE           INSTALLED  FIX         STANDING      DESCRIPTION
+  high      CVE-8     -           curl              8          8.2         attention     curl: a heap overflow in SOCKS5
+  high      GO-5      CVE-2026-5  golang.org/x/net  0.1.0      0.2.0       not affected  x/net: html parsing loops
+  medium    CVE-9     -           curl              8          8.1         -             -
+  medium    GHSA-9    -           curl              8          won't fix   -             -
+  low       CVE-7     -           bash              5          no fix yet  -             -
 
 installer, built by Stowage: not audited
   installer (darwin/arm64): not audited: no SBOM

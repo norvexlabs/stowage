@@ -73,6 +73,8 @@ type sarifRuleProperties struct {
 	// SecuritySeverity is GitHub's score of the rule, a number from 0.1 to 10 as a string;
 	// absent for an advisory not rated yet.
 	SecuritySeverity string `json:"security-severity,omitempty"`
+	// Aliases are the advisory's other ids (a GHSA's CVE), sorted; absent when it has none.
+	Aliases []string `json:"aliases,omitempty"`
 }
 
 type sarifAutomation struct {
@@ -288,6 +290,13 @@ func (r Report) SARIF(w io.Writer, toolVersion string) error {
 			cmp.Compare(a.f.Path, b.f.Path))
 	})
 
+	// Each advisory's aliases, every finding's, and its description, the first the sorted
+	// findings give.
+	aliases, about := map[string][]string{}, map[string]string{}
+	for _, x := range items {
+		aliases[x.f.ID] = union(aliases[x.f.ID], x.f.Aliases)
+		about[x.f.ID] = cmp.Or(about[x.f.ID], x.f.Description)
+	}
 	ids := make([]string, 0, len(top))
 	for id := range top {
 		ids = append(ids, id)
@@ -303,9 +312,11 @@ func (r Report) SARIF(w io.Writer, toolVersion string) error {
 		if u := advisoryURI(id); u != "" {
 			help += ", described at " + u
 		}
-		rules[i] = sarifRule{ID: id, ShortDescription: sarifText{text}, FullDescription: sarifText{text}, Help: sarifText{help},
+		full := cmp.Or(about[id], text)
+		rules[i] = sarifRule{ID: id, ShortDescription: sarifText{text}, FullDescription: sarifText{full}, Help: sarifText{help},
 			HelpURI: advisoryURI(id), Default: sarifRuleConfig{sarifLevel(sev)},
-			Properties: sarifRuleProperties{Tags: []string{"security", "vulnerability"}, SecuritySeverity: securitySeverity(sev)}}
+			Properties: sarifRuleProperties{Tags: []string{"security", "vulnerability"}, SecuritySeverity: securitySeverity(sev),
+				Aliases: slices.Sorted(slices.Values(aliases[id]))}}
 	}
 
 	results := make([]sarifResult, len(items))

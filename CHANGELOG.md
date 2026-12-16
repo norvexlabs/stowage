@@ -3,6 +3,21 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.72.0]
+
+### Changed
+
+- The audit's summary lists each module's advisories in a table under its block: severity,
+  advisory, the CVEs it aliases (a `GHSA-` or `GO-` advisory's), package, installed version,
+  fix, standing (needing attention, accepted by the release's gate until a date, or not
+  affected) and the vulnerability database's description, one row per advisory and package. On
+  a terminal the table is coloured and its descriptions fit the terminal's width; plain, they are
+  cut at 80 characters. A module on one line has no table. `audit --all` adds the CVEs and the
+  description to each finding.
+- `audit --json` gives each finding the advisory's `aliases` and its whole `description`, and
+  `audit --sarif` each rule its `aliases` and the description as its `fullDescription`, when the
+  database gives them.
+
 ## [0.71.0] - 2026-12-16
 
 ### Added

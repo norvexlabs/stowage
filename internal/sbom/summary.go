@@ -178,6 +178,7 @@ type module struct {
 	comps               []*component
 	byComp              map[[3]string]*component
 	expiry              string // the earliest date an acceptance of its findings ends
+	advs                map[[4]string]*advisory
 }
 
 // moduleOf names s's module for people, whose it is, and what fixes a finding in it.
@@ -215,6 +216,7 @@ func (m *module) add(s Subject) {
 		if st == accepted && (m.expiry == "" || f.Accepted.Expires < m.expiry) {
 			m.expiry = f.Accepted.Expires
 		}
+		m.advise(f, st)
 		if st != attention {
 			continue
 		}
@@ -306,7 +308,7 @@ var standingWords = []struct {
 
 // print writes m's block: its name, whose it is and its state (what fixes a finding needing
 // attention), then each source package needing attention with its fix, each subject not audited,
-// and its other findings counted by standing.
+// its other findings counted by standing, and the table of its advisories.
 func (m *module) print(b *strings.Builder, st ui.Printer) {
 	n, top := m.attention()
 	state := st.OK("OK")
@@ -360,6 +362,7 @@ func (m *module) print(b *strings.Builder, st ui.Printer) {
 		}
 		fmt.Fprintln(b)
 	}
+	m.table(b, st)
 }
 
 // line writes m, which needs no attention, on one line: its name, whose it is, OK, and its
@@ -403,8 +406,9 @@ func mostText(by map[string]int) string {
 // Print writes r for a terminal: the verdict first — what needs the operator's attention across
 // the release, each distinct finding counted once (an advisory in a source package) — and the
 // gate's state, then a block per module (artifact) with something to act on, the most severe
-// first: its state and what fixes it, each source package needing attention with its fix, and its
-// other findings counted by standing; then one line per other module, and one line naming the
+// first: its state and what fixes it, each source package needing attention with its fix, its
+// other findings counted by standing, and the table of its advisories (table); then one line per
+// other module, and one line naming the
 // modules with nothing to act on or watch. A report of one module prints its block whatever it
 // holds. PrintAll lists every finding.
 func (r Report) Print(w io.Writer) error { return r.PrintTo(ui.Printer{W: w}) }
@@ -440,7 +444,7 @@ func (r Report) PrintTo(st ui.Printer) error {
 		m := byName[name]
 		if m == nil {
 			m = &module{name: name, whose: whose, action: action, best: map[[3]string]standing{},
-				sev: map[[3]string]Severity{}, byComp: map[[3]string]*component{}}
+				sev: map[[3]string]Severity{}, byComp: map[[3]string]*component{}, advs: map[[4]string]*advisory{}}
 			byName[name] = m
 			mods = append(mods, m)
 		}

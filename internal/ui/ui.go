@@ -84,6 +84,20 @@ var (
 	key     = lipgloss.NewStyle().Foreground(lipgloss.Cyan)
 )
 
+// Width is the width in columns of the terminal p writes to when it is styled; 0 when it is not, or
+// the width cannot be read: plain output never depends on a terminal.
+func (p Printer) Width() int {
+	f, ok := p.W.(*os.File)
+	if !p.On || !ok {
+		return 0
+	}
+	w, _, err := term.GetSize(int(f.Fd()))
+	if err != nil {
+		return 0
+	}
+	return w
+}
+
 func (p Printer) style(s lipgloss.Style, text string) string {
 	if !p.On {
 		return text
@@ -93,6 +107,9 @@ func (p Printer) style(s lipgloss.Style, text string) string {
 
 // Heading is text as a heading.
 func (p Printer) Heading(text string) string { return p.style(heading, text) }
+
+// Bold is text in bold, its colour the terminal's.
+func (p Printer) Bold(text string) string { return p.style(heading, text) }
 
 // OK is text as a success.
 func (p Printer) OK(text string) string { return p.style(ok, text) }

@@ -9,17 +9,18 @@ func AuditLong(prog string) string {
 
 It prints a verdict first: what needs your attention (a fixable high or critical finding that the
 release's gate does not accept and its VEX does not say is not affected, or an artifact not
-audited), then a block per artifact with something to act on (whose it is and what fixes it), a
-line per other artifact, and one line naming those with nothing to act on. The VM's OS (the OS
-bundle and its disks) is audited apart, with --os.
+audited), then a block per artifact with something to act on (whose it is, what fixes it, and a
+table of its advisories: severity, advisory, the CVEs it aliases, package, installed version,
+fix, standing and description), a line per other artifact, and one line naming those with
+nothing to act on. The VM's OS (the OS bundle and its disks) is audited apart, with --os.
 
 Examples:
   PROG audit                      the verdict
-  PROG audit --all                every finding, each advisory in each file
+  PROG audit --all                every finding, each advisory in each file, with its CVEs
   PROG audit --os                 the VM's OS alone
   PROG audit --fail-on gate       exit 1 where the release's own gate refuses now
   PROG audit --fail-on high       exit 1 on a finding at high or above
-  PROG audit --json               the report as JSON, in Stowage's own shape
+  PROG audit --json               the report as JSON, in Stowage's own shape, aliases included
   PROG audit --sarif              the report as SARIF 2.1.0, for a code-scanning view
 
 --sarif gives every finding as a result, its rule the advisory; a finding the release's gate

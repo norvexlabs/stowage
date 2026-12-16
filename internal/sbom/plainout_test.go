@@ -61,13 +61,24 @@ func plainReports() map[string]Report {
 		Subjects: []Subject{
 			{Name: "installer", Platform: "darwin/arm64", Owner: "stowage", Error: "no SBOM"},
 			{Name: "front", Owner: "stowage", Findings: []Finding{
-				{ID: "GO-2", Severity: Critical, Package: "stdlib", Version: "go1.24.1", Type: "go-module", Fixed: []string{"1.24.2"}},
+				{ID: "GO-2", Severity: Critical, Package: "stdlib", Version: "go1.24.1", Type: "go-module", Fixed: []string{"1.24.2"},
+					Aliases:     []string{"CVE-2026-100", "GHSA-aaaa-bbbb-cccc"},
+					Description: "net/http: a request smuggling flaw lets a crafted chunked body reach the next request on a kept-alive connection"},
 				{ID: "GO-4", Severity: Negligible, Package: "golang.org/x/net", Version: "0.1.0", Type: "go-module", Fixed: []string{"0.3.0"}, Path: "/usr/bin/caddy"},
+				{ID: "CVE-12", Severity: High, Package: "musl", Version: "1.2", Type: "apk", Fixed: []string{"1.3"},
+					Accepted: &Accepted{Reason: "r", Expires: "2027-03-01"}},
 			}},
 			{Name: "api", Owner: "project", Findings: []Finding{
 				{ID: "CVE-9", Severity: Medium, Package: "curl", Version: "8", Type: "deb", Fixed: []string{"8.1"}},
-				{ID: "CVE-8", Severity: High, Package: "curl", Version: "8", Type: "deb", Fixed: []string{"8.2"}},
+				{ID: "CVE-8", Severity: High, Package: "curl", Version: "8", Type: "deb", Fixed: []string{"8.2"},
+					Description: "curl: a heap overflow\n  in SOCKS5"},
+				{ID: "GHSA-9", Severity: Medium, Package: "curl", Version: "8", Type: "deb", State: "wont-fix", Aliases: []string{"GO-9"}},
 				{ID: "CVE-7", Severity: Low, Package: "bash", Version: "5", Type: "deb", State: "not-fixed"},
+				// One advisory in one module found in two files: one row of the table.
+				{ID: "GO-5", Severity: High, Package: "golang.org/x/net", Version: "0.1.0", Type: "go-module", Fixed: []string{"0.2.0"},
+					Path: "/usr/bin/api", VEX: &VEX{Status: VEXNotAffected}, Aliases: []string{"CVE-2026-5"}},
+				{ID: "GO-5", Severity: High, Package: "golang.org/x/net", Version: "0.1.0", Type: "go-module", Fixed: []string{"0.2.0"},
+					Path: "/usr/bin/worker", VEX: &VEX{Status: VEXNotAffected}, Aliases: []string{"CVE-2026-5"}, Description: "x/net: html parsing loops"},
 			}},
 		}}
 	att.SetFails(att.GateVerdict())

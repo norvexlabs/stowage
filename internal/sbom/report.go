@@ -87,6 +87,12 @@ type Finding struct {
 	// when the audit ran (ApplyGate): the gate's verdict (GateVerdict) leaves it out, an audit at
 	// the operator's own level (Failed) does not.
 	Accepted *Accepted `json:"accepted,omitempty"`
+	// Aliases are the other ids of the advisory (a GHSA's or a GO-'s CVE), as the vulnerability
+	// database relates them, sorted; absent when it relates none.
+	Aliases []string `json:"aliases,omitempty"`
+	// Description is the database's description of the advisory (its own, else a related one's),
+	// as the database says it; absent when it has none.
+	Description string `json:"description,omitempty"`
 }
 
 // IsAccepted: the release's gate accepts f (Accepted).
@@ -276,7 +282,7 @@ func (r Report) JSON(w io.Writer) error {
 }
 
 // PrintAll writes r for a terminal in full (audit --all): every finding by severity, highest
-// first, then a summary.
+// first, with the CVEs its advisory aliases and its description, then a summary.
 func (r Report) PrintAll(w io.Writer) error { return r.PrintAllTo(ui.Printer{W: w}) }
 
 // PrintAllTo is PrintAll on p's writer, styled when p is: each finding's severity in its style
@@ -329,7 +335,13 @@ func (r Report) PrintAllTo(st ui.Printer) error {
 		return cmp.Or(cmp.Compare(b.f.Severity, a.f.Severity), cmp.Compare(a.subject, b.subject), cmp.Compare(a.f.ID, b.f.ID))
 	})
 	for _, x := range rows {
-		put(x.f.Severity, fmt.Sprintf("%s\t%s\t%s\t%s %s (%s)%s\t%s%s\n", x.f.Severity, x.subject, x.f.ID, x.f.Package, x.f.Version, x.f.Type, inText(x.f), fixText(x.f), vexText(x.f)+acceptedText(x.f)))
+		// The description, when the database gives one, ends the row's first line: a reason's
+		// further lines follow it.
+		line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s %s (%s)%s\t%s%s\n", x.f.Severity, x.subject, x.f.ID, cveText(x.f), x.f.Package, x.f.Version, x.f.Type, inText(x.f), fixText(x.f), vexText(x.f)+acceptedText(x.f))
+		if x.f.Description != "" {
+			line = strings.Replace(line, "\n", "\t"+oneLine(x.f.Description, descriptionRunes)+"\n", 1)
+		}
+		put(x.f.Severity, line)
 	}
 	if err := tw.Flush(); err != nil {
 		return err

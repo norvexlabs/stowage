@@ -152,6 +152,19 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   <date>`, `not affected: N (…): the artifact's VEX says the vulnerable code is not linked`; a
   finding in several artifacts of the module counts at its heaviest standing (in that order). A
   report of one module (`--os`, a project of one artifact) prints its block whatever it holds.
+  Each block ends with a table of the module's advisories, indented under it: `SEVERITY  ADVISORY
+  CVE  PACKAGE  INSTALLED  FIX  STANDING  DESCRIPTION`, a row per advisory and package (the
+  copies of one advisory in one package version across the module's files and artifacts are one
+  row, at their highest severity and heaviest standing), the most severe first, then by advisory,
+  package and version. `CVE` is the CVEs the advisory aliases (a `GHSA-` or `GO-` id's, as the
+  vulnerability database relates them), `-` when its id is a CVE or it aliases none; `FIX` the
+  versions that fix it, `no fix yet` or `won't fix`; `STANDING` `attention`, `accepted until
+  <date>` (the release's gate), `not affected` (the artifact's VEX), else `-` (`FIX` says the
+  rest); `DESCRIPTION` the database's description on one line (`-` when it gives none), cut at 80
+  characters with `…`, on a terminal to the terminal's width (no fewer than 20). On a terminal the
+  header is bold, the severity in its colour, the advisory bold, the CVE dimmed, a fix green and
+  none dimmed, `attention` red, `accepted` yellow and the other standings dimmed; the text is the
+  same. A module on one line (below) has no table: `--all` lists every finding.
 
   Every other module is one line, in the report's order: `<module>, <whose>: OK; N fixable, lower
   severity; N fixable, not rated yet; N with no fix yet; N with no fix coming; N accepted by the
@@ -172,11 +185,12 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   with `--os`: a view that replaces a category's alerts with its latest upload's keeps the two
   apart), and the release in the run's `properties` (`project`, `version`, `revision`, `channel`,
   `tag`, `dbBuilt`, `os`). A rule per advisory, sorted by id: `shortDescription`,
-  `fullDescription` and `help` name it and its severity, `helpUri` its page for a `CVE-` (NVD),
+  `fullDescription` and `help` name it and its severity (`fullDescription` is the
+  database's description instead when it gives one), `helpUri` its page for a `CVE-` (NVD),
   `GHSA-` (GitHub) or `GO-` (the Go vulnerability database) id, `defaultConfiguration.level`
   and `properties.security-severity` by its findings' highest severity (critical `9.5`, high
   `8.0`, medium `5.5`, low `2.0`, negligible `0.5`, none when not rated yet), `properties.tags`
-  `security`, `vulnerability`. A result per finding in each artifact (as `--all` lists them),
+  `security`, `vulnerability`, and `properties.aliases` the advisory's other ids (absent when none). A result per finding in each artifact (as `--all` lists them),
   sorted by artifact, platform, advisory, package, version, type and file: its `level` by its own
   severity (`error` at high and critical, `warning` at medium, `note` below and when not rated
   yet), its message as `--all`'s line (`<id> (<severity>) in <package> <version> (<type>) in
@@ -199,10 +213,12 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   `<artifact> (<digest>): not audited: <why>`. The same report gives the same bytes.
 
   `--all` prints every finding instead (not with `--json`), with the same gate lines and notes
-  (the gate record not applied, the VM's OS left out), by severity, highest first (the artifact, the CVE, the
+  (the gate record not applied, the VM's OS left out), by severity, highest first (the artifact, the advisory,
+  the CVEs it aliases (`-` as in the default print's table), the
   package and version, its type, `in <file>` — the file the SBOM says the package was found in,
-  where it says (a Go module's binary) — and its fix: `fixed in <versions>`, `no fix yet` (none
-  published, or the database does not say) or `won't fix` (its maintainer declines one)), then
+  where it says (a Go module's binary) — its fix: `fixed in <versions>`, `no fix yet` (none
+  published, or the database does not say) or `won't fix` (its maintainer declines one), and the
+  database's description, on one line and cut at 80 characters with `…`, when it gives one), then
   their count by severity. A package found in several files is a finding per file: the same Go
   module in two binaries is two findings, each `in` its binary. A package of an operating
   system's package database (`deb`, `apk`, `rpm`, `alpm`, `portage`) is one finding with no file,
@@ -217,7 +233,13 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   audited` with why, beside the rest of the release, which is read as ever (the gate, `audit` and
   `sbom export` alike). `--json` prints the report: `{project,
   version, revision, channel, tag, db_built, gate, subjects: [{name, platform, owner, digest, error,
-  findings: [{id, severity, package, version, type, fixed_in, source, fix_state, path, vex, accepted}]}]}` (`source`
+  findings: [{id, severity, package, version, type, fixed_in, source, fix_state, path, vex, accepted, aliases, description}]}]}`
+  (`aliases` the advisory's other ids the vulnerability database relates — a `GHSA-`'s or a `GO-`'s
+  CVE —, sorted, and `description` the database's description of it, whole, its own or else a
+  related record's; each absent when the database gives none. Every text grype gives — ids,
+  packages, versions, aliases, descriptions — is printed and given with each control or format
+  character a `?` (a description keeps its lines and tabs), so none reaches a terminal as an
+  escape; `source`
   the source package the distribution builds `package` from, when grype names one other than
   `package`, absent otherwise; `fix_state`
   the database's word on a fix: `fixed`, `not-fixed`, `wont-fix` or `unknown`; `vex`, on a Go

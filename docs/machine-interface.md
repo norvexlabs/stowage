@@ -595,7 +595,9 @@ publisher's side, styled too:
 - a disk a ship downloads from the registry to register on a cloud is a progress bar too;
 - `stowage audit`'s verdict, each module's state and every count in its severity's colour
   (critical and high as errors, medium as a warning, the lower ones dimmed), `audit --all`'s
-  severities likewise;
+  severities likewise; each block's advisory table with a bold header, its cells coloured
+  (described with `audit` in [publisher](publisher.md)) and its descriptions cut to the
+  terminal's width;
 - `stowage lint`'s (and a refused ship's) `error` and `warning`, and its total; the key column of
   `resolve`, `fetch` and `sbom export`; a refusal's `stowage:` prefix and its `to go on:` hint.
 
@@ -629,7 +631,7 @@ output each judged on its own:
   on the last line, in place of `vm create`'s `  N% of M MiB` lines; a line logged meanwhile is
   printed above it;
 - `audit`'s verdict, each module's state and every count in its severity's colour, `audit
-  --all`'s severities likewise, as `stowage audit`; `sbom export`'s key column;
+  --all`'s severities likewise, each block's advisory table, as `stowage audit`; `sbom export`'s key column;
 - tables with a header: `ps` (every shape: service, state and health, image; on Docker read from
   Compose's JSON in place of Compose's own table) and `tune`'s report (state, setting, value),
   the states coloured; `down:` in colour;
