@@ -327,6 +327,10 @@ func ParseGrype(raw []byte, ev map[string][]string) ([]Finding, string, error) {
 				Name    string `json:"name"`
 				Version string `json:"version"`
 				Type    string `json:"type"`
+				// Upstreams name the source package a distribution's package is built from.
+				Upstreams []struct {
+					Name string `json:"name"`
+				} `json:"upstreams"`
 			} `json:"artifact"`
 		} `json:"matches"`
 		Descriptor struct {
@@ -345,6 +349,9 @@ func ParseGrype(raw []byte, ev map[string][]string) ([]Finding, string, error) {
 		f := Finding{ID: m.Vulnerability.ID, Severity: ParseSeverity(m.Vulnerability.Severity),
 			Package: m.Artifact.Name, Version: m.Artifact.Version, Type: m.Artifact.Type, Fixed: m.Vulnerability.Fix.Versions,
 			State: fixState(m.Vulnerability.Fix.State)}
+		if u := m.Artifact.Upstreams; len(u) > 0 && u[0].Name != m.Artifact.Name {
+			f.Source = u[0].Name
+		}
 		paths := ev[m.Artifact.ID]
 		if slices.Contains(osPackageTypes, m.Artifact.Type) {
 			paths = nil

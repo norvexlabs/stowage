@@ -18,6 +18,7 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/norvexlabs/stowage/internal/registry"
 	"github.com/norvexlabs/stowage/internal/release"
@@ -313,7 +314,7 @@ func (in *Installer) Audit(ctx context.Context, o AuditOptions) (*sbom.Report, e
 	if o.OS && len(targets) == 0 {
 		return nil, refuse("audit the VM's OS from the release's own registry, or a mirror exported with the kairos shape", "--os: %s holds none of %s's VM OS (its export left the kairos shape out)", src.prefix, release)
 	}
-	gate, note, err := sbom.GateOf(ctx, attestedGate(src.c, src.trust), all, o.Gate, release, in.O.logf)
+	gate, note, err := sbom.GateOf(ctx, attestedGate(src.c, src.trust), all, o.Gate, release, m.StowageVersion, in.O.logf)
 	if ng, ok := errors.AsType[*sbom.NoGateError](err); ok {
 		return nil, Refused{Reason: ng.Error(), Fix: ng.Fix(), cause: err}
 	}
@@ -366,7 +367,7 @@ func (in *Installer) ExportSBOMs(ctx context.Context, o AuditOptions, dir string
 	if err != nil {
 		return sbom.Index{}, err
 	}
-	return sbom.Export(ctx, attested(src.c, src.trust), targets, dir, sbom.Index{Project: m.Name, Version: m.ProjectVersion, Revision: m.Revision, Channel: m.Channel, Tag: m.Tag})
+	return sbom.Export(ctx, attested(src.c, src.trust), attestedVEX(src.c, src.trust), targets, dir, sbom.Index{Project: m.Name, Version: m.ProjectVersion, Revision: m.Revision, Channel: m.Channel, Tag: m.Tag})
 }
 
 // auditOffline: the audit pulls no image. An install made offline (--offline, or its images
@@ -515,8 +516,9 @@ func auditCommand(in *Installer, o *Options, prepare func() error, dirFlag func(
 	c := &cobra.Command{
 		Use:   "audit",
 		Short: "Check a release's SBOMs are attested by a trusted key and scan them for known vulnerabilities",
+		Long:  sbom.AuditLong(in.R.Ctl()),
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			f.Gate = failOn == sbom.FailOnGate
 			min, on := sbom.Severity(0), false
 			if !f.Gate {
@@ -537,6 +539,7 @@ func auditCommand(in *Installer, o *Options, prepare func() error, dirFlag func(
 				verdict = rep.GateVerdict()
 			}
 			rep.SetFails(verdict)
+			rep.GateRun, rep.Again = f.Gate, AuditAgain(cmd, args)
 			switch {
 			case asJSON:
 				err = rep.JSON(stdout)
@@ -563,6 +566,34 @@ func auditCommand(in *Installer, o *Options, prepare func() error, dirFlag func(
 	return c
 }
 
+// AuditAgain is the command line that ran an audit (cmd, given args), as its user can type it
+// again: the command's path, its arguments, and each flag given but --all, --json and --fail-on,
+// each value quoted for a shell where it needs it.
+func AuditAgain(cmd *cobra.Command, args []string) string {
+	parts := strings.Fields(cmd.CommandPath())
+	for _, a := range args {
+		parts = append(parts, shellQuote(a))
+	}
+	cmd.Flags().Visit(func(f *pflag.Flag) {
+		switch {
+		case f.Name == "all" || f.Name == "json" || f.Name == "fail-on":
+		case f.Value.Type() == "bool":
+			if f.Value.String() == "true" {
+				parts = append(parts, "--"+f.Name)
+			} else {
+				parts = append(parts, "--"+f.Name+"=false")
+			}
+		default:
+			v := f.Value.String()
+			if sv, ok := f.Value.(pflag.SliceValue); ok {
+				v = strings.Join(sv.GetSlice(), ",")
+			}
+			parts = append(parts, "--"+f.Name+"="+shellQuote(v))
+		}
+	})
+	return strings.Join(parts, " ")
+}
+
 // sbomCommand is `sbom export DIR`: the release's SBOMs, verified, as files for the operator's
 // own tools.
 func sbomCommand(in *Installer, o *Options, prepare func() error, dirFlag func(*cobra.Command), stdout io.Writer) *cobra.Command {
@@ -570,7 +601,8 @@ func sbomCommand(in *Installer, o *Options, prepare func() error, dirFlag func(*
 	var f AuditOptions
 	export := &cobra.Command{
 		Use:   "export DIR",
-		Short: "Write each artifact's SBOM, verified, into DIR, with index.json naming them",
+		Short: "Write each artifact's SBOM and VEX, verified, into DIR, with index.json naming them",
+		Long:  sbom.ExportLong(in.R.Ctl()),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := prepare(); err != nil {
@@ -579,7 +611,7 @@ func sbomCommand(in *Installer, o *Options, prepare func() error, dirFlag func(*
 			idx, err := in.ExportSBOMs(cmd.Context(), f, args[0])
 			for _, a := range idx.Artifacts {
 				if a.File != "" {
-					fmt.Fprintf(stdout, "%-12s %s  %s\n", a.Name, a.Digest, filepath.Join(args[0], a.File))
+					fmt.Fprintf(stdout, "%-12s %s  %s%s\n", a.Name, a.Digest, filepath.Join(args[0], a.File), sbom.VEXText(args[0], a))
 				}
 			}
 			return err

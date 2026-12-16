@@ -64,6 +64,10 @@ type Finding struct {
 	Version  string   `json:"version"`
 	Type     string   `json:"type"`
 	Fixed    []string `json:"fixed_in,omitempty"`
+	// Source is the source package the distribution builds Package from, when grype names one
+	// other than Package (a kernel's binary packages, busybox's applets): the printed verdict
+	// counts an advisory once per source package.
+	Source string `json:"source,omitempty"`
 	// State is the vulnerability database's word on a fix (FixStates): "fixed" (Fixed names the
 	// versions), "not-fixed" (none published yet), "wont-fix" (the maintainer declines one) or
 	// "unknown".
@@ -157,6 +161,12 @@ type Report struct {
 	// Fails is why the run fails, its verdict at --fail-on (Verdict, GateVerdict), set before
 	// the report is printed: the verdict a person reads never says OK of a run that exits 1.
 	Fails string `json:"-"`
+	// GateRun: the run judges by the release's gate (--fail-on gate), whose line then says the
+	// run's exit status rather than how the gate would judge now.
+	GateRun bool `json:"-"`
+	// Again is the command line that ran the audit, as its user typed it but --all, --json and
+	// --fail-on (AuditAgain): the print's hints add a flag to it.
+	Again string `json:"-"`
 }
 
 // SetFails records err, the run's verdict (Verdict, GateVerdict), for the print; nil fails nothing.
@@ -277,13 +287,7 @@ func (r Report) PrintAll(w io.Writer) error {
 		fmt.Fprintf(w, ", vulnerability database built %s", r.DBBuilt)
 	}
 	fmt.Fprintln(w)
-	if g := r.Gate; g != nil {
-		fmt.Fprintf(w, "the release's audit gate: %s", gateText(*g))
-		if g.Override != "" {
-			fmt.Fprintf(w, "; published past it: %s", g.Override)
-		}
-		fmt.Fprintln(w)
-	}
+	r.gateLines(w)
 	r.notes(w)
 	type row struct {
 		subject string
@@ -315,13 +319,6 @@ func (r Report) PrintAll(w io.Writer) error {
 	_, err := fmt.Fprintf(w, "%d artifacts, vulnerabilities: %s%s\n", len(r.Subjects), countText(r.Counts()), accepted)
 	if err != nil {
 		return err
-	}
-	if g := r.Gate; g != nil {
-		for _, a := range g.Expired {
-			if _, err := fmt.Fprintf(w, "the release's gate accepted %s until %s: expired, its findings count\n", a, a.Expires); err != nil {
-				return err
-			}
-		}
 	}
 	if len(rows) == 0 {
 		return nil
@@ -437,17 +434,25 @@ func acceptedText(f Finding) string {
 	return fmt.Sprintf("; accepted until %s: %s", f.Accepted.Expires, strings.TrimSpace(f.Accepted.Reason))
 }
 
-// gateText says a release's gate: the level it fails on, and whether it counts fixable findings
-// alone.
+// gateText says what a release's gate refuses: the severities from its level up, fixable
+// findings alone when it counts those alone.
 func gateText(g ReleaseGate) string {
-	if g.FailOn == "none" {
-		return "fails on none"
+	min, on, err := FailOn(g.FailOn)
+	if err != nil || !on {
+		return "refuses no finding"
 	}
-	s := "fails on " + g.FailOn
+	var levels []string
+	for s := min; s <= Critical; s++ {
+		levels = append(levels, s.String())
+	}
+	words := levels[0]
+	if n := len(levels); n > 1 {
+		words = strings.Join(levels[:n-1], ", ") + " or " + levels[n-1]
+	}
 	if g.FixableOnly {
-		s += ", fixable findings only"
+		words = "fixable " + words
 	}
-	return s
+	return "refuses " + words + " findings"
 }
 
 // inText names the file a finding's package was found in, when the SBOM says.

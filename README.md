@@ -230,7 +230,7 @@ Every command, verb and flag is described in the reference page each line links.
 | `capabilities [--json]` | names what this stowage offers a program running it (`release-discovery`), so a deploy tool tests a name, never a version |
 | `fetch <prefix>/<name>-installer <version>\|latest opentofu DIR --key FILE` | a release's OpenTofu package (the project's roots, `opentofu` in the spec) unpacked into `DIR`, the release's signature checked; no project, no install |
 | `opentofu push DIR <host>/<repository>:<tag>` | a directory that is no project (an OpenTofu module's repository) pushed as the OpenTofu module package `opentofu.modules` pins; prints its reference by digest |
-| `audit`, `sbom export` | a release's SBOMs scanned, the verdict first (`--all` every finding, `--os` the VM's OS alone, which `audit` leaves out); the SBOMs, verified, as files |
+| `audit`, `sbom export` | a release's SBOMs scanned, the verdict first, by artifact (`--all` every finding, `--os` the VM's OS alone, which `audit` leaves out); the SBOMs and their VEX, verified, as files for other tools (SPDX, OpenVEX) |
 | `promote`, `yank`, `prune` | re-tag a release onto another channel; withdraw one; drop old ones |
 | `hook install`, `hook post-commit` | ship each version bump on commit; `hook install --pre-commit` also runs `lint` before each commit |
 | `--test-registry PREFIX …` | a test release under another prefix |

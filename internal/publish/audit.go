@@ -31,7 +31,7 @@ func (p *Publisher) Audit(ctx context.Context, channel, v string, revision int, 
 	if os && !sbom.HasOS(targets) {
 		return nil, &sbom.NoOSError{Release: fmt.Sprintf("%s %s (revision %d)", m.Name, m.ProjectVersion, m.Revision)}
 	}
-	gate, note, err := sbom.GateOf(ctx, p.gateRecord, targets, needGate, fmt.Sprintf("%s %s (revision %d)", m.Name, m.ProjectVersion, m.Revision), p.logf)
+	gate, note, err := sbom.GateOf(ctx, p.gateRecord, targets, needGate, fmt.Sprintf("%s %s (revision %d)", m.Name, m.ProjectVersion, m.Revision), m.StowageVersion, p.logf)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func (p *Publisher) ExportSBOMs(ctx context.Context, channel, v string, revision
 		return sbom.Index{}, err
 	}
 	m := r.Manifest
-	return sbom.Export(ctx, p.attestation, targets, dir, sbom.Index{Project: m.Name, Version: m.ProjectVersion, Revision: m.Revision, Channel: m.Channel, Tag: m.Tag})
+	return sbom.Export(ctx, p.attestation, p.vex, targets, dir, sbom.Index{Project: m.Name, Version: m.ProjectVersion, Revision: m.Revision, Channel: m.Channel, Tag: m.Tag})
 }
 
 // auditTargets are the artifacts of a that carry an SBOM, each image of the installer's index with

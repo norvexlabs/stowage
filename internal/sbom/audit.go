@@ -244,7 +244,7 @@ func Audit(ctx context.Context, read Attested, vex AttestedVEX, s Scanner, targe
 		sc, ok := seen[key]
 		if !ok {
 			if logf != nil {
-				logf("scanning %s (%s)", label(t.Name, t.Platform), t.Digest.DigestStr())
+				logf("scanning %s (%s)", label(t.Name, t.Platform), registry.Short(t.Digest.DigestStr()))
 			}
 			sc.f, sc.built, sc.err = s.Scan(ctx, docs[i])
 			seen[key] = sc
@@ -259,7 +259,7 @@ func Audit(ctx context.Context, read Attested, vex AttestedVEX, s Scanner, targe
 				err = ApplyVEX(f, doc)
 			}
 			if err != nil && logf != nil {
-				logf("the VEX of %s (%s): %v: its findings are judged without it", label(t.Name, t.Platform), t.Digest.DigestStr(), err)
+				logf("the VEX of %s (%s): %v: its findings are judged without it", label(t.Name, t.Platform), registry.Short(t.Digest.DigestStr()), err)
 			}
 		}
 		r.Subjects[i].Findings = append(r.Subjects[i].Findings, f...)

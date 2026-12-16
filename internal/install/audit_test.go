@@ -18,6 +18,7 @@ import (
 	ggcrregistry "github.com/google/go-containerregistry/pkg/registry"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/spf13/cobra"
 
 	"github.com/norvexlabs/stowage/internal/registry"
 	"github.com/norvexlabs/stowage/internal/sbom"
@@ -445,5 +446,42 @@ func TestAnUnreadInstallerSaysWhyNoGateIsApplied(t *testing.T) {
 	src.gateNote = ""
 	if err := in.withInstaller(context.Background(), src, true); err == nil || !strings.HasPrefix(err.Error(), "--fail-on gate: ") {
 		t.Errorf("--fail-on gate: %v", err)
+	}
+}
+
+// The print's hints are the run's own command line: the program's path, its arguments and the
+// flags given (a slice's values joined, a value quoted where a shell needs it), but --all, --json
+// and --fail-on; the help names the program and the standard formats.
+func TestAuditAgainIsTheRunsOwnCommandLine(t *testing.T) {
+	t.Parallel()
+	var got string
+	root := &cobra.Command{Use: "notes-stow"}
+	root.PersistentFlags().String("dir", ".", "")
+	audit := &cobra.Command{Use: "audit", Long: sbom.AuditLong("notes-stow"), RunE: func(cmd *cobra.Command, args []string) error {
+		got = AuditAgain(cmd, args)
+		return nil
+	}}
+	audit.Flags().String("channel", "", "")
+	audit.Flags().String("fail-on", "none", "")
+	audit.Flags().Bool("all", false, "")
+	audit.Flags().Bool("json", false, "")
+	audit.Flags().Bool("os", false, "")
+	audit.Flags().Bool("offline", true, "")
+	audit.Flags().StringSlice("shapes", nil, "")
+	root.AddCommand(audit)
+	root.SetArgs([]string{"audit", "1.0.0", "--dir", "/srv/my notes", "--fail-on", "gate", "--all", "--json", "--channel", "beta", "--os", "--offline=false", "--shapes", "docker,kairos"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if want := "notes-stow audit 1.0.0 --channel=beta --dir='/srv/my notes' --offline=false --os --shapes=docker,kairos"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	for _, want := range []string{"notes-stow audit --all", "notes-stow sbom export DIR", "--vex DIR/api.openvex.json", "Stowage's own shape"} {
+		if !strings.Contains(audit.Long, want) {
+			t.Errorf("the help lacks %q:\n%s", want, audit.Long)
+		}
+	}
+	if long := sbom.ExportLong("stowage"); !strings.Contains(long, "stowage audit scans the same documents") || !strings.Contains(long, "OpenVEX") {
+		t.Errorf("sbom export's help:\n%s", long)
 	}
 }

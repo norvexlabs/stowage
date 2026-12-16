@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,11 @@ type Exported struct {
 	Digest   string `json:"digest"`
 	File     string `json:"file,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// VEX is the file of the artifact's VEX restated for other tools (ToolVEX), beside its SBOM;
+	// absent when it carries none, or none that says a finding is not affected. VEXError is why
+	// its VEX could not be read or restated.
+	VEX      string `json:"vex,omitempty"`
+	VEXError string `json:"vex_error,omitempty"`
 }
 
 // Index is what an export wrote: the release, and each artifact's document.
@@ -35,9 +41,10 @@ type Index struct {
 }
 
 // Export writes each target's SBOM, read as attested by a trusted key, into dir as
-// exportFile, and the index (idx, its artifacts filled) as IndexFile. A target without one
-// is in the index with its error; Export then fails, once everything else is written.
-func Export(ctx context.Context, read Attested, targets []Target, dir string, idx Index) (Index, error) {
+// exportFile, its VEX (the newest vex reads, restated by ToolVEX) beside it as vexFile, and the
+// index (idx, its artifacts filled) as IndexFile. A target without an SBOM, or whose VEX does not
+// read, is in the index with its error; Export then fails, once everything else is written.
+func Export(ctx context.Context, read Attested, vex AttestedVEX, targets []Target, dir string, idx Index) (Index, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return idx, err
 	}
@@ -65,6 +72,9 @@ func Export(ctx context.Context, read Attested, targets []Target, dir string, id
 		if err != nil {
 			e.File, e.Error = "", err.Error()
 			missing = append(missing, label(t.Name, t.Platform))
+		} else if err := exportVEX(ctx, vex, t, doc, dir, &e); err != nil {
+			e.VEX, e.VEXError = "", err.Error()
+			missing = append(missing, label(t.Name, t.Platform)+"'s VEX")
 		}
 		idx.Artifacts = append(idx.Artifacts, e)
 	}
@@ -76,7 +86,7 @@ func Export(ctx context.Context, read Attested, targets []Target, dir string, id
 		return idx, err
 	}
 	if len(missing) > 0 {
-		return idx, fmt.Errorf("sbom export: no SBOM by a trusted key for %s (the others are in %s)", strings.Join(missing, ", "), dir)
+		return idx, fmt.Errorf("sbom export: no SBOM or VEX by a trusted key that reads for %s (the others are in %s; index.json says why)", strings.Join(missing, ", "), dir)
 	}
 	return idx, nil
 }
@@ -89,4 +99,47 @@ func exportFile(t Target) string {
 		return t.Name + ".spdx.json"
 	}
 	return t.Name + "/" + strings.ReplaceAll(t.Platform, "/", "-") + ".spdx.json"
+}
+
+// exportVEX writes t's VEX, restated for other tools against its SBOM doc, as vexFile in dir, and
+// names it in e: nothing when t carries none or it says nothing is not affected.
+func exportVEX(ctx context.Context, vex AttestedVEX, t Target, doc []byte, dir string, e *Exported) error {
+	// A file an earlier export wrote there is never left to stand for this release's.
+	if err := os.Remove(filepath.Join(dir, filepath.FromSlash(vexFile(t)))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if vex == nil {
+		return nil
+	}
+	v, err := vex(ctx, t.Digest)
+	if err != nil || v == nil {
+		return err
+	}
+	out, err := ToolVEX(doc, v)
+	if err != nil || out == nil {
+		return err
+	}
+	f := vexFile(t)
+	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(f)), append(out, '\n'), 0o644); err != nil {
+		return err
+	}
+	e.VEX = f
+	return nil
+}
+
+// vexFile is where Export writes t's VEX: its SBOM's file, .openvex.json for .spdx.json.
+func vexFile(t Target) string {
+	return strings.TrimSuffix(exportFile(t), ".spdx.json") + ".openvex.json"
+}
+
+// VEXText is what `sbom export` prints after an artifact's SBOM file: its VEX file in dir, or why
+// its VEX was not written; nothing when it carries none.
+func VEXText(dir string, e Exported) string {
+	switch {
+	case e.VEX != "":
+		return "  " + filepath.Join(dir, filepath.FromSlash(e.VEX))
+	case e.VEXError != "":
+		return "  (its VEX: " + e.VEXError + ")"
+	}
+	return ""
 }

@@ -53,7 +53,7 @@ stowage -C <project> lock [--update]                  # pin this stowage in stow
 stowage -C <project> ship [--channel C] [--revision N] [--disks] [--audit-db FILE] [--audit-override REASON] [--json]   # build what changed, push, audit, move the pointer
 stowage -C <project> verify [<version>] [--channel C] [--revision N] [--json]
 stowage -C <project> audit [<version>] [--channel C] [--revision N] [--db FILE] [--fail-on S|gate] [--os] [--all | --json]   # the release's SBOMs, scanned: the verdict first
-stowage -C <project> sbom export [<version>] DIR [--channel C] [--revision N]   # the release's SBOMs, verified, as files
+stowage -C <project> sbom export [<version>] DIR [--channel C] [--revision N]   # the release's SBOMs and VEX, verified, as files (SPDX, OpenVEX)
 stowage -C <project> promote <version> --from C --to C [--revision N] [--audit-db FILE] [--audit-override REASON] [--json]
 stowage -C <project> yank <version> --reason TEXT [--channel C] [--revision N]
 stowage -C <project> prune --channel C [<version>]    # mutable channels only
@@ -104,32 +104,69 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   needs your attention.` or `<N> finding(s) [and <M> artifact(s) not audited] need(s) your
   attention.` — a run `--fail-on` fails never reads OK: it says `Nothing is fixable at high or
   critical, and every artifact was audited.` instead, and any failing run adds `This audit fails
-  (exit 1): <why>.` (the `--fail-on` verdict) —, then the artifacts audited and each distinct finding counted once (a finding in a
-  bundle and its disks, or a module in two binaries, is one), in the first standing that holds:
-  `not affected` (the artifact's VEX says the vulnerable code is not linked), `accepted by the
-  release's gate` (with the earliest date an acceptance ends), `fixable, high or critical` (a
-  published version fixes it: these need attention), `fixable, lower severity`, `no fix coming,
-  its maintainer declines one`, `no fix published yet` (with the package found most, `mostly <package> in
-  <artifact> (<count>)`); each count split by severity, `not rated yet` for a finding grype rates
-  `unknown`. A finding in several artifacts counts at its heaviest standing (fixable high, fixable
-  lower, no fix yet, won't fix, accepted, not affected). Then the release's gate: `the release's audit
-  gate: fails on …` when its record is applied, else `the release's audit gate is not applied:
-  <why>; nothing is accepted` (the release records none, its record does not read, or the
-  installer carrying it was not read); `the VM's OS (the OS bundle and its disks) is not audited
-  here: audit --os audits it` when the release carries one. Under `Needs your attention:` come the
-  artifacts not audited (`<artifact>: not audited: <why>`) and one line per package version
-  needing attention, the most severe first: `<package> <version> (<type>) in <artifacts>: <N>
-  advisories (<counts>), <fix>. Owner: <who>`, the fix `fixed when built with <module> <versions>`
-  (a Go module; `Go <versions>` for Go's standard library) or `a fix exists upstream
-  (<versions>)` — `<version> or <version>` when either fixes every advisory (one per branch), and
-  `<versions> (<advisories>), <versions> (<advisories>)` when its advisories need different ones,
-  each of them needed —, the owner `Stowage` (the artifacts it builds, below), `the project` (its own
-  images) or `the VM's OS` (its base, the project's `shapes.kairos` pins, or the packages Stowage's
-  OS bundle adds). It ends `Every finding, each advisory in each file: audit --all.` when any
-  was found.
+  (exit 1): <why>.` (the `--fail-on` verdict) —, then `  <N> artifacts audited`. A finding is
+  counted once per advisory and **source package**: the binary packages a distribution builds from
+  one source (a kernel's `linux-image-*` and `linux-modules-*`, busybox's `busybox-binsh` and
+  `ssl_client`), the same advisory in a bundle and its disks, or a Go module in two binaries are
+  one finding. Then the release's gate, when its record is applied: `the release's audit gate
+  (applied): refuses [fixable] <levels> findings[; published past it: <reason>]; it passes now` (or
+  `; it fails now (--fail-on gate exits 1)`: what `--fail-on gate` would do), and under `--fail-on
+  gate` `the release's audit gate, run now (--fail-on gate): refuses …; passes (exit 0)` (or `;
+  fails (exit 1)`) — each followed by `, on what this audit read (not the VM's OS)` when the
+  release carries a VM OS the run left out, and `, on the VM's OS alone` under `--os`, as the gate
+  judged the whole release at its ship —, `<levels>` the severities from its `fail_on` up (`high or critical`; `refuses
+  no finding` for `none`); each allowance of it expired since that matches a finding follows (`the
+  release's gate accepted <id> in <artifact> … until <date>: expired, its findings count`). A
+  record not applied says why: `the release's audit gate is not applied: <why>; nothing is
+  accepted`, `<why>` the cause that holds — `published by Stowage <version>, before releases
+  recorded their gate` (a Stowage before 0.67.0, ordered by Stowage's own version scheme), `its
+  project declared no audit gate (audit) when Stowage <version> published it`, `its project
+  declares no audit gate (audit), or a Stowage before 0.67.0 published it` (a manifest naming no
+  Stowage version that reads), `its record does not read (<error>)`, or `the release's installer,
+  which carries it, is not read`. `the VM's OS (the OS bundle and its disks) is not audited here:
+  `<this run> --os` audits it` follows when the release carries one.
 
-  `--all` prints every finding instead (not with `--json`), with the same notes (the gate record
-  not applied, the VM's OS left out), by severity, highest first (the artifact, the CVE, the
+  Then the artifacts, a **module** each (the installer's platforms one module, the OS bundle and
+  its disks one, `the VM's OS`), with whose it is: `the project's image`, `built by Stowage` (the
+  artifacts it builds, below) or, for the VM's OS, its base (the project's `shapes.kairos` pins)
+  and the packages Stowage's OS bundle adds. A module with something to act on — a finding needing
+  attention (fixable at high or critical, neither accepted by the release's gate nor said not
+  affected by its VEX), or an artifact not audited — is a block, those needing attention first,
+  the most severe first, then those not all audited: `<module>, <whose>: <N> finding(s) need(s)
+  your attention: <what fixes it>` (`rebuild it with the fix, then a ship`, `a Stowage release
+  that fixes it, then a ship`, `a newer base pin or Stowage release, then a ship`), `partly
+  audited` or `not audited`; then a line per source package and version needing attention, the
+  most severe first: `  <package> <version> (<type>)[ in <artifacts>]: <N> advisories (<counts>),
+  <fix>` — `<source> <version> (<binary packages>)` when the line stands for packages built from
+  one source (the first three and `N more` past four), `in <artifacts>` when the module has
+  several —, the fix `fixed when built with <module> <versions>` (a Go module; `Go <versions>`
+  for Go's standard library) or `a fix exists upstream (<versions>)` (`<version> or <version>`
+  when either fixes every advisory, one per branch; `<versions> (<advisories>), <versions>
+  (<advisories>)` when its advisories need different ones, each of them needed); `  <artifact>:
+  not audited: <why>` for each artifact not read; and its other findings, one line per standing,
+  each split by severity: `fixable, lower severity: N (…): a fix exists: <what fixes it>`,
+  `fixable, not rated yet: N: a fix exists: <what fixes it>` (the module's own words, above; grype
+  rates these `unknown`: neither the verdict nor a gate counts them), `no fix published yet: N (…),
+  the most: <source> (n), <source> (n), <source> (n)` (`all in <source>` when one), `no fix coming,
+  its maintainer declines one: N (…)`, `accepted by the release's gate: N (…), the earliest until
+  <date>`, `not affected: N (…): the artifact's VEX says the vulnerable code is not linked`; a
+  finding in several artifacts of the module counts at its heaviest standing (in that order). A
+  report of one module (`--os`, a project of one artifact) prints its block whatever it holds.
+
+  Every other module is one line, in the report's order: `<module>, <whose>: OK; N fixable, lower
+  severity; N fixable, not rated yet; N with no fix yet; N with no fix coming; N accepted by the
+  gate until <earliest date>; N not affected`, each part present when it counts one and followed by
+  its high and critical findings when it has some (`; 31 with no fix yet (2 high)`). The modules
+  with nothing to act on or watch — every artifact read, and no finding or only findings their VEX
+  says are not affected — share one line: `nothing to act on: <module>, <module>[ (N findings
+  their VEX says are not affected)]`. Counts use `not rated yet` for a finding grype rates
+  `unknown`. It ends `Every finding, each advisory in each file: `<this run> --all`.` when any was
+  found. `<this run>` is the command line that ran (`stowage audit` with its version and flags,
+  `--all`, `--json` and `--fail-on` left out; the installer's `<short>-stow audit …`), so the hint
+  is copied as it is.
+
+  `--all` prints every finding instead (not with `--json`), with the same gate lines and notes
+  (the gate record not applied, the VM's OS left out), by severity, highest first (the artifact, the CVE, the
   package and version, its type, `in <file>` — the file the SBOM says the package was found in,
   where it says (a Go module's binary) — and its fix: `fixed in <versions>`, `no fix yet` (none
   published, or the database does not say) or `won't fix` (its maintainer declines one)), then
@@ -147,7 +184,9 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   audited` with why, beside the rest of the release, which is read as ever (the gate, `audit` and
   `sbom export` alike). `--json` prints the report: `{project,
   version, revision, channel, tag, db_built, gate, subjects: [{name, platform, owner, digest, error,
-  findings: [{id, severity, package, version, type, fixed_in, fix_state, path, vex, accepted}]}]}` (`fix_state`
+  findings: [{id, severity, package, version, type, fixed_in, source, fix_state, path, vex, accepted}]}]}` (`source`
+  the source package the distribution builds `package` from, when grype names one other than
+  `package`, absent otherwise; `fix_state`
   the database's word on a fix: `fixed`, `not-fixed`, `wont-fix` or `unknown`; `vex`, on a Go
   module's finding in a program, what the artifact's newest VEX says of it (`{status: affected}`
   or `{status: not_affected, justification: vulnerable_code_not_present}`), absent when it says
@@ -162,19 +201,19 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   `  Stowage's: fixable none; no fix yet 2 high; won't fix none; not affected (code not linked) none`;
   each finding's line ends `; not affected: code not linked` or `; affected: code linked` when the
   VEX says. The total (`N artifacts, vulnerabilities: …`) and `--fail-on` leave out the findings
-  the VEX says are not affected, as the gate does. A VEX that does not read is logged (`the VEX of <artifact> (<digest>): …: its findings
-  are judged without it`). **The release's gate record** (below), when its installer carries
+  the VEX says are not affected, as the gate does. A VEX that does not read is logged (`the VEX of <artifact> (<short digest>): …: its findings
+  are judged without it`, the digest `sha256:` and its first 12 hex digits, as each scan's log
+  line, `scanning <artifact> (<short digest>)`; `--json` and `--all` give the whole digest). **The release's gate record** (below), when its installer carries
   one, says what its gate accepted: each finding an allowance of it accepts, in force when the
   audit runs (UTC; a disk's findings are its bundle's, under `os`), is marked `; accepted until
   <date>: <reason>` (`accepted: {reason, expires}` in `--json`); one the VEX says is not affected
   is never marked. A marked finding still counts in the total and for `--fail-on <severity>`,
   which is the operator's own level, whatever the publisher accepted; `--fail-on gate` alone
-  leaves it out, as the gate did. `--all` opens with `the release's audit gate: fails on
-  <level>[, fixable findings only][; published past it: <reason>]` (`gate: {fail_on,
+  leaves it out, as the gate did. `--all` opens with the gate's line as the default print's (`gate: {fail_on,
   fixable_only, override, expired}` in `--json`), the total ends `; of which the release's gate
   accepted: <counts>`, each side's summary `; of which the release's gate accepted <counts>`, and
   an allowance of it expired since that matches a finding is
-  printed `the release's gate accepted <id> in <artifact> … until <date>: expired, its findings
+  printed after the gate's line, `the release's gate accepted <id> in <artifact> … until <date>: expired, its findings
   count` (and listed in `gate.expired`): that finding counts again. A record that does not read
   is logged (`the audit gate's record of <release>: …: its findings are judged without it`) and
   said in the default print's verdict; the gate record, when the release carries one, is applied
@@ -185,8 +224,8 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   the release's gate, run now, would refuse (a finding published since, or an allowance expired
   since, counts), and where it was published past its gate, as nothing then accepts its findings.
   On a release that records no gate it is refused before any scan, exit 3: `--fail-on gate:
-  <project> <version> (revision N) records no audit gate: its project declares none (audit), or
-  a Stowage before 0.67.0 published it` (`to go on: give a severity instead: --fail-on high`); a
+  <project> <version> (revision N) records no audit gate: <why>` (`<why>` as the default print's
+  note says it, above) (`to go on: give a severity instead: --fail-on high`); a
   record that does not read is then an error. grype's database is fetched from grype's servers into `~/.cache/stowage/grype` (about
   1 GB, kept between audits; grype refreshes it when it is older than its servers'); `--db FILE`
   imports an archive from grype's listing (`https://grype.anchore.io/databases`) instead and
@@ -294,9 +333,13 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   it (above); a mirror carries it with the installer (`mirror export`). Without `audit`, nothing
   is scanned before publication, and no record is attested.
 - `sbom export [<version>] DIR` checks the release as `verify` does and writes the SBOMs `audit`
-  reads, as the installer's `sbom export` does (`DIR/<artifact>.spdx.json`, each image of the installer
-  index but the linux/amd64 one, whose SBOM the index carries, `DIR/installer/<os>-<arch>.spdx.json`
-  — a folder no image key can name —, `DIR/index.json`).
+  reads and their VEX, as the installer's `sbom export` does (`DIR/<artifact>.spdx.json` and
+  `DIR/<artifact>.openvex.json`, each image of the installer index but the linux/amd64 one, whose
+  SBOM the index carries, `DIR/installer/<os>-<arch>.spdx.json` — a folder no image key can name
+  —, `DIR/index.json`; see the installer's `sbom export` in [installer](installer.md) for what
+  each holds). It is the standard path to another scanner, a dashboard or a SARIF report: `grype
+  sbom:DIR/<artifact>.spdx.json --vex DIR/<artifact>.openvex.json -o sarif`; `audit --json` is
+  Stowage's own shape. `audit --help` and `sbom export --help` say so, with examples.
 - `prune` without a version deletes every release of the channel except the pointer's. With a
   version, it deletes every revision of that version, and the pointer moves back when it held
   one. An immutable channel is refused: yank instead. `--keep N` (1 or more; not with a version)

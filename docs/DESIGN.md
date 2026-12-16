@@ -712,10 +712,20 @@ Off until the project configures a key (`signing: { provider: cosign-key, keys: 
   exit status, `--fail-on` and `--json` hold what was read, so one meaning per run (`--os` "also"
   would make the default's failure depend on an OS the host does not run). No audit runs on the
   VM, so no shape includes the OS by default. The default print counts each distinct finding once
-  in one standing and details only what needs attention — fixable at high or above, neither
-  accepted by the release's gate nor said not affected by the VEX — grouped by package version,
-  with who fixes it, read from the subject the report already names (Stowage's artifacts, the
-  project's images, the VM's OS); `--all` keeps the per-finding table, `--json` its content. The
+  in one standing — an advisory per source package, as a distribution fixes it once for every
+  binary package it builds (a kernel's dozens of packages, busybox's applets would otherwise
+  multiply one advisory) — and details only what needs attention — fixable at high or above,
+  neither accepted by the release's gate nor said not affected by the VEX — grouped by module
+  (artifact) and source package version, whose the module is and what fixes it said once per
+  module; a module with nothing to act on is one line, and those with nothing to watch either
+  share one, so a release of a dozen artifacts reads on one screen. Its hints are the run's own
+  command line, as the publisher's and an installer's programs differ. `--all` keeps the
+  per-finding table, `--json` its content: a program reads every binary package and file.
+  A tool of the operator's own reads the standard formats instead, through `sbom export`: the
+  SBOMs, and the VEX restated per package purl, because grype and Trivy match a statement's product
+  against the SBOM's packages (the attested VEX names each program by a purl subpath, which
+  neither matches); a package is said not affected only where every program holding it is, as a
+  purl cannot tell two programs apart. SARIF is theirs to write from these (grype `-o sarif`). The
   gate record is applied by every audit that finds it (it marks, it never hides); a record not
   applied is said in the verdict with why, since its log line scrolled away above thousands of
   findings.

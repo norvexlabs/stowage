@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -459,4 +460,140 @@ func ApplyVEX(findings []Finding, doc []byte) error {
 		}
 	}
 	return nil
+}
+
+// ToolVEX restates vex, an artifact's attested OpenVEX (its statements per Go program, the
+// program's path in each product's @id), for the tools that match a statement's product against a
+// package of the SBOM (grype --vex, trivy --vex): a not-affected statement per vulnerability and
+// Go package of doc (the artifact's SPDX SBOM), whose product is the package's purl as doc gives
+// it, made only when vex says the vulnerability is not affected (code not linked) in every
+// program doc finds that purl in, and affected in none — under its name or any alias, as ApplyVEX
+// reads it. Nothing else is restated: an affected
+// finding stays a finding, and a package doc names no program of is never judged. No statement:
+// nil.
+func ToolVEX(doc, vex []byte) ([]byte, error) {
+	var v vexDoc
+	if err := json.Unmarshal(vex, &v); err != nil {
+		return nil, fmt.Errorf("the VEX: %w", err)
+	}
+	if v.Context != vexContext {
+		return nil, fmt.Errorf("the VEX: @context %q, not %q", v.Context, vexContext)
+	}
+	var d struct {
+		Packages []struct {
+			ID   string `json:"SPDXID"`
+			Name string `json:"name"`
+			Refs []struct {
+				Type    string `json:"referenceType"`
+				Locator string `json:"referenceLocator"`
+			} `json:"externalRefs"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal(doc, &d); err != nil {
+		return nil, fmt.Errorf("the SBOM's packages: %w", err)
+	}
+	ev, err := Evidence(doc)
+	if err != nil {
+		return nil, err
+	}
+	// What vex says of each vulnerability, by program and module (ApplyVEX's reading), and its
+	// aliases.
+	type key struct{ path, module, id string }
+	said := map[key]string{}
+	aliases := map[string][]string{}
+	ids := map[string][]string{} // a module's vulnerabilities, by its name
+	for _, s := range v.Statements {
+		if s.Status != VEXAffected && (s.Status != VEXNotAffected || s.Justification != VEXCodeNotLinked) {
+			continue
+		}
+		id := s.Vulnerability.Name
+		aliases[id] = s.Vulnerability.Aliases
+		names := append([]string{id}, s.Vulnerability.Aliases...)
+		for _, p := range s.Products {
+			_, sub, ok := strings.Cut(p.ID, "#")
+			if !ok || sub == "" {
+				continue
+			}
+			for _, c := range p.Subcomponents {
+				mod, ok := strings.CutPrefix(c.ID, "pkg:golang/")
+				at := strings.LastIndex(mod, "@")
+				if !ok || at <= 0 {
+					continue
+				}
+				mod = mod[:at]
+				// Under its name and each alias, affected winning, as ApplyVEX reads it: a
+				// finding grype names by an alias is affected if any statement naming it says so.
+				for _, n := range names {
+					k := key{path.Clean("/" + sub), mod, n}
+					if said[k] != VEXAffected {
+						said[k] = s.Status
+					}
+				}
+				if !slices.Contains(ids[mod], id) {
+					ids[mod] = append(ids[mod], id)
+				}
+			}
+		}
+	}
+	// Each Go package's purl, its module (the package's name, as grype names a finding's), and the
+	// programs doc finds it in: one purl may be several packages (a module in two programs).
+	type pkg struct {
+		module string
+		files  []string
+	}
+	purls := map[string]*pkg{}
+	for _, p := range d.Packages {
+		for _, r := range p.Refs {
+			if r.Type != "purl" || !strings.HasPrefix(r.Locator, "pkg:golang/") {
+				continue
+			}
+			x := purls[r.Locator]
+			if x == nil {
+				x = &pkg{module: p.Name}
+				purls[r.Locator] = x
+			}
+			for _, f := range ev[strings.TrimPrefix(p.ID, "SPDXRef-")] {
+				if !slices.Contains(x.files, f) {
+					x.files = append(x.files, f)
+				}
+			}
+		}
+	}
+	var stmts []vexStatement
+	for _, purl := range slices.Sorted(maps.Keys(purls)) {
+		x := purls[purl]
+		if len(x.files) == 0 {
+			continue
+		}
+		for _, id := range ids[x.module] {
+			all := true
+			for _, f := range x.files {
+				for _, n := range append([]string{id}, aliases[id]...) {
+					if said[key{f, x.module, n}] != VEXNotAffected {
+						all = false
+					}
+				}
+			}
+			if all {
+				stmts = append(stmts, vexStatement{
+					Vulnerability: vexVuln{Name: id, Aliases: aliases[id]},
+					Products:      []vexProduct{{ID: purl}},
+					Status:        VEXNotAffected, Justification: VEXCodeNotLinked,
+				})
+			}
+		}
+	}
+	if len(stmts) == 0 {
+		return nil, nil
+	}
+	slices.SortFunc(stmts, func(a, b vexStatement) int {
+		return cmp.Or(cmp.Compare(a.Products[0].ID, b.Products[0].ID), cmp.Compare(a.Vulnerability.Name, b.Vulnerability.Name))
+	})
+	body, err := json.Marshal(stmts)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(body)
+	return json.MarshalIndent(vexDoc{Context: vexContext, ID: "urn:sha256:" + hex.EncodeToString(sum[:]), Author: v.Author,
+		Timestamp: v.Timestamp, Version: 1, Tooling: v.Tooling, Statements: stmts}, "", "  ")
 }

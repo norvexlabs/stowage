@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
+
+	"github.com/norvexlabs/stowage/internal/version"
 )
 
 // GatePredicateType is the in-toto predicate type of a release's gate record: the audit gate it
@@ -172,21 +174,40 @@ func InstallerDigest(targets []Target) (name.Digest, bool) {
 }
 
 // NoGateError refuses --fail-on gate on a release that records no audit gate: Release names it
-// (its name, version and revision).
-type NoGateError struct{ Release string }
+// (its name, version and revision), Cause why it records none (NoGateCause).
+type NoGateError struct{ Release, Cause string }
 
 func (e *NoGateError) Error() string {
-	return fmt.Sprintf("--fail-on gate: %s records no audit gate: its project declares none (audit), or a Stowage before 0.67.0 published it", e.Release)
+	return fmt.Sprintf("--fail-on gate: %s records no audit gate: %s", e.Release, e.Cause)
 }
 
 // Fix is what to run instead.
 func (e *NoGateError) Fix() string { return "give a severity instead: --fail-on high" }
 
+// GateRecordSince is the first Stowage release whose ship records the gate a release passed.
+const GateRecordSince = "0.67.0"
+
+// NoGateCause is why a release published by Stowage publishedBy (its manifest's stowage_version)
+// records no gate: published before releases recorded theirs, or — by a Stowage that records it
+// whenever the project declares one — its project declared none. A version that does not read
+// (as Stowage's own scheme, SemVer) names both causes.
+func NoGateCause(publishedBy string) string {
+	c, err := version.SemVer{}.Compare(publishedBy, GateRecordSince)
+	switch {
+	case err != nil:
+		return "its project declares no audit gate (audit), or a Stowage before " + GateRecordSince + " published it"
+	case c < 0:
+		return "published by Stowage " + publishedBy + ", before releases recorded their gate"
+	}
+	return "its project declared no audit gate (audit) when Stowage " + publishedBy + " published it"
+}
+
 // GateOf is the gate record the installer among targets carries, read with read and checked
 // (ReadGate) before any scan: nil when it carries none or the record cannot be read, which is
 // logged (its findings are then judged without it) and said in note (Report.GateNote), unless
-// need (--fail-on gate), where either is an error: a NoGateError naming release when there is none.
-func GateOf(ctx context.Context, read AttestedGate, targets []Target, need bool, release string, logf func(string, ...any)) (doc []byte, note string, err error) {
+// need (--fail-on gate), where either is an error: a NoGateError naming release when there is none,
+// with why (NoGateCause of publishedBy, the Stowage that published it).
+func GateOf(ctx context.Context, read AttestedGate, targets []Target, need bool, release, publishedBy string, logf func(string, ...any)) (doc []byte, note string, err error) {
 	d, ok := InstallerDigest(targets)
 	if ok {
 		doc, err = read(ctx, d)
@@ -201,11 +222,11 @@ func GateOf(ctx context.Context, read AttestedGate, targets []Target, need bool,
 		logf("the audit gate's record of %s: %v: its findings are judged without it", release, err)
 		return nil, fmt.Sprintf("its record does not read (%v)", err), nil
 	case doc == nil && need:
-		return nil, "", &NoGateError{Release: release}
+		return nil, "", &NoGateError{Release: release, Cause: NoGateCause(publishedBy)}
 	case doc == nil && !ok:
 		return nil, "the release's installer, which carries it, is not read", nil
 	case doc == nil:
-		return nil, "the release records none (its project declares no audit gate, or a Stowage before 0.67.0 published it)", nil
+		return nil, NoGateCause(publishedBy), nil
 	}
 	return doc, "", nil
 }

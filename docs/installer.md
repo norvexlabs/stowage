@@ -84,7 +84,7 @@ refusal is the verb's Result.
   a Docker host, a cluster and the operator's machine run — and leaves out the VM's OS (the OS
   bundle and its disks), which only a VM runs: its verdict says so when the release carries one
   and the registry read holds it (`the VM's OS (the OS bundle and its disks) is not audited here:
-  audit --os audits it`; a mirror exported without the `kairos` shape holds none, and is silent,
+  `<short>-stow audit … --os` audits it`, the run's own command line; a mirror exported without the `kairos` shape holds none, and is silent,
   as is one that does not answer that question, logged: `whether <prefix> holds the VM's OS is not
   known (…): the audit does not say it left it out`).
   `audit --os` reads the VM's OS alone, the OS bundle and each disk (`disk-<format>`), with the
@@ -98,12 +98,25 @@ refusal is the verb's Result.
   <prefix> holds none of <release>'s VM OS (its export left the kairos shape out)`).
 - `sbom export DIR` writes each artifact's SBOM, verified, as `DIR/<artifact>.spdx.json` (each
   image of the installer index but the linux/amd64 one, whose SBOM the index carries, as
-  `DIR/installer/<os>-<arch>.spdx.json`, in a folder no image key can name) and `DIR/index.json`
+  `DIR/installer/<os>-<arch>.spdx.json`, in a folder no image key can name), its VEX beside it as
+  `DIR/<artifact>.openvex.json` (`DIR/installer/<os>-<arch>.openvex.json`), and `DIR/index.json`
   (`{project, version, revision, channel, tag, format: "spdx-2.3+json", artifacts: [{name,
-  platform, digest, file, error}]}`, `platform` an installer image's alone, `file` relative to
-  `DIR`), for the operator's own tools (Dependency-Track,
-  Trivy, grype); it prints each artifact, its digest and its file, and exits 1 when one has no
-  SBOM by a trusted key (the others are written, the index naming why).
+  platform, digest, file, error, vex, vex_error}]}`, `platform` an installer image's alone, `file`
+  and `vex` relative to `DIR`), for the operator's own tools (Dependency-Track, Trivy, grype): the
+  standard path for a scanner, a dashboard or a SARIF report of their own — `audit --json` is
+  Stowage's own shape. The VEX (OpenVEX 0.2.0) restates the newest one a trusted key attested of
+  the artifact (see "VEX" in [publisher](publisher.md)) for tools that match a statement to a
+  package of the SBOM: a `not_affected` statement (`vulnerable_code_not_present`) per
+  vulnerability (with its aliases) and Go package, its product the package's purl as the SBOM
+  gives it, made when the attested VEX says the vulnerable code is not linked in every program the
+  SBOM finds that package in and affected in none, under its name or an alias (as `audit`
+  reads it), and nothing else, so `grype sbom:DIR/api.spdx.json --vex
+  DIR/api.openvex.json` and `trivy sbom --vex DIR/api.openvex.json DIR/api.spdx.json` leave out the
+  findings `audit` says are not affected (`make e2e-docker` proves it with grype). An artifact that carries no VEX, or whose VEX says
+  nothing is not affected, has no file (no `vex`); one whose VEX does not read has `vex_error`. It
+  prints each artifact, its digest, its file and its VEX file (or `(its VEX: <why>)`), and exits 1
+  when one has no SBOM by a trusted key or a VEX that does not read (the others are written, the
+  index naming why). `audit --help` and `sbom export --help` give examples.
 - `audit` scans each SBOM with the release's own scanner, read by digest with the same registry
   client (the pull account, `--registry-ca`) and loaded into the local engine as
   `stowage.local/<8 hex>/<name>-audit:<16 hex>` (`docker load`; the first hex are the registry
@@ -118,7 +131,8 @@ refusal is the verb's Result.
   never pulls, and `audit` refuses `--version` — `sbom export --version` pulls no image and
   takes it; the SBOMs are still read from the registry the install records). Before the scans, grype's database is brought up to date once (`grype
   db update`; `--db` imports the file instead), and no scan checks it again. It prints and exits as the publisher's `stowage audit` does
-  (the verdict first, `--all`, `--json`, `--fail-on`, `--db`, `not audited: <why>`), each artifact's findings given what its
+  (the verdict first, `--all`, `--json`, `--fail-on`, `--db`, `not audited: <why>`, its hints in
+  its own command line: `<short>-stow audit … --all`), each artifact's findings given what its
   newest VEX by a trusted key says of them (read from the same registry, beside its SBOM: no Go
   vulnerability database and no govulncheck on the install; see "VEX" in [publisher](publisher.md)),
   and the findings the release's gate accepted marked so, from the gate record its installer

@@ -3,6 +3,47 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.69.0]
+
+### Added
+
+- `sbom export` (the publisher's and the installer's) also writes each artifact's VEX as
+  `<artifact>.openvex.json` beside its SBOM, named in `index.json` (`vex`, `vex_error`): the
+  findings of a Go program that `audit` says are not affected, stated per package so that `grype
+  --vex` and `trivy --vex` leave out the same ones. It exits 1 when a VEX does not read.
+- `audit --help` and `sbom export --help` explain the output and give examples, among them the
+  standard path for another scanner, a dashboard or SARIF: `sbom export DIR`, then grype or Trivy
+  on its files; `audit --json` is Stowage's own shape.
+- `audit --json` gives a finding's `source`: the source package its distribution builds it from,
+  when it is another package.
+
+### Changed
+
+- `audit` prints one block per artifact with something to act on — whose it is and what fixes
+  it, once, then each package needing attention and the rest counted by standing —, the most
+  urgent first; every other artifact on one line (`OK; 31 with no fix yet (2 high); …`), and those
+  with nothing to act on or watch together: `nothing to act on: admin-api, admin-ui, audit`. The
+  `Needs your attention:` list and the release-wide counts by standing are gone.
+- `audit` counts an advisory once per source package: a kernel's binary packages, or busybox and
+  its applets, are one finding and one line (`busybox 1.37.0-r31 (busybox, busybox-binsh,
+  ssl_client)`), in the verdict too.
+- A fixable finding grype has not rated yet is `fixable, not rated yet`, apart from `fixable,
+  lower severity`; neither needs your attention.
+- `no fix published yet` names the three source packages with the most (`the most: linux (120),
+  glibc (12), zlib (4)`), or `all in <package>`.
+- The gate's line says what it refuses and whether it passes now on what the run read: `the
+  release's audit gate (applied): refuses fixable high or critical findings; it passes now, on
+  what this audit read (not the VM's OS)`; under `--fail-on gate`, `…, run now (--fail-on gate):
+  …; passes (exit 0)` or `fails (exit 1)`.
+- A fixable finding that needs no attention says what fixes it, as the artifact's block does
+  (`a fix exists: rebuild it with the fix, then a ship`), instead of "its next update fixes them".
+- A release that records no gate says why that holds for it: `published by Stowage 0.66.0, before
+  releases recorded their gate`, or that its project declared no audit gate; `--fail-on gate`'s
+  refusal says the same.
+- `audit`'s hints (`--all`, `--os`) are the command line that ran, the installer's
+  `<short>-stow audit …` included, ready to copy.
+- `audit`'s progress lines name each artifact by a short digest (`sha256:` and 12 hex digits).
+
 ## [0.68.0] - 2026-12-16
 
 ### Added

@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -77,6 +79,23 @@ func TestParseGrype(t *testing.T) {
 		"Package-mod": {"/usr/bin/containerd", "/usr/bin/runc"}}
 	if f, _, err := ParseGrype([]byte(osPkg), ev); err != nil || len(f) != 3 || f[0].Package != "adduser" || f[0].Path != "" || f[1].Path != "/usr/bin/containerd" || f[2].Path != "/usr/bin/runc" {
 		t.Errorf("an OS package is one finding with no file, a Go module one per binary: %+v %v", f, err)
+	}
+	// The source package grype names is kept when it is another package's: busybox's applets,
+	// a kernel's binary packages; a package that is its own source, or names none, has none.
+	src := `{"matches":[
+ {"vulnerability":{"id":"CVE-1","severity":"High","fix":{}},"artifact":{"name":"ssl_client","version":"1.37.0-r31","type":"apk","upstreams":[{"name":"busybox"}]}},
+ {"vulnerability":{"id":"CVE-1","severity":"High","fix":{}},"artifact":{"name":"busybox","version":"1.37.0-r31","type":"apk","upstreams":[{"name":"busybox"}]}},
+ {"vulnerability":{"id":"CVE-2","severity":"High","fix":{}},"artifact":{"name":"linux-image-6.8.0-50-generic","version":"6.8.0-50.51","type":"deb","upstreams":[{"name":"linux-signed","version":"6.8.0-50.51"}]}},
+ {"vulnerability":{"id":"CVE-3","severity":"High","fix":{}},"artifact":{"name":"curl","version":"8","type":"deb","upstreams":[]}}]}`
+	f, _, err = ParseGrype([]byte(src), nil)
+	if err != nil || len(f) != 4 {
+		t.Fatalf("%+v %v", f, err)
+	}
+	for _, x := range f {
+		want := map[string]string{"ssl_client": "busybox", "busybox": "", "linux-image-6.8.0-50-generic": "linux-signed", "curl": ""}[x.Package]
+		if x.Source != want {
+			t.Errorf("%s: source %q, not %q", x.Package, x.Source, want)
+		}
 	}
 	if _, _, err := ParseGrype([]byte("not json"), nil); err == nil {
 		t.Error("not JSON passed")
@@ -358,7 +377,7 @@ func TestWithEntriesAddsTheInstallersImages(t *testing.T) {
 	attested := func(_ context.Context, d name.Digest) ([]byte, error) {
 		return []byte(`{"spdxVersion":"SPDX-2.3"}`), nil
 	}
-	idx, err := Export(ctx, attested, got, dir, Index{})
+	idx, err := Export(ctx, attested, nil, got, dir, Index{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +395,7 @@ func TestWithEntriesAddsTheInstallersImages(t *testing.T) {
 		return []byte(`{"spdxVersion":"SPDX-2.3","name":"` + cmp.Or(docs[d.DigestStr()], "other") + `"}`), nil
 	}
 	dir = t.TempDir()
-	if _, err := Export(ctx, byDigest, keyed, dir, Index{}); err != nil {
+	if _, err := Export(ctx, byDigest, nil, keyed, dir, Index{}); err != nil {
 		t.Fatal(err)
 	}
 	for file, want := range map[string]string{"installer-linux-arm64.spdx.json": "key", "installer/linux-arm64.spdx.json": "arm"} {
@@ -436,7 +455,7 @@ func TestAnUnreadableInstallerIndexIsNotAuditedAlone(t *testing.T) {
 		t.Errorf("the gate's not audited: %v", g.NotAudited)
 	}
 	dir := t.TempDir()
-	idx, err := Export(ctx, func(context.Context, name.Digest) ([]byte, error) { return []byte(`{"spdxVersion":"SPDX-2.3"}`), nil }, targets, dir, Index{})
+	idx, err := Export(ctx, func(context.Context, name.Digest) ([]byte, error) { return []byte(`{"spdxVersion":"SPDX-2.3"}`), nil }, nil, targets, dir, Index{})
 	if err == nil || !strings.Contains(err.Error(), "installer (other platforms)") || strings.Contains(err.Error(), "api") {
 		t.Fatalf("export: %v", err)
 	}
@@ -538,9 +557,15 @@ func TestTargetsAndAudit(t *testing.T) {
 		}
 		return []byte(`{"spdxVersion":"SPDX-2.3","name":"` + d.Context().String() + `"}`), nil
 	}
-	r, err := Audit(context.Background(), read, nil, Scanner{Docker: f.run, Cache: t.TempDir()}, targets, nil)
+	var logs []string
+	logf := func(format string, a ...any) { logs = append(logs, fmt.Sprintf(format, a...)) }
+	r, err := Audit(context.Background(), read, nil, Scanner{Docker: f.run, Cache: t.TempDir()}, targets, logf)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Each scan is logged with the artifact's short digest (sha256: and 12 hex).
+	if !slices.ContainsFunc(logs, regexp.MustCompile(`^scanning api \(sha256:[0-9a-f]{12}\)$`).MatchString) {
+		t.Errorf("the scans logged: %q", logs)
 	}
 	if len(r.Subjects) != 4 || r.Subjects[1].Error == "" || r.Subjects[2].Error == "" || r.Subjects[0].Error != "" || len(r.Subjects[3].Findings) != 3 || r.DBBuilt == "" {
 		t.Fatalf("%+v", r)
@@ -643,7 +668,7 @@ func TestExport(t *testing.T) {
 		return []byte(`{"spdxVersion":"SPDX-2.3","name":"` + d.String() + `"}`), nil
 	}
 	dir := filepath.Join(t.TempDir(), "out")
-	idx, err := Export(context.Background(), read, targets, dir, Index{Project: "notes", Version: "1.0.0", Revision: 1})
+	idx, err := Export(context.Background(), read, nil, targets, dir, Index{Project: "notes", Version: "1.0.0", Revision: 1})
 	if err == nil || !strings.Contains(err.Error(), "for os") {
 		t.Fatalf("the OS without one: %v", err)
 	}

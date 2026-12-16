@@ -10,13 +10,14 @@ import (
 
 // A finding's standing in the printed verdict (Print), the first that holds: not affected (the
 // artifact's VEX), accepted by the release's gate, fixable at high or above (it needs attention),
-// fixable lower, its maintainer declining a fix, no fix published yet.
+// fixable and not rated yet, fixable lower, its maintainer declining a fix, no fix published yet.
 type standing int
 
 const (
 	notAffected standing = iota
 	accepted
 	attention
+	fixableUnrated
 	fixableLower
 	wontFix
 	noFix
@@ -31,6 +32,8 @@ func standingOf(f Finding) standing {
 		return accepted
 	case f.Fixable() && f.Severity >= High:
 		return attention
+	case f.Fixable() && f.Severity == Unknown:
+		return fixableUnrated
 	case f.Fixable():
 		return fixableLower
 	case f.State == "wont-fix":
@@ -40,20 +43,17 @@ func standingOf(f Finding) standing {
 }
 
 // weight orders standings for a finding in several artifacts (a bundle and its disks share their
-// SBOM, a module two binaries link): it counts once, at the heaviest of its copies'.
-var weight = map[standing]int{attention: 5, fixableLower: 4, noFix: 3, wontFix: 2, accepted: 1, notAffected: 0}
+// SBOM, a module two binaries link, a source package several binary packages): it counts once, at
+// the heaviest of its copies'.
+var weight = map[standing]int{attention: 6, fixableLower: 5, fixableUnrated: 4, noFix: 3, wontFix: 2, accepted: 1, notAffected: 0}
 
-// where names a subject's group for people, and who fixes its findings: the VM's OS (the bundle
-// and its disks, one group), Stowage's artifacts, or the project's.
-func where(s Subject) (label, owner string) {
-	switch {
-	case s.Name == "os" || s.disk:
-		return "the VM's OS", "Owner: the VM's OS — its base (the project's shapes.kairos pins) or the packages Stowage's OS bundle adds: a newer pin or Stowage release, then a ship"
-	case s.Owner == "stowage":
-		return s.Label(), "Owner: Stowage (it builds this artifact): a Stowage release that fixes it, then a ship"
-	}
-	return s.Label(), "Owner: the project (its image): rebuild it with the fix, then a ship"
-}
+// sourceOf is the package a finding is counted under for people: the source package its
+// distribution builds it from (a kernel's binary packages, busybox's applets), else its own.
+func sourceOf(f Finding) string { return cmp.Or(f.Source, f.Package) }
+
+// counted is what the printed verdict counts once: an advisory in a source package (sourceOf) of
+// a package type. The machine report (--json) and --all keep each binary package and file.
+func counted(f Finding) [3]string { return [3]string{f.ID, sourceOf(f), f.Type} }
 
 // plainSeverity says a severity for people: grype's "unknown" is a finding not rated yet.
 func plainSeverity(s Severity) string {
@@ -94,14 +94,29 @@ func fixWords(typ, pkg string, fixes []fixGroup) string {
 	return "a fix exists upstream (" + v + ")"
 }
 
-// component is a package (one version) of one group with findings that need attention.
+// component is a source package (one version, one type) of one module with findings that need
+// attention: the binary packages built from it are one line.
 type component struct {
-	pkg, version, typ, owner string
-	in                       []string // where it is found, the groups' labels
-	ids                      []string // its advisories, distinct
-	sev                      map[Severity]int
-	top                      Severity
-	fixes                    []fixGroup
+	src, version, typ string
+	pkgs              []string // its binary packages, distinct
+	in                []string // where it is found, the subjects' labels
+	ids               []string // its advisories, distinct
+	sev               map[Severity]int
+	top               Severity
+	fixes             []fixGroup
+}
+
+// name says the component for people: the package and its type, or the source package and the
+// binary packages built from it (the first three, and how many more).
+func (c *component) name() string {
+	if len(c.pkgs) == 1 && c.pkgs[0] == c.src {
+		return fmt.Sprintf("%s %s (%s)", c.src, c.version, c.typ)
+	}
+	pkgs := slices.Sorted(slices.Values(c.pkgs))
+	if len(pkgs) > 4 {
+		pkgs = append(pkgs[:3], fmt.Sprintf("%d more", len(c.pkgs)-3))
+	}
+	return fmt.Sprintf("%s %s (%s)", c.src, c.version, strings.Join(pkgs, ", "))
 }
 
 // fixGroup is the advisories of a component that the same versions fix (any one of them: a
@@ -123,10 +138,250 @@ func (c *component) fix(f Finding) {
 	c.fixes = append(c.fixes, fixGroup{versions: v, ids: []string{f.ID}})
 }
 
-// Print writes r for a terminal: the verdict first — what needs the operator's attention, and the
-// counts of the rest by standing — then, for what needs attention alone, one line per component
-// (a package's version in one group), with what fixes it and who does. PrintAll lists every
-// finding.
+// module is one artifact of the release as the operator sees it: an image, the front, the
+// backup, the installer (its platforms one module), or the VM's OS (its bundle and disks one
+// module). Its findings are counted once each (counted), at their heaviest standing among its
+// subjects.
+type module struct {
+	name, whose, action string
+	labels              []string // its subjects' labels, distinct
+	notAudited          []string // "<label>: not audited: <why>", one per subject not read
+	audited             int      // its subjects read
+	best                map[[3]string]standing
+	sev                 map[[3]string]Severity
+	order               [][3]string
+	comps               []*component
+	byComp              map[[3]string]*component
+	expiry              string // the earliest date an acceptance of its findings ends
+}
+
+// moduleOf names s's module for people, whose it is, and what fixes a finding in it.
+func moduleOf(s Subject) (name, whose, action string) {
+	switch {
+	case s.Name == "os" || s.disk:
+		return "the VM's OS", "the OS bundle and its disks: its base (the project's shapes.kairos pins) and the packages Stowage adds",
+			"a newer base pin or Stowage release, then a ship"
+	case s.Owner == "stowage":
+		return s.Name, "built by Stowage", "a Stowage release that fixes it, then a ship"
+	}
+	return s.Name, "the project's image", "rebuild it with the fix, then a ship"
+}
+
+// add counts s's findings in m.
+func (m *module) add(s Subject) {
+	if !slices.Contains(m.labels, s.Label()) {
+		m.labels = append(m.labels, s.Label())
+	}
+	if s.Error != "" {
+		m.notAudited = append(m.notAudited, fmt.Sprintf("%s: not audited: %s", s.Label(), s.Error))
+		return
+	}
+	m.audited++
+	for _, f := range s.Findings {
+		k := counted(f)
+		st := standingOf(f)
+		if prev, seen := m.best[k]; !seen {
+			m.order = append(m.order, k)
+			m.best[k], m.sev[k] = st, f.Severity
+		} else if weight[st] > weight[prev] {
+			m.best[k] = st
+		}
+		m.sev[k] = max(m.sev[k], f.Severity)
+		if st == accepted && (m.expiry == "" || f.Accepted.Expires < m.expiry) {
+			m.expiry = f.Accepted.Expires
+		}
+		if st != attention {
+			continue
+		}
+		ck := [3]string{sourceOf(f), f.Version, f.Type}
+		c := m.byComp[ck]
+		if c == nil {
+			c = &component{src: ck[0], version: f.Version, typ: f.Type, sev: map[Severity]int{}}
+			m.byComp[ck] = c
+			m.comps = append(m.comps, c)
+		}
+		if !slices.Contains(c.pkgs, f.Package) {
+			c.pkgs = append(c.pkgs, f.Package)
+		}
+		if !slices.Contains(c.in, s.Label()) {
+			c.in = append(c.in, s.Label())
+		}
+		if !slices.Contains(c.ids, f.ID) {
+			c.ids = append(c.ids, f.ID)
+			c.sev[f.Severity]++
+			c.top = max(c.top, f.Severity)
+			c.fix(f)
+		}
+	}
+}
+
+// attention is the distinct findings of m that need the operator's attention, and the most
+// severe of them.
+func (m *module) attention() (n int, top Severity) {
+	for _, k := range m.order {
+		if m.best[k] == attention {
+			n++
+			top = max(top, m.sev[k])
+		}
+	}
+	return n, top
+}
+
+// acting: m has something to act on — a finding needing attention, or a subject not read.
+func (m *module) acting() bool {
+	n, _ := m.attention()
+	return n > 0 || len(m.notAudited) > 0
+}
+
+// quiet: m has nothing to act on and nothing to watch — every subject read, and no finding but
+// those its VEX says are not affected.
+func (m *module) quiet() bool {
+	if m.acting() {
+		return false
+	}
+	for _, k := range m.order {
+		if m.best[k] != notAffected {
+			return false
+		}
+	}
+	return true
+}
+
+// tally is m's findings counted by standing: their number, by severity, and the source
+// packages of those with no fix published yet.
+func (m *module) tally() (total map[standing]int, bySev map[standing]map[Severity]int, noFixBy map[string]int) {
+	total, bySev, noFixBy = map[standing]int{}, map[standing]map[Severity]int{}, map[string]int{}
+	for _, k := range m.order {
+		st := m.best[k]
+		if bySev[st] == nil {
+			bySev[st] = map[Severity]int{}
+		}
+		bySev[st][m.sev[k]]++
+		total[st]++
+		if st == noFix {
+			noFixBy[k[1]]++
+		}
+	}
+	return total, bySev, noFixBy
+}
+
+// The standings a module's findings are counted under, but attention, in the order printed: the
+// full block's words (with their counts by severity) and the one line's.
+var standingWords = []struct {
+	st         standing
+	block, one string
+}{
+	{fixableLower, "fixable, lower severity", "fixable, lower severity"},
+	{fixableUnrated, "fixable, not rated yet", "fixable, not rated yet"},
+	{noFix, "no fix published yet", "with no fix yet"},
+	{wontFix, "no fix coming, its maintainer declines one", "with no fix coming"},
+	{accepted, "accepted by the release's gate", "accepted by the gate"},
+	{notAffected, "not affected", "not affected"},
+}
+
+// print writes m's block: its name, whose it is and its state (what fixes a finding needing
+// attention), then each source package needing attention with its fix, each subject not audited,
+// and its other findings counted by standing.
+func (m *module) print(b *strings.Builder) {
+	n, _ := m.attention()
+	state := "OK"
+	switch {
+	case m.audited == 0:
+		state = "not audited"
+	case n > 0:
+		verb := "need"
+		if n == 1 {
+			verb = "needs"
+		}
+		state = fmt.Sprintf("%s %s your attention: %s", plural(n, "finding"), verb, m.action)
+	case len(m.notAudited) > 0:
+		state = "partly audited"
+	case len(m.order) == 0:
+		state = "OK, no known vulnerability"
+	}
+	fmt.Fprintf(b, "%s, %s: %s\n", m.name, m.whose, state)
+	slices.SortStableFunc(m.comps, func(a, b *component) int {
+		return cmp.Or(cmp.Compare(b.top, a.top), cmp.Compare(len(b.ids), len(a.ids)), cmp.Compare(a.src, b.src))
+	})
+	for _, c := range m.comps {
+		in := ""
+		if len(m.labels) > 1 {
+			in = " in " + strings.Join(c.in, ", ")
+		}
+		fmt.Fprintf(b, "  %s%s: %s (%s), %s\n", c.name(), in,
+			plural(len(c.ids), "advisory"), plainCounts(c.sev), fixWords(c.typ, c.src, c.fixes))
+	}
+	for _, s := range m.notAudited {
+		fmt.Fprintf(b, "  %s\n", s)
+	}
+	total, bySev, noFixBy := m.tally()
+	for _, l := range standingWords {
+		if total[l.st] == 0 {
+			continue
+		}
+		fmt.Fprintf(b, "  %s: %d", l.block, total[l.st])
+		if l.st != fixableUnrated {
+			fmt.Fprintf(b, " (%s)", plainCounts(bySev[l.st]))
+		}
+		switch l.st {
+		case fixableLower, fixableUnrated:
+			fmt.Fprint(b, ": a fix exists: "+m.action)
+		case accepted:
+			fmt.Fprintf(b, ", the earliest until %s", m.expiry)
+		case noFix:
+			fmt.Fprint(b, ", "+mostText(noFixBy))
+		case notAffected:
+			fmt.Fprint(b, ": the artifact's VEX says the vulnerable code is not linked")
+		}
+		fmt.Fprintln(b)
+	}
+}
+
+// line writes m, which needs no attention, on one line: its name, whose it is, OK, and its
+// findings counted by standing, the high and critical among them said.
+func (m *module) line(b *strings.Builder) {
+	fmt.Fprintf(b, "%s, %s: OK", m.name, m.whose)
+	total, bySev, _ := m.tally()
+	for _, l := range standingWords {
+		if total[l.st] == 0 {
+			continue
+		}
+		fmt.Fprintf(b, "; %d %s", total[l.st], l.one)
+		if l.st == accepted {
+			fmt.Fprintf(b, " until %s", m.expiry)
+		}
+		if top := plainCounts(map[Severity]int{Critical: bySev[l.st][Critical], High: bySev[l.st][High]}); top != "" {
+			fmt.Fprintf(b, " (%s)", top)
+		}
+	}
+	fmt.Fprintln(b)
+}
+
+// mostText names the source packages with the most findings of by: all of them when one, else
+// the three with the most.
+func mostText(by map[string]int) string {
+	pkgs := make([]string, 0, len(by))
+	for p := range by {
+		pkgs = append(pkgs, p)
+	}
+	if len(pkgs) == 1 {
+		return "all in " + pkgs[0]
+	}
+	slices.SortFunc(pkgs, func(a, b string) int { return cmp.Or(cmp.Compare(by[b], by[a]), cmp.Compare(a, b)) })
+	parts := make([]string, 0, 3)
+	for _, p := range pkgs[:min(3, len(pkgs))] {
+		parts = append(parts, fmt.Sprintf("%s (%d)", p, by[p]))
+	}
+	return "the most: " + strings.Join(parts, ", ")
+}
+
+// Print writes r for a terminal: the verdict first — what needs the operator's attention across
+// the release, each distinct finding counted once (an advisory in a source package) — and the
+// gate's state, then a block per module (artifact) with something to act on, the most severe
+// first: its state and what fixes it, each source package needing attention with its fix, and its
+// other findings counted by standing; then one line per other module, and one line naming the
+// modules with nothing to act on or watch. A report of one module prints its block whatever it
+// holds. PrintAll lists every finding.
 func (r Report) Print(w io.Writer) error {
 	about := []string{fmt.Sprintf("revision %d", r.Revision)}
 	for _, s := range []string{r.Channel, r.Tag} {
@@ -144,80 +399,48 @@ func (r Report) Print(w io.Writer) error {
 	var b strings.Builder
 	fmt.Fprintln(&b, head)
 
-	// Each distinct finding (by advisory, package, version and type) at its heaviest standing,
-	// counted once; the components needing attention, by group and package version.
-	type key [4]string
-	best := map[key]standing{}
-	sevOf := map[key]Severity{}
-	labelOf := map[key]string{}
-	var order []key
-	byComp := map[[3]string]*component{}
-	var comps []*component
-	var notAudited []string
-	audited := 0
-	expiry := ""
+	// The modules, in the report's order; the release's distinct findings at their heaviest
+	// standing, for the verdict.
+	byName := map[string]*module{}
+	var mods []*module
+	best := map[[3]string]standing{}
+	notAudited, audited := 0, 0
 	for _, s := range r.Subjects {
+		name, whose, action := moduleOf(s)
+		m := byName[name]
+		if m == nil {
+			m = &module{name: name, whose: whose, action: action, best: map[[3]string]standing{},
+				sev: map[[3]string]Severity{}, byComp: map[[3]string]*component{}}
+			byName[name] = m
+			mods = append(mods, m)
+		}
+		m.add(s)
 		if s.Error != "" {
-			notAudited = append(notAudited, fmt.Sprintf("%s: not audited: %s", s.Label(), s.Error))
+			notAudited++
 			continue
 		}
 		audited++
-		label, owner := where(s)
 		for _, f := range s.Findings {
-			k := key{f.ID, f.Package, f.Version, f.Type}
-			st := standingOf(f)
-			if prev, seen := best[k]; !seen {
-				order = append(order, k)
-				best[k], sevOf[k], labelOf[k] = st, f.Severity, label
-			} else if weight[st] > weight[prev] {
-				best[k] = st
-			}
-			if st == accepted && (expiry == "" || f.Accepted.Expires < expiry) {
-				expiry = f.Accepted.Expires
-			}
-			if st != attention {
-				continue
-			}
-			ck := [3]string{owner, f.Package, f.Version}
-			c := byComp[ck]
-			if c == nil {
-				c = &component{pkg: f.Package, version: f.Version, typ: f.Type, owner: owner, sev: map[Severity]int{}}
-				byComp[ck] = c
-				comps = append(comps, c)
-			}
-			if !slices.Contains(c.in, label) {
-				c.in = append(c.in, label)
-			}
-			if !slices.Contains(c.ids, f.ID) {
-				c.ids = append(c.ids, f.ID)
-				c.sev[f.Severity]++
-				c.top = max(c.top, f.Severity)
-				c.fix(f)
+			k := counted(f)
+			if prev, seen := best[k]; !seen || weight[standingOf(f)] > weight[prev] {
+				best[k] = standingOf(f)
 			}
 		}
 	}
-	counts := map[standing]map[Severity]int{}
-	total := map[standing]int{}
-	noFixBy := map[string]int{} // the findings with no fix yet, by package and where it is first found
-	for _, k := range order {
-		st := best[k]
-		if counts[st] == nil {
-			counts[st] = map[Severity]int{}
-		}
-		counts[st][sevOf[k]]++
-		total[st]++
-		if st == noFix {
-			noFixBy[k[1]+" in "+labelOf[k]]++
+	need := 0
+	for _, st := range best {
+		if st == attention {
+			need++
 		}
 	}
 
 	// The verdict.
 	var what []string
-	if n := total[attention]; n > 0 {
-		what = append(what, plural(n, "finding"))
+	if need > 0 {
+		what = append(what, plural(need, "finding"))
 	}
-	if na := len(notAudited); na > 0 {
-		what = append(what, plural(na, "artifact")+" not audited")
+	if notAudited > 0 {
+		what = append(what, plural(notAudited, "artifact")+" not audited")
 	}
 	switch {
 	case len(what) == 0 && r.Fails == "":
@@ -235,74 +458,112 @@ func (r Report) Print(w io.Writer) error {
 		fmt.Fprintf(&b, "This audit fails (exit 1): %s.\n", r.Fails)
 	}
 	fmt.Fprintf(&b, "  %s audited", plural(audited, "artifact"))
-	if len(order) == 0 {
+	if len(best) == 0 {
 		fmt.Fprint(&b, ", no known vulnerability")
 	}
 	fmt.Fprintln(&b)
-	lines := []struct {
-		st   standing
-		text string
-	}{
-		{attention, "fixable, high or critical: %d (%s): they need your attention"},
-		{fixableLower, "fixable, lower severity: %d (%s): the next update of their artifact fixes them"},
-		{accepted, "accepted by the release's gate: %d (%s)"},
-		{notAffected, "not affected: %d (%s): the artifact's VEX says the vulnerable code is not linked"},
-		{noFix, "no fix published yet: %d (%s)"},
-		{wontFix, "no fix coming, its maintainer declines one: %d (%s)"},
-	}
-	for _, l := range lines {
-		if total[l.st] == 0 {
-			continue
-		}
-		fmt.Fprintf(&b, "  "+l.text, total[l.st], plainCounts(counts[l.st]))
-		switch l.st {
-		case accepted:
-			fmt.Fprintf(&b, ", the earliest until %s", expiry)
-		case noFix:
-			pkgs := make([]string, 0, len(noFixBy))
-			for p := range noFixBy {
-				pkgs = append(pkgs, p)
-			}
-			slices.SortFunc(pkgs, func(a, b string) int { return cmp.Or(cmp.Compare(noFixBy[b], noFixBy[a]), cmp.Compare(a, b)) })
-			if len(pkgs) > 1 {
-				fmt.Fprintf(&b, ", mostly %s (%d)", pkgs[0], noFixBy[pkgs[0]])
-			} else {
-				fmt.Fprintf(&b, ", %s", pkgs[0])
-			}
-		}
-		fmt.Fprintln(&b)
-	}
-	if g := r.Gate; g != nil {
-		fmt.Fprintf(&b, "the release's audit gate: %s", gateText(*g))
-		if g.Override != "" {
-			fmt.Fprintf(&b, "; published past it: %s", g.Override)
-		}
-		fmt.Fprintln(&b)
-		for _, a := range g.Expired {
-			fmt.Fprintf(&b, "the release's gate accepted %s until %s: expired, its findings count\n", a, a.Expires)
-		}
-	}
+	r.gateLines(&b)
 	r.notes(&b)
 
-	// What needs attention, the most severe first.
-	if len(comps)+len(notAudited) > 0 {
-		fmt.Fprintln(&b, "\nNeeds your attention:")
+	// A block per module with something to act on (or the report's only one): those needing
+	// attention first, the most severe first, then those not all audited; then a line per other
+	// module, in the report's order, and the quiet ones named on one line.
+	var acting, rest, quiet []*module
+	for _, m := range mods {
+		switch {
+		case m.acting() || len(mods) == 1:
+			acting = append(acting, m)
+		case m.quiet():
+			quiet = append(quiet, m)
+		default:
+			rest = append(rest, m)
+		}
 	}
-	for _, n := range notAudited {
-		fmt.Fprintf(&b, "  %s\n", n)
+	rank := func(m *module) (int, Severity, int) {
+		n, top := m.attention()
+		if n == 0 {
+			return 1, 0, 0
+		}
+		return 0, top, n
 	}
-	slices.SortStableFunc(comps, func(a, b *component) int {
-		return cmp.Or(cmp.Compare(b.top, a.top), cmp.Compare(len(b.ids), len(a.ids)), cmp.Compare(a.pkg, b.pkg), cmp.Compare(a.in[0], b.in[0]))
+	slices.SortStableFunc(acting, func(a, b *module) int {
+		ra, ta, na := rank(a)
+		rb, tb, nb := rank(b)
+		return cmp.Or(cmp.Compare(ra, rb), cmp.Compare(tb, ta), cmp.Compare(nb, na))
 	})
-	for _, c := range comps {
-		fmt.Fprintf(&b, "  %s %s (%s) in %s: %s (%s), %s. %s\n", c.pkg, c.version, c.typ, strings.Join(c.in, ", "),
-			plural(len(c.ids), "advisory"), plainCounts(c.sev), fixWords(c.typ, c.pkg, c.fixes), c.owner)
+	for _, m := range acting {
+		fmt.Fprintln(&b)
+		m.print(&b)
 	}
-	if len(order) > 0 {
-		fmt.Fprintln(&b, "\nEvery finding, each advisory in each file: audit --all.")
+	if len(rest)+len(quiet) > 0 {
+		fmt.Fprintln(&b)
+	}
+	for _, m := range rest {
+		m.line(&b)
+	}
+	if len(quiet) > 0 {
+		names, unaffected := make([]string, len(quiet)), 0
+		for i, m := range quiet {
+			names[i] = m.name
+			unaffected += len(m.order)
+		}
+		fmt.Fprintf(&b, "nothing to act on: %s", strings.Join(names, ", "))
+		if unaffected > 0 {
+			fmt.Fprintf(&b, " (%s their VEX says are not affected)", plural(unaffected, "finding"))
+		}
+		fmt.Fprintln(&b)
+	}
+	if len(best) > 0 {
+		fmt.Fprintf(&b, "\nEvery finding, each advisory in each file: `%s`.\n", r.again("--all"))
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// again is the command line that runs this audit again with flag added: Again's, else the bare
+// verb.
+func (r Report) again(flag string) string {
+	return cmp.Or(r.Again, "audit") + " " + flag
+}
+
+// gateLines say the release's gate record when it is applied: what it refuses, whether the
+// release was published past it, and whether it passes now — the run's own verdict under
+// --fail-on gate (GateRun) — then each allowance of it expired since that matches a finding.
+func (r Report) gateLines(w io.Writer) {
+	g := r.Gate
+	if g == nil {
+		return
+	}
+	if r.GateRun {
+		fmt.Fprintf(w, "the release's audit gate, run now (--fail-on gate): %s", gateText(*g))
+	} else {
+		fmt.Fprintf(w, "the release's audit gate (applied): %s", gateText(*g))
+	}
+	if g.Override != "" {
+		fmt.Fprintf(w, "; published past it: %s", g.Override)
+	}
+	passes := r.GateVerdict() == nil
+	switch {
+	case r.GateRun && passes:
+		fmt.Fprint(w, "; passes (exit 0)")
+	case r.GateRun:
+		fmt.Fprint(w, "; fails (exit 1)")
+	case passes:
+		fmt.Fprint(w, "; it passes now")
+	default:
+		fmt.Fprint(w, "; it fails now (--fail-on gate exits 1)")
+	}
+	// The gate judged the whole release at its ship; this run judges what it read.
+	switch {
+	case r.OS:
+		fmt.Fprint(w, ", on the VM's OS alone")
+	case r.OSLeftOut:
+		fmt.Fprint(w, ", on what this audit read (not the VM's OS)")
+	}
+	fmt.Fprintln(w)
+	for _, a := range g.Expired {
+		fmt.Fprintf(w, "the release's gate accepted %s until %s: expired, its findings count\n", a, a.Expires)
+	}
 }
 
 // notes says what the report left out: the release's gate record when it is not applied (why),
@@ -312,7 +573,7 @@ func (r Report) notes(w io.Writer) {
 		fmt.Fprintf(w, "the release's audit gate is not applied: %s; nothing is accepted\n", r.GateNote)
 	}
 	if r.OSLeftOut {
-		fmt.Fprintln(w, "the VM's OS (the OS bundle and its disks) is not audited here: audit --os audits it")
+		fmt.Fprintf(w, "the VM's OS (the OS bundle and its disks) is not audited here: `%s` audits it\n", r.again("--os"))
 	}
 }
 

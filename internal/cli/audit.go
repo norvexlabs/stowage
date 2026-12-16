@@ -19,6 +19,7 @@ func auditCmd(o *options) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "audit [<version>]",
 		Short: "Check a release's SBOMs are attested by a trusted key and scan them for known vulnerabilities",
+		Long:  sbom.AuditLong("stowage"),
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			gate := failOn == sbom.FailOnGate
@@ -56,6 +57,7 @@ func auditCmd(o *options) *cobra.Command {
 				verdict = rep.GateVerdict()
 			}
 			rep.SetFails(verdict)
+			rep.GateRun, rep.Again = gate, install.AuditAgain(cmd, args)
 			switch {
 			case o.json:
 				err = rep.JSON(o.out)
@@ -105,7 +107,8 @@ func sbomCmd(o *options) *cobra.Command {
 	var revision int
 	export := &cobra.Command{
 		Use:   "export [<version>] DIR",
-		Short: "Write each artifact's SBOM, verified, into DIR, with index.json naming them",
+		Short: "Write each artifact's SBOM and VEX, verified, into DIR, with index.json naming them",
+		Long:  sbom.ExportLong("stowage"),
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_, pub, err := o.openPublisher(cmd.Context(), &channel, readAccess)
@@ -119,7 +122,7 @@ func sbomCmd(o *options) *cobra.Command {
 			idx, err := pub.ExportSBOMs(cmd.Context(), channel, v, revision, dir)
 			for _, a := range idx.Artifacts {
 				if a.File != "" {
-					fmt.Fprintf(o.out, "%-12s %s  %s\n", a.Name, a.Digest, filepath.Join(dir, a.File))
+					fmt.Fprintf(o.out, "%-12s %s  %s%s\n", a.Name, a.Digest, filepath.Join(dir, a.File), sbom.VEXText(dir, a))
 				}
 			}
 			return err

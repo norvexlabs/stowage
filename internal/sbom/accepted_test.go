@@ -241,7 +241,7 @@ func TestPrintSaysWhatTheGateAccepted(t *testing.T) {
 	}
 	out := b.String()
 	for _, want := range []string{
-		"the release's audit gate: fails on high, fixable findings only; published past it: the vendor ships a fix next week\n",
+		"the release's audit gate (applied): refuses fixable high or critical findings; published past it: the vendor ships a fix next week; it fails now (--fail-on gate exits 1)\n",
 		"; accepted until 2027-01-31: runc reaches no x/net code\n",
 		"4 artifacts, vulnerabilities: 1 critical, 1 high; of which the release's gate accepted: 1 high\n",
 		"the release's gate accepted CVE-2 in api until 2026-12-01: expired, its findings count\n",
@@ -291,15 +291,45 @@ func TestGateOfSaysWhyNoRecordIsApplied(t *testing.T) {
 		note    string
 		doc     bool
 	}{
-		"none recorded":       {read(nil, nil), []Target{inst}, "the release records none", false},
+		"none recorded":       {read(nil, nil), []Target{inst}, "its project declared no audit gate (audit) when Stowage 0.67.0 published it", false},
 		"one that won't read": {read([]byte(`{"fail_on":"x"}`), nil), []Target{inst}, "its record does not read (fail_on: ", false},
 		"a read that fails":   {read(nil, errors.New("registry down")), []Target{inst}, "its record does not read (registry down)", false},
 		"no installer":        {read([]byte(`{"fail_on":"high"}`), nil), nil, "the release's installer, which carries it, is not read", false},
 		"applied":             {read([]byte(`{"fail_on":"high"}`), nil), []Target{inst}, "", true},
 	} {
-		doc, note, err := GateOf(context.Background(), c.read, c.targets, false, "notes 1.0.0 (revision 1)", logf)
+		doc, note, err := GateOf(context.Background(), c.read, c.targets, false, "notes 1.0.0 (revision 1)", GateRecordSince, logf)
 		if err != nil || (doc != nil) != c.doc || c.note == "" && note != "" || !strings.HasPrefix(note, c.note) {
 			t.Errorf("%s: doc %s, note %q, err %v", what, doc, note, err)
 		}
+	}
+}
+
+// Why a release records no gate is the cause that holds for the Stowage that published it,
+// ordered by Stowage's own scheme: published before releases recorded their gate (a version
+// that a string comparison would order after 0.67.0 included), or its project declared none; a
+// version that does not read names both. --fail-on gate names the same cause.
+func TestNoGateCauseNamesTheCauseThatHolds(t *testing.T) {
+	t.Parallel()
+	for v, want := range map[string]string{
+		"0.66.0":        "published by Stowage 0.66.0, before releases recorded their gate",
+		"0.9.0":         "published by Stowage 0.9.0, before releases recorded their gate",
+		"0.67.0-rc.1":   "published by Stowage 0.67.0-rc.1, before releases recorded their gate",
+		"0.67.0":        "its project declared no audit gate (audit) when Stowage 0.67.0 published it",
+		"0.100.0":       "its project declared no audit gate (audit) when Stowage 0.100.0 published it",
+		"":              "its project declares no audit gate (audit), or a Stowage before 0.67.0 published it",
+		"not-a-version": "its project declares no audit gate (audit), or a Stowage before 0.67.0 published it",
+	} {
+		if got := NoGateCause(v); got != want {
+			t.Errorf("%q: %q, not %q", v, got, want)
+		}
+	}
+	d, err := name.NewDigest("r.example/acme/notes-installer@sha256:" + strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	none := func(context.Context, name.Digest) ([]byte, error) { return nil, nil }
+	_, _, err = GateOf(context.Background(), none, []Target{{Name: "installer", Digest: d}}, true, "notes 1.0.0 (revision 1)", "0.66.0", func(string, ...any) {})
+	if err == nil || err.Error() != "--fail-on gate: notes 1.0.0 (revision 1) records no audit gate: published by Stowage 0.66.0, before releases recorded their gate" {
+		t.Errorf("--fail-on gate: %v", err)
 	}
 }

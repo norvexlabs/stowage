@@ -184,8 +184,34 @@ grep -q '^notes 1.0.0 (revision 1, stable, ' "$WORK/audit.txt" && grep -Eq '^  [
 	grep -Eq '^(OK: nothing needs your attention\.|[0-9]+ findings? needs? your attention\.)$' "$WORK/audit.txt" || { cat "$WORK/audit.txt"; fail "the audit's report: its verdict first"; }
 [[ -d $D/.stowage-grype/cache ]] || fail "the scanner's database is not kept in the install"
 "${CTL[@]}" sbom export "$WORK/sbom" --dir "$D" >"$WORK/sbom.txt" 2>&1 || { cat "$WORK/sbom.txt"; fail "sbom export"; }
-jq -e '.version == "1.0.0" and (.artifacts | length) >= 7 and all(.artifacts[]; .error == null)' "$WORK/sbom/index.json" >/dev/null &&
+jq -e '.version == "1.0.0" and (.artifacts | length) >= 7 and all(.artifacts[]; .error == null and .vex_error == null)' "$WORK/sbom/index.json" >/dev/null &&
 	jq -e '.spdxVersion' "$WORK/sbom/api.spdx.json" >/dev/null || { cat "$WORK/sbom/index.json"; fail "the exported SBOMs"; }
+# Each VEX written beside its SBOM states, per Go package's purl, what grype and Trivy leave out.
+for v in $(jq -r '.artifacts[] | .vex // empty' "$WORK/sbom/index.json"); do
+	jq -e '.["@context"] == "https://openvex.dev/ns/v0.2.0" and (.statements | length) > 0 and
+		all(.statements[]; .status == "not_affected" and .justification == "vulnerable_code_not_present" and (.products[0]["@id"] | startswith("pkg:golang/")))' \
+		"$WORK/sbom/$v" >/dev/null || { cat "$WORK/sbom/$v"; fail "the exported VEX $v"; }
+done
+# grype (Stowage's pin), given an exported SBOM and its VEX, leaves out each Go finding the audit
+# says is not affected in every program of the artifact; the install's database, imported above.
+grype_img=$(sed -n 's/^\tGrype *= "\(.*\)"$/\1/p' "$REPO/internal/sbom/sbom.go")
+[[ -n $grype_img ]] || fail "grype's pin is not in internal/sbom/sbom.go"
+vexed=0
+while IFS='|' read -r name plat file vex; do
+	jq -r --arg n "$name" --arg p "$plat" '[.subjects[] | select(.name == $n and (.platform // "") == $p) | .findings[] | select(.type == "go-module")]
+		| group_by(.id)[] | select(all(.[]; .vex.status == "not_affected")) | .[0].id' "$WORK/audit.json" >"$WORK/vex-want.txt"
+	[[ -s $WORK/vex-want.txt ]] || continue
+	[[ -n $vex ]] || { cat "$WORK/vex-want.txt"; fail "no VEX exported for $name, whose findings above are not affected"; }
+	docker run --rm --user "$(id -u):$(id -g)" -e HOME=/db -e TMPDIR=/db/tmp -e GRYPE_DB_CACHE_DIR=/db/cache -e GRYPE_CHECK_FOR_APP_UPDATE=false \
+		-e GRYPE_DB_AUTO_UPDATE=false -e GRYPE_DB_VALIDATE_AGE=false --mount "type=bind,src=$D/.stowage-grype,dst=/db" \
+		--mount "type=bind,src=$WORK/sbom,dst=/in,readonly" "$grype_img" "sbom:/in/$file" --vex "/in/$vex" -o json >"$WORK/grype-vex.json" 2>"$WORK/grype-vex.log" ||
+		{ cat "$WORK/grype-vex.log"; fail "grype --vex on $name"; }
+	left=$(jq -r --rawfile w "$WORK/vex-want.txt" '($w | split("\n") | map(select(. != ""))) as $want
+		| [.matches[] | .vulnerability.id | select(. as $id | $want | index($id))] | unique | join(" ")' "$WORK/grype-vex.json")
+	[[ -z $left ]] || { cat "$WORK/sbom/$vex"; fail "grype --vex keeps $left in $name, which the audit says are not affected"; }
+	vexed=$((vexed + 1))
+done < <(jq -r '.artifacts[] | select(.file) | "\(.name)|\(.platform // "")|\(.file)|\(.vex // "")"' "$WORK/sbom/index.json")
+echo "grype --vex left out the not-affected findings of $vexed artifact(s)"
 
 step "the release's default profile: each container takes the host's own settings and open files"
 "${CTL[@]}" status --dir "$D" >"$WORK/status.txt" 2>&1 && grep -qx 'tune      default (release)' "$WORK/status.txt" ||

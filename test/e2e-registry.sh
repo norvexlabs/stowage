@@ -266,7 +266,7 @@ set -e
 if env -u STOWAGE_PUSH_TOKEN "${S[@]}" audit 1.0.0 --channel stable --revision 2 --db "$GRYPE_DB" --fail-on gate --all >"$WORK/gate-r2.txt" 2>"$WORK/gate-r2.log"; then
 	fail "--fail-on gate passed a release published past its gate"
 fi
-grep -qx "the release's audit gate: fails on negligible; published past it: e2e: accepted" "$WORK/gate-r2.txt" &&
+grep -qx "the release's audit gate, run now (--fail-on gate): refuses negligible, low, medium, high or critical findings; published past it: e2e: accepted; fails (exit 1)" "$WORK/gate-r2.txt" &&
 	grep -Eq '^[0-9]+ artifacts, vulnerabilities: ' "$WORK/gate-r2.txt" ||
 	{ cat "$WORK/gate-r2.txt" "$WORK/gate-r2.log"; fail "the audit --all does not print the recorded gate and every finding"; }
 # An allowance for each finding the gate refused (a disk's are its bundle's, under os), until a

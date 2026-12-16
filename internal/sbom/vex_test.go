@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -404,5 +408,146 @@ func TestNoStatementOfAModuleGovulncheckDidNotMatch(t *testing.T) {
 		if _, err := MakeVEX(vexSubject, "notes", []Judged{{Binary{Path: "/usr/bin/runc"}, []byte(bad)}}); err == nil {
 			t.Errorf("scan level %q taken", level)
 		}
+	}
+}
+
+// toolSBOM is an SPDX document of three Go packages: x/net in /usr/bin/a and /usr/bin/b (two
+// packages of one purl), stdlib in /usr/bin/a, and x/text found in no program.
+const toolSBOM = `{"spdxVersion":"SPDX-2.3",
+ "packages":[
+  {"SPDXID":"SPDXRef-Package-net-a","name":"golang.org/x/net","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:golang/golang.org/x/net@v0.1.0"}]},
+  {"SPDXID":"SPDXRef-Package-net-b","name":"golang.org/x/net","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:golang/golang.org/x/net@v0.1.0"}]},
+  {"SPDXID":"SPDXRef-Package-std","name":"stdlib","externalRefs":[{"referenceType":"cpe23Type","referenceLocator":"cpe:2.3:a:golang:go:1.24.1"},{"referenceType":"purl","referenceLocator":"pkg:golang/stdlib@1.24.1"}]},
+  {"SPDXID":"SPDXRef-Package-text","name":"golang.org/x/text","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:golang/golang.org/x/text@v0.3.0"}]},
+  {"SPDXID":"SPDXRef-Package-deb","name":"curl","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:deb/debian/curl@8"}]}],
+ "files":[{"SPDXID":"SPDXRef-File-a","fileName":"/usr/bin/a"},{"SPDXID":"SPDXRef-File-b","fileName":"/usr/bin/b"}],
+ "relationships":[
+  {"spdxElementId":"SPDXRef-Package-net-a","relatedSpdxElement":"SPDXRef-File-a","relationshipType":"OTHER","comment":"evident-by: indicates the package's existence is evident by the given file"},
+  {"spdxElementId":"SPDXRef-Package-net-b","relatedSpdxElement":"SPDXRef-File-b","relationshipType":"OTHER","comment":"evident-by: indicates the package's existence is evident by the given file"},
+  {"spdxElementId":"SPDXRef-Package-std","relatedSpdxElement":"SPDXRef-File-a","relationshipType":"OTHER","comment":"evident-by: indicates the package's existence is evident by the given file"}]}`
+
+// toolStatement is one statement of an attested VEX: vulnerability id (aliases), in the program
+// at path, of module@version.
+func toolStatement(id string, aliases []string, path, module, status string) vexStatement {
+	s := vexStatement{Vulnerability: vexVuln{Name: id, Aliases: aliases},
+		Products: []vexProduct{{ID: "pkg:oci/notes-api@sha256%3Aaa?repository_url=r.example%2Fnotes#" + path,
+			Subcomponents: []vexSubcom{{ID: "pkg:golang/" + module}}}}, Status: status}
+	if status == VEXNotAffected {
+		s.Justification = VEXCodeNotLinked
+	}
+	return s
+}
+
+// ToolVEX restates an artifact's VEX for grype and Trivy, which match a statement's product to a
+// package's purl: not affected only where every program the SBOM finds the purl in is said not
+// affected, the product the SBOM's own purl (stdlib's without the v the attested VEX gives it).
+func TestToolVEXSaysNotAffectedWhereEveryProgramIs(t *testing.T) {
+	t.Parallel()
+	attested := func(st ...vexStatement) []byte {
+		raw, err := json.Marshal(vexDoc{Context: vexContext, ID: "urn:x", Author: "notes", Timestamp: "2026-12-01T00:00:00Z", Version: 1, Tooling: "govulncheck v1", Statements: st})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	vex := attested(
+		// In both programs: restated, with its aliases.
+		toolStatement("GO-1", []string{"CVE-1"}, "usr/bin/a", "golang.org/x/net@v0.1.0", VEXNotAffected),
+		toolStatement("GO-1", []string{"CVE-1"}, "usr/bin/b", "golang.org/x/net@v0.1.0", VEXNotAffected),
+		// Affected in one: none.
+		toolStatement("GO-2", nil, "usr/bin/a", "golang.org/x/net@v0.1.0", VEXNotAffected),
+		toolStatement("GO-2", nil, "usr/bin/b", "golang.org/x/net@v0.1.0", VEXAffected),
+		// Said of one program alone: none.
+		toolStatement("GO-3", nil, "usr/bin/a", "golang.org/x/net@v0.1.0", VEXNotAffected),
+		// stdlib, the SBOM's purl.
+		toolStatement("GO-4", nil, "usr/bin/a", "stdlib@v1.24.1", VEXNotAffected),
+		// Not affected under its name, affected under an alias another statement names: none.
+		toolStatement("GO-6", []string{"CVE-6"}, "usr/bin/a", "stdlib@v1.24.1", VEXNotAffected),
+		toolStatement("GO-7", []string{"CVE-6"}, "usr/bin/a", "stdlib@v1.24.1", VEXAffected),
+		// A module the SBOM finds in no program: none.
+		toolStatement("GO-5", nil, "usr/bin/a", "golang.org/x/text@v0.3.0", VEXNotAffected),
+	)
+	out, err := ToolVEX([]byte(toolSBOM), vex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got vexDoc
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	for _, s := range got.Statements {
+		said = append(said, fmt.Sprintf("%s%v %s %s/%s %d", s.Vulnerability.Name, s.Vulnerability.Aliases, s.Products[0].ID, s.Status, s.Justification, len(s.Products[0].Subcomponents)))
+	}
+	want := []string{
+		"GO-1[CVE-1] pkg:golang/golang.org/x/net@v0.1.0 not_affected/vulnerable_code_not_present 0",
+		"GO-4[] pkg:golang/stdlib@1.24.1 not_affected/vulnerable_code_not_present 0",
+	}
+	if !slices.Equal(said, want) || got.Context != vexContext || got.Author != "notes" || got.Timestamp != "2026-12-01T00:00:00Z" || !strings.HasPrefix(got.ID, "urn:sha256:") {
+		t.Errorf("%s\nstatements %q, want %q", out, said, want)
+	}
+	// Nothing not affected: no document.
+	if out, err := ToolVEX([]byte(toolSBOM), attested(toolStatement("GO-2", nil, "usr/bin/b", "golang.org/x/net@v0.1.0", VEXAffected))); err != nil || out != nil {
+		t.Errorf("an affected statement alone: %s %v", out, err)
+	}
+	for what, bad := range map[string][]byte{"not JSON": []byte("{"), "another context": []byte(`{"@context":"https://openvex.dev/ns/v0.1.0"}`)} {
+		if _, err := ToolVEX([]byte(toolSBOM), bad); err == nil {
+			t.Errorf("%s: no error", what)
+		}
+	}
+}
+
+// An export writes each artifact's VEX, restated, beside its SBOM, and names it in the index; a
+// VEX that does not read is named there, and fails the export once the rest is written.
+func TestExportWritesTheVEX(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ref := func(s, h string) name.Digest {
+		d, err := name.NewDigest("r.example/p/notes-" + s + "@sha256:" + strings.Repeat(h, 64))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	targets := []Target{{Name: "api", Digest: ref("api", "a")}, {Name: "web", Digest: ref("web", "b")}, {Name: "db", Digest: ref("db", "c")},
+		{Name: "installer", Digest: ref("installer", "d"), Platform: "linux/arm64"}}
+	read := func(context.Context, name.Digest) ([]byte, error) { return []byte(toolSBOM), nil }
+	doc, err := json.Marshal(vexDoc{Context: vexContext, Statements: []vexStatement{toolStatement("GO-4", nil, "usr/bin/a", "stdlib@v1.24.1", VEXNotAffected)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vex := func(_ context.Context, d name.Digest) ([]byte, error) {
+		switch d.DigestStr()[7] {
+		case 'b':
+			return []byte("{"), nil
+		case 'c':
+			return nil, nil
+		}
+		return doc, nil
+	}
+	dir := t.TempDir()
+	// An earlier export's VEX of an artifact that now carries none is gone.
+	if err := os.WriteFile(filepath.Join(dir, "db.openvex.json"), []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := Export(ctx, read, vex, targets, dir, Index{})
+	if err == nil || !strings.Contains(err.Error(), "web's VEX") {
+		t.Errorf("an unread VEX: %v", err)
+	}
+	a, w, d, i := idx.Artifacts[0], idx.Artifacts[1], idx.Artifacts[2], idx.Artifacts[3]
+	if a.VEX != "api.openvex.json" || w.VEX != "" || w.VEXError == "" || w.File != "web.spdx.json" || d.VEX != "" || d.VEXError != "" || i.VEX != "installer/linux-arm64.openvex.json" {
+		t.Errorf("%+v", idx.Artifacts)
+	}
+	for _, f := range []string{"api.openvex.json", "installer/linux-arm64.openvex.json"} {
+		if raw, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f))); err != nil || !strings.Contains(string(raw), `"@id": "pkg:golang/stdlib@1.24.1"`) {
+			t.Errorf("%s: %s %v", f, raw, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "db.openvex.json")); !os.IsNotExist(err) {
+		t.Errorf("an artifact without a VEX has a file: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, IndexFile))
+	if err != nil || !strings.Contains(string(raw), `"vex": "api.openvex.json"`) || !strings.Contains(string(raw), `"vex_error": "the VEX: `) {
+		t.Errorf("the index: %s %v", raw, err)
 	}
 }
