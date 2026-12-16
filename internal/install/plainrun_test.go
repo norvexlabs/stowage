@@ -41,7 +41,16 @@ func TestPlainTuneReportIsUnchanged(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	dockerInfo(e.docker, `27.3.1|Ubuntu 24.04 LTS|["name=apparmor","name=seccomp,profile=builtin"]`)
-	in := e.installer(func(o *Options) { o.Tune = fakeTune(tuneRoot(t), 0) })
+	root := tuneRoot(t)
+	// The host's CPUs come from its online list, else from the machine running the test: pinned,
+	// so the report is the same on every machine.
+	if err := os.MkdirAll(filepath.Join(root, "sys/devices/system/cpu"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sys/devices/system/cpu/online"), []byte("0-23\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := e.installer(func(o *Options) { o.Tune = fakeTune(root, 0) })
 	if err := in.Tune(context.Background(), TuneOptions{}); err != nil {
 		t.Fatal(err)
 	}
