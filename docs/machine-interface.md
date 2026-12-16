@@ -459,8 +459,9 @@ real `describe --json`, of [examples/full](../examples/full), is
   answers, it names that installer, run in this one's place with the same arguments). `fix` is
   chosen for the shape that refused, and is absent when no advice holds there (on the VM, see
   "Exit status and `--json` on the VM" in [vm.md](vm.md)): the run is still refused, exit 3. `absent` (`true`, left
-  out otherwise) says the refusal is that no install is there: no `.env` in the `--dir` on
-  Docker, no helm release in the namespace on Kubernetes (`k8s upgrade`, `--version` too, and `k8s
+  out otherwise) says the refusal is that no install is there: no install's `.env` in the
+  `--dir` on Docker (none, or one without `STOWAGE_NAME`, which the installer did not write: see
+  "What makes a directory an install" in [installer](installer.md)), no helm release in the namespace on Kubernetes (`k8s upgrade`, `--version` too, and `k8s
   rollback`; never `k8s uninstall`, whose "nothing to uninstall" does not tell what helm keeps of a
   release — read `k8s status --json`) — never an install of another project or a release not from
   Stowage's chart. On the VM, a verb that needs the install, run before the first install (`ps`,

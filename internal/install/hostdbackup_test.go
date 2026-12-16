@@ -893,7 +893,7 @@ func TestTheTimersRunFailsOnAnUnreadableInstall(t *testing.T) {
 	t.Parallel()
 	_, d, _, key := backupVM(t)
 	configure(t, d, validConfig(key))
-	if err := os.WriteFile(filepath.Join(d.O.Dir, envName), []byte("not an env line\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(d.O.Dir, envName), []byte("STOWAGE_NAME='notes'\nnot an env line\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var e errOf

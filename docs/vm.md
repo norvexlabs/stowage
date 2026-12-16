@@ -66,7 +66,8 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
 
 - The VM audits nothing itself, and holds no scanner: an operator audits its release, or
   exports its SBOMs, from their own machine (`<short>-stow audit --version V`, see the Docker
-  shape), by the version `status` names.
+  shape; `audit --os --version V` for the VM's OS, the OS bundle and its disks, which `audit`
+  leaves out), by the version `status` names.
 - `install` is the Docker shape's first install (the same flags, form, checks and refusals) from
   the preloaded images, asking the inputs of the `kairos` shape (`inputs[].shapes`); its re-run
   is the Docker shape's too, moving between TLS modes and taking a new certificate (`--tls`,

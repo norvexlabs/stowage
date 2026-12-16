@@ -49,7 +49,7 @@ func localHostKeyInstaller(t *testing.T, host *hostKeyHost) *Installer {
 	t.Helper()
 	r, _ := testInstallerWith(t, "1.0.0", nil)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, envName), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, envName), []byte("STOWAGE_NAME='notes'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return &Installer{R: r, O: Options{Dir: dir, Cos: t.TempDir(), Host: host, Euid: func() int { return 0 }, Hostname: func() (string, error) { return "notes-1", nil }}}

@@ -180,7 +180,8 @@ scanner_fresh "$REG/notes"
 [[ $(jq -r .version "$WORK/audit.json") == 1.0.0 && $(jq '[.subjects[] | select(.error)] | length' "$WORK/audit.json") == 0 && $(jq '.subjects | length' "$WORK/audit.json") -ge 7 ]] ||
 	{ cat "$WORK/audit.json"; fail "not every artifact of 1.0.0 was audited"; }
 "${CTL[@]}" audit --dir "$D" --db "$GRYPE_DB" >"$WORK/audit.txt" 2>&1 || { cat "$WORK/audit.txt"; fail "audit, printed"; }
-grep -q '^notes 1.0.0 (revision 1, stable, ' "$WORK/audit.txt" && grep -q ' artifacts, vulnerabilities: ' "$WORK/audit.txt" || { cat "$WORK/audit.txt"; fail "the audit's report"; }
+grep -q '^notes 1.0.0 (revision 1, stable, ' "$WORK/audit.txt" && grep -Eq '^  [0-9]+ artifacts audited' "$WORK/audit.txt" &&
+	grep -Eq '^(OK: nothing needs your attention\.|[0-9]+ findings? needs? your attention\.)$' "$WORK/audit.txt" || { cat "$WORK/audit.txt"; fail "the audit's report: its verdict first"; }
 [[ -d $D/.stowage-grype/cache ]] || fail "the scanner's database is not kept in the install"
 "${CTL[@]}" sbom export "$WORK/sbom" --dir "$D" >"$WORK/sbom.txt" 2>&1 || { cat "$WORK/sbom.txt"; fail "sbom export"; }
 jq -e '.version == "1.0.0" and (.artifacts | length) >= 7 and all(.artifacts[]; .error == null)' "$WORK/sbom/index.json" >/dev/null &&

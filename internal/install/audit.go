@@ -35,6 +35,9 @@ type AuditOptions struct {
 	DB       string
 	// Gate (--fail-on gate): the release must carry its gate record, read before any scan.
 	Gate bool
+	// OS (--os): the audit reads the VM's OS alone (the OS bundle and its disks), which it leaves
+	// out otherwise; refused on a release that carries none.
+	OS bool
 }
 
 // auditCache is the directory, in the install's, that keeps the scanner's database from one audit
@@ -51,6 +54,9 @@ type auditSource struct {
 	c       *registry.Client
 	trust   *sigverify.Verifier
 	offline bool
+	// gateNote is why the release's gate record is not read, when withInstaller found no
+	// installer to read it from (sbom.Report's GateNote).
+	gateNote string
 }
 
 // auditRelease is the release an audit or an export reads. In a directory holding this project's
@@ -140,6 +146,7 @@ func (in *Installer) withInstaller(ctx context.Context, src *auditSource, gate b
 			return fmt.Errorf("--fail-on gate: %w", err)
 		}
 		in.O.logf("%v: the installer is not audited, and no gate record is read", err)
+		src.gateNote = fmt.Sprintf("the installer, which carries its record, is not read (%v)", err)
 		return nil
 	}
 	own := *m
@@ -208,19 +215,51 @@ func attestedVEX(c *registry.Client, trust *sigverify.Verifier) sbom.AttestedVEX
 	}
 }
 
-// carried are the release's artifacts that carry an SBOM, less an optional one (the OS bundle, a
-// disk) a mirror does not hold: a mirror carries only the shapes and the disk formats its export
-// named, and what it left out is logged, not read. Any other artifact, and every one in the
-// project's own registry, is read, its error reported, whether or not it is there.
-func (in *Installer) carried(ctx context.Context, src *auditSource) ([]sbom.Target, error) {
+// releaseTargets are the release's artifacts that carry an SBOM, each image of the installer's
+// index with its own (an operator's machine runs one).
+func releaseTargets(ctx context.Context, src *auditSource) ([]sbom.Target, error) {
 	targets, err := sbom.Targets(src.prefix, src.m.Name, src.m.Artifacts)
 	if err != nil {
 		return nil, err
 	}
-	// Each image of the installer's index carries its own: an operator's machine runs one.
-	targets = sbom.WithEntries(ctx, targets, sbom.RegistryEntries(src.c))
+	return sbom.WithEntries(ctx, targets, sbom.RegistryEntries(src.c)), nil
+}
+
+// mirror reports whether src reads a mirror, which may carry part of the release, rather than
+// the project's own registry, which holds all of it.
+func (in *Installer) mirror(src *auditSource) bool {
+	return src.prefix != strings.TrimSuffix(in.R.Spec.Registry.Prefix, "/")
+}
+
+// holdsOS reports whether src's registry holds the VM's OS among targets: the project's own
+// registry holds the whole release; a mirror holds it when its export carried the kairos shape
+// (any of the OS bundle and its disks), which `audit --os` then reads there. It decides a note
+// alone: a registry that does not answer is logged and read as holding none, never failing the
+// audit it ends.
+func (in *Installer) holdsOS(ctx context.Context, src *auditSource, targets []sbom.Target) bool {
+	if !in.mirror(src) {
+		return true
+	}
+	for _, t := range sbom.Scoped(targets, true) {
+		d, err := src.c.Head(ctx, t.Digest)
+		if err != nil {
+			in.O.logf("whether %s holds the VM's OS is not known (%v): the audit does not say it left it out", src.prefix, err)
+			return false
+		}
+		if d != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// carried are targets less an optional one (the OS bundle, a disk) a mirror does not hold: a
+// mirror carries only the shapes and the disk formats its export named, and what it left out is
+// logged, not read. Any other artifact, and every one in the project's own registry, is read, its
+// error reported, whether or not it is there.
+func (in *Installer) carried(ctx context.Context, src *auditSource, targets []sbom.Target) ([]sbom.Target, error) {
 	// The project's own registry holds the whole release: one missing there is reported.
-	mirror := src.prefix != strings.TrimSuffix(in.R.Spec.Registry.Prefix, "/")
+	mirror := in.mirror(src)
 	var out []sbom.Target
 	for _, t := range targets {
 		if t.Optional && mirror {
@@ -258,11 +297,23 @@ func (in *Installer) Audit(ctx context.Context, o AuditOptions) (*sbom.Report, e
 	if m.Artifacts.Images[sbom.Key] == "" {
 		return nil, fmt.Errorf("%s %s (revision %d) carries no scanner: a release shipped before audit existed has no SBOM", m.Name, m.ProjectVersion, m.Revision)
 	}
-	targets, err := in.carried(ctx, src)
+	all, err := releaseTargets(ctx, src)
 	if err != nil {
 		return nil, err
 	}
-	gate, err := sbom.GateOf(ctx, attestedGate(src.c, src.trust), targets, o.Gate, fmt.Sprintf("%s %s (revision %d)", m.Name, m.ProjectVersion, m.Revision), in.O.logf)
+	release := fmt.Sprintf("%s %s (revision %d)", m.Name, m.ProjectVersion, m.Revision)
+	if o.OS && !sbom.HasOS(all) {
+		no := &sbom.NoOSError{Release: release}
+		return nil, Refused{Reason: no.Error(), Fix: no.Fix(), cause: no}
+	}
+	targets, err := in.carried(ctx, src, sbom.Scoped(all, o.OS))
+	if err != nil {
+		return nil, err
+	}
+	if o.OS && len(targets) == 0 {
+		return nil, refuse("audit the VM's OS from the release's own registry, or a mirror exported with the kairos shape", "--os: %s holds none of %s's VM OS (its export left the kairos shape out)", src.prefix, release)
+	}
+	gate, note, err := sbom.GateOf(ctx, attestedGate(src.c, src.trust), all, o.Gate, release, in.O.logf)
 	if ng, ok := errors.AsType[*sbom.NoGateError](err); ok {
 		return nil, Refused{Reason: ng.Error(), Fix: ng.Fix(), cause: err}
 	}
@@ -287,6 +338,10 @@ func (in *Installer) Audit(ctx context.Context, o AuditOptions) (*sbom.Report, e
 		return nil, err
 	}
 	rep.Project, rep.Version, rep.Revision, rep.Channel, rep.Tag = m.Name, m.ProjectVersion, m.Revision, m.Channel, m.Tag
+	rep.OS, rep.GateNote = o.OS, cmp.Or(src.gateNote, note)
+	if !o.OS && sbom.HasOS(all) {
+		rep.OSLeftOut = in.holdsOS(ctx, src, all)
+	}
 	if gate != nil {
 		if err := sbom.ApplyGate(&rep, gate, time.Now()); err != nil {
 			return nil, err
@@ -303,7 +358,11 @@ func (in *Installer) ExportSBOMs(ctx context.Context, o AuditOptions, dir string
 		return sbom.Index{}, err
 	}
 	m := src.m
-	targets, err := in.carried(ctx, src)
+	all, err := releaseTargets(ctx, src)
+	if err != nil {
+		return sbom.Index{}, err
+	}
+	targets, err := in.carried(ctx, src, all)
 	if err != nil {
 		return sbom.Index{}, err
 	}
@@ -452,7 +511,7 @@ func releaseFlags(c *cobra.Command, f *AuditOptions, o *Options) {
 func auditCommand(in *Installer, o *Options, prepare func() error, dirFlag func(*cobra.Command), stdout io.Writer) *cobra.Command {
 	var f AuditOptions
 	var failOn string
-	var asJSON bool
+	var asJSON, all bool
 	c := &cobra.Command{
 		Use:   "audit",
 		Short: "Check a release's SBOMs are attested by a trusted key and scan them for known vulnerabilities",
@@ -473,25 +532,33 @@ func auditCommand(in *Installer, o *Options, prepare func() error, dirFlag func(
 			if err != nil {
 				return err
 			}
-			if asJSON {
+			verdict := rep.Verdict(min, on)
+			if f.Gate {
+				verdict = rep.GateVerdict()
+			}
+			rep.SetFails(verdict)
+			switch {
+			case asJSON:
 				err = rep.JSON(stdout)
-			} else {
+			case all:
+				err = rep.PrintAll(stdout)
+			default:
 				err = rep.Print(stdout)
 			}
 			if err != nil {
 				return err
 			}
-			if f.Gate {
-				return rep.GateVerdict()
-			}
-			return rep.Verdict(min, on)
+			return verdict
 		},
 	}
 	releaseFlags(c, &f, o)
 	c.Flags().StringVar(&f.DB, "db", "", "a grype database archive to scan with (grype's listing has them), for a host that does not reach grype's servers")
 	c.Flags().StringVar(&failOn, "fail-on", "none", "exit non-zero on a vulnerability at or above this severity: none, negligible, low, medium, high, critical; or gate: where the release's audit gate, run now, refuses (its level, fixable findings alone when it counts those)")
 	c.Flags().BoolVar(&o.Offline, "offline", false, "the images are loaded: take the scanner loaded by tag and pull no image (the SBOMs are still read from the registry)")
+	c.Flags().BoolVar(&all, "all", false, "print every finding, each advisory in each file, not the verdict and what needs attention alone")
+	c.Flags().BoolVar(&f.OS, "os", false, "audit the VM's OS alone (the OS bundle and its disks), which the audit leaves out without it")
 	c.Flags().BoolVar(&asJSON, "json", false, "machine-readable output")
+	c.MarkFlagsMutuallyExclusive("all", "json")
 	dirFlag(c)
 	return c
 }

@@ -1710,8 +1710,9 @@ func TestASignedProjectAttestsEachImagesSBOM(t *testing.T) {
 	}
 }
 
-// An audit scans the SBOM of every artifact that carries one; an artifact whose SBOM is gone is
-// reported as not audited, never left out; a project that does not sign has none to audit.
+// An audit scans the SBOM of every artifact that carries one but the VM's OS, which --os scans
+// alone; an artifact whose SBOM is gone is reported as not audited, never left out; a project that
+// does not sign has none to audit.
 func TestAuditScansEachAttestedSBOM(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -1727,14 +1728,21 @@ func TestAuditScansEachAttestedSBOM(t *testing.T) {
 	}
 	p, _ := e.publisher()
 	s := sbom.Scanner{Docker: docker, Image: "grype", Cache: t.TempDir()}
-	rep, err := p.Audit(context.Background(), "stable", "", 1, s, false)
+	rep, err := p.Audit(context.Background(), "stable", "", 1, s, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The installer's images other than the target's are subjects of their own; the index carries
 	// the target's.
-	want := len(r.Manifest.Artifacts.Images) + 2 + len(installerbin.Platforms) - 1 + len(r.Manifest.Artifacts.Disks)
+	osWant := 1 + len(r.Manifest.Artifacts.Disks)
+	want := len(r.Manifest.Artifacts.Images) + 1 + len(installerbin.Platforms) - 1
 	eq(t, "subjects", len(rep.Subjects), want)
+	eq(t, "the VM's OS left out, said", rep.OSLeftOut && !rep.OS, true)
+	for _, s := range rep.Subjects {
+		if s.Name == "os" || strings.HasPrefix(s.Name, "disk-") {
+			t.Errorf("the VM's OS audited without --os: %s", s.Name)
+		}
+	}
 	images := e.installerImages(r.Manifest.Artifacts.Installer)
 	var platforms []string
 	for _, s := range rep.Subjects {
@@ -1746,12 +1754,12 @@ func TestAuditScansEachAttestedSBOM(t *testing.T) {
 		}
 	}
 	eq(t, "the installer's subjects", strings.Join(platforms, " "), " linux/arm64 darwin/amd64 darwin/arm64")
-	eq(t, "scanned (a disk's SBOM is its bundle's: scanned once)", len(scanned), want-len(r.Manifest.Artifacts.Disks))
+	eq(t, "scanned", len(scanned), want)
 	eq(t, "the release", rep.Tag, r.Manifest.Tag)
 	eq(t, "the database's build", rep.DBBuilt, "b")
 	out := t.TempDir()
 	idx, err := p.ExportSBOMs(context.Background(), "stable", "", 1, out)
-	if err != nil || len(idx.Artifacts) != want {
+	if err != nil || len(idx.Artifacts) != want+osWant {
 		t.Fatalf("export: %v %+v", err, idx)
 	}
 	if raw, err := os.ReadFile(filepath.Join(out, "installer.spdx.json")); err != nil || !strings.Contains(string(raw), images[installerbin.Target]) {
@@ -1766,8 +1774,16 @@ func TestAuditScansEachAttestedSBOM(t *testing.T) {
 	if err := rep.Verdict(sbom.Critical, true); err != nil {
 		t.Errorf("--fail-on critical: %v", err)
 	}
+	scanned = nil
+	rep, err = p.Audit(context.Background(), "stable", "", 1, s, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "--os: the OS bundle and its disks", len(rep.Subjects), osWant)
+	eq(t, "--os scanned (a disk's SBOM is its bundle's: scanned once)", len(scanned), 1)
+	eq(t, "--os said", rep.OS && !rep.OSLeftOut, true)
 	delete(e.signer.atts, e.host+"/acme/notes/notes-os@"+r.Manifest.Artifacts.OS)
-	rep, err = p.Audit(context.Background(), "stable", "", 1, s, false)
+	rep, err = p.Audit(context.Background(), "stable", "", 1, s, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1786,7 +1802,7 @@ func TestAuditScansEachAttestedSBOM(t *testing.T) {
 	u := newEnv(t)
 	u.mustShip("stable", 1)
 	up, _ := u.publisher()
-	if _, err := up.Audit(context.Background(), "stable", "", 1, s, false); err == nil || !strings.Contains(err.Error(), "signs no release") {
+	if _, err := up.Audit(context.Background(), "stable", "", 1, s, false, false); err == nil || !strings.Contains(err.Error(), "signs no release") {
 		t.Errorf("an unsigned project: %v", err)
 	}
 }

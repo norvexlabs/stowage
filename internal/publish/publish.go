@@ -476,7 +476,7 @@ func (p *Publisher) auditGate(ctx context.Context, m *release.Manifest, policy *
 		return p.letThrough(ctx, tag, all, *policy, "")
 	}
 	if p.Log != nil {
-		_ = rep.Print(p.Log)
+		_ = rep.PrintAll(p.Log)
 	}
 	where := "no channel moves to it"
 	recorded := ""

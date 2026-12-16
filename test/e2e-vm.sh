@@ -651,14 +651,20 @@ step_seed() {
 }
 
 step_audit() {
-	step "audit off the VM: the operator's notes-stow reads the VM's release's SBOMs from the mirror, by its version alone, and scans them"
+	step "audit off the VM: the operator's notes-stow reads the VM's release's SBOMs from the mirror, by its version alone, and scans them; --os the VM's OS alone"
 	grype_db
 	scanner_fresh "$SITE"
-	DOCKER_CONFIG=$MIRROR_CONFIG "$CTL" audit --version 1.0.0 --channel beta --registry "$SITE" --registry-ca "$MIRROR_CA" --db "$GRYPE_DB" --json >"$WORK/audit.json" 2>"$WORK/audit.log" ||
-		{ cat "$WORK/audit.log" "$WORK/audit.json"; fail "audit of the VM's release"; }
-	[[ $(jq '[.subjects[] | select(.error)] | length' "$WORK/audit.json") == 0 && $(jq '[.subjects[] | select(.name == "os" or .name == "disk-qcow2")] | length' "$WORK/audit.json") == 2 ]] ||
-		{ cat "$WORK/audit.json"; fail "not every artifact of the VM's release was audited"; }
-	grep -q "pulling $SITE/notes-audit@" "$WORK/audit.log" || { cat "$WORK/audit.log"; fail "the scanner was not pulled from the mirror"; }
+	DOCKER_CONFIG=$MIRROR_CONFIG "$CTL" audit --version 1.0.0 --channel beta --registry "$SITE" --registry-ca "$MIRROR_CA" --db "$GRYPE_DB" --json >"$WORK/audit-run.json" 2>"$WORK/audit-run.log" ||
+		{ cat "$WORK/audit-run.log" "$WORK/audit-run.json"; fail "audit of the VM's release"; }
+	[[ $(jq '[.subjects[] | select(.error)] | length' "$WORK/audit-run.json") == 0 && $(jq '[.subjects[] | select(.name == "os" or (.name | startswith("disk-")))] | length' "$WORK/audit-run.json") == 0 &&
+		$(jq '[.subjects[] | select(.name == "installer")] | length' "$WORK/audit-run.json") -ge 1 ]] ||
+		{ cat "$WORK/audit-run.json"; fail "the audit without --os read the VM's OS, or not every other artifact"; }
+	grep -q "pulling $SITE/notes-audit@" "$WORK/audit-run.log" || { cat "$WORK/audit-run.log"; fail "the scanner was not pulled from the mirror"; }
+	DOCKER_CONFIG=$MIRROR_CONFIG "$CTL" audit --os --version 1.0.0 --channel beta --registry "$SITE" --registry-ca "$MIRROR_CA" --db "$GRYPE_DB" --json >"$WORK/audit.json" 2>"$WORK/audit.log" ||
+		{ cat "$WORK/audit.log" "$WORK/audit.json"; fail "audit --os of the VM's release"; }
+	[[ $(jq '[.subjects[] | select(.error)] | length' "$WORK/audit.json") == 0 && $(jq '[.subjects[] | select(.name == "os" or .name == "disk-qcow2")] | length' "$WORK/audit.json") == 2 &&
+		$(jq '.subjects | length' "$WORK/audit.json") == 2 ]] ||
+		{ cat "$WORK/audit.json"; fail "audit --os did not read the VM's OS alone"; }
 	# The mirror carries the qcow2 disk alone: the raw one is left out, not failed.
 	grep -q "^disk-raw sha256:[0-9a-f]* is not in $SITE (a mirror carries the shapes and the disk formats its export named): not read$" "$WORK/audit.log" ||
 		{ cat "$WORK/audit.log"; fail "the raw disk the mirror lacks was not left out"; }

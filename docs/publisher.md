@@ -52,7 +52,7 @@ stowage -C <project> plan [--revision N] [--channel C] [--json]   # build graph 
 stowage -C <project> lock [--update]                  # pin this stowage in stowage.lock
 stowage -C <project> ship [--channel C] [--revision N] [--disks] [--audit-db FILE] [--audit-override REASON] [--json]   # build what changed, push, audit, move the pointer
 stowage -C <project> verify [<version>] [--channel C] [--revision N] [--json]
-stowage -C <project> audit [<version>] [--channel C] [--revision N] [--db FILE] [--fail-on S|gate] [--json]   # the release's SBOMs, scanned
+stowage -C <project> audit [<version>] [--channel C] [--revision N] [--db FILE] [--fail-on S|gate] [--os] [--all | --json]   # the release's SBOMs, scanned: the verdict first
 stowage -C <project> sbom export [<version>] DIR [--channel C] [--revision N]   # the release's SBOMs, verified, as files
 stowage -C <project> promote <version> --from C --to C [--revision N] [--audit-db FILE] [--audit-override REASON] [--json]
 stowage -C <project> yank <version> --reason TEXT [--channel C] [--revision N]
@@ -90,10 +90,46 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   has none of, one this `stowage` does not make included). A retired tag counts as absent. With a
   version, it checks that release.
 - `audit` (a project that signs) checks the release as `verify` does, then reads the SBOM each
-  of its images, its installer and its OS bundle carries, attested by a key of
+  of its images and its installer carries — not the VM's OS (the OS bundle and its disks), which
+  only a VM runs: `--os` reads the VM's OS alone, and is refused, exit 3, on a release without one
+  (`--os: <project> <version> (revision N) carries no VM OS: its project ships no kairos shape`,
+  fix `leave out --os: the audit without it reads every other artifact`) — attested by a key of
   `signing.public_keys` (with the pull account alone), and scans each with grype
   (`docker.io/anchore/grype:v0.122.1`, its linux/amd64 image pinned by digest, on the local
-  engine, as the publisher's user). It prints the vulnerabilities by severity, highest first (the artifact, the CVE, the
+  engine, as the publisher's user). `--fail-on`, the exit status and `--json` hold what was read
+  alone: a finding of the VM's OS counts only under `--os`.
+
+  **The default print is a verdict**, for a person: the release (`<project> <version> (revision
+  N, <channel>, <tag>)[, the VM's OS], vulnerability database built <date>`), then `OK: nothing
+  needs your attention.` or `<N> finding(s) [and <M> artifact(s) not audited] need(s) your
+  attention.` — a run `--fail-on` fails never reads OK: it says `Nothing is fixable at high or
+  critical, and every artifact was audited.` instead, and any failing run adds `This audit fails
+  (exit 1): <why>.` (the `--fail-on` verdict) —, then the artifacts audited and each distinct finding counted once (a finding in a
+  bundle and its disks, or a module in two binaries, is one), in the first standing that holds:
+  `not affected` (the artifact's VEX says the vulnerable code is not linked), `accepted by the
+  release's gate` (with the earliest date an acceptance ends), `fixable, high or critical` (a
+  published version fixes it: these need attention), `fixable, lower severity`, `no fix coming,
+  its maintainer declines one`, `no fix published yet` (with the package found most, `mostly <package> in
+  <artifact> (<count>)`); each count split by severity, `not rated yet` for a finding grype rates
+  `unknown`. A finding in several artifacts counts at its heaviest standing (fixable high, fixable
+  lower, no fix yet, won't fix, accepted, not affected). Then the release's gate: `the release's audit
+  gate: fails on …` when its record is applied, else `the release's audit gate is not applied:
+  <why>; nothing is accepted` (the release records none, its record does not read, or the
+  installer carrying it was not read); `the VM's OS (the OS bundle and its disks) is not audited
+  here: audit --os audits it` when the release carries one. Under `Needs your attention:` come the
+  artifacts not audited (`<artifact>: not audited: <why>`) and one line per package version
+  needing attention, the most severe first: `<package> <version> (<type>) in <artifacts>: <N>
+  advisories (<counts>), <fix>. Owner: <who>`, the fix `fixed when built with <module> <versions>`
+  (a Go module; `Go <versions>` for Go's standard library) or `a fix exists upstream
+  (<versions>)` — `<version> or <version>` when either fixes every advisory (one per branch), and
+  `<versions> (<advisories>), <versions> (<advisories>)` when its advisories need different ones,
+  each of them needed —, the owner `Stowage` (the artifacts it builds, below), `the project` (its own
+  images) or `the VM's OS` (its base, the project's `shapes.kairos` pins, or the packages Stowage's
+  OS bundle adds). It ends `Every finding, each advisory in each file: audit --all.` when any
+  was found.
+
+  `--all` prints every finding instead (not with `--json`), with the same notes (the gate record
+  not applied, the VM's OS left out), by severity, highest first (the artifact, the CVE, the
   package and version, its type, `in <file>` — the file the SBOM says the package was found in,
   where it says (a Go module's binary) — and its fix: `fixed in <versions>`, `no fix yet` (none
   published, or the database does not say) or `won't fix` (its maintainer declines one)), then
@@ -119,7 +155,7 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   image's, absent otherwise; an allowance's `artifact: installer` covers every one), `owner` being who fixes the artifact's findings: `stowage` for what Stowage
   supplies (the images `front`, `backup`, `chown` and `audit`, built from its recipes, and the
   installer), `project` for the rest: the project's own images, and the OS bundle and its disks,
-  whose contents its `shapes.kairos` pins (`base`, `kairos_init`) decide. The printed summary splits the counts the same
+  whose contents its `shapes.kairos` pins (`base`, `kairos_init`) decide. `--all`'s summary splits the counts the same
   way, each side's into `fixable` (a published version fixes it), `no fix yet`, `won't fix` and
   `not affected (code not linked)` (the VEX says so; the first three leave those out):
   `  the project's: fixable 1 critical; no fix yet none; won't fix 3 low; not affected (code not linked) 35 high` /
@@ -133,14 +169,16 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   <date>: <reason>` (`accepted: {reason, expires}` in `--json`); one the VEX says is not affected
   is never marked. A marked finding still counts in the total and for `--fail-on <severity>`,
   which is the operator's own level, whatever the publisher accepted; `--fail-on gate` alone
-  leaves it out, as the gate did. The report opens with `the release's audit gate: fails on
+  leaves it out, as the gate did. `--all` opens with `the release's audit gate: fails on
   <level>[, fixable findings only][; published past it: <reason>]` (`gate: {fail_on,
   fixable_only, override, expired}` in `--json`), the total ends `; of which the release's gate
   accepted: <counts>`, each side's summary `; of which the release's gate accepted <counts>`, and
   an allowance of it expired since that matches a finding is
   printed `the release's gate accepted <id> in <artifact> … until <date>: expired, its findings
   count` (and listed in `gate.expired`): that finding counts again. A record that does not read
-  is logged (`the audit gate's record of <release>: …: its findings are judged without it`). It
+  is logged (`the audit gate's record of <release>: …: its findings are judged without it`) and
+  said in the default print's verdict; the gate record, when the release carries one, is applied
+  whatever `--fail-on` (it only marks findings: `--fail-on gate` alone judges by it). It
   exits 1 when an artifact is not audited, and with `--fail-on
   negligible|low|medium|high|critical` (default `none`) when a vulnerability is at or above that
   severity. `--fail-on gate` takes the level and `fixable_only` from the record: it exits 1 where

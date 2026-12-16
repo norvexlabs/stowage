@@ -247,7 +247,7 @@ func TestTheVMsProfile(t *testing.T) {
 	var stderr bytes.Buffer
 	record := filepath.Join(root, tune.BootProfileFile)
 	// No boot of this Stowage tuned the VM yet: its next boot does.
-	write(envPath, TuneProfileVar+"='network'\n"+HTTPSPortVar+"='15443'\n")
+	write(envPath, "STOWAGE_NAME='notes'\n"+TuneProfileVar+"='network'\n"+HTTPSPortVar+"='15443'\n")
 	in.retune(context.Background(), sys, &stderr)
 	if stderr.Len() != 0 {
 		t.Errorf("no boot record: %s", stderr.String())
@@ -274,12 +274,12 @@ func TestTheVMsProfile(t *testing.T) {
 		t.Errorf("no change: %s", stderr.String())
 	}
 	// The network profile kept, the front's port changed: reserved at once.
-	write(envPath, TuneProfileVar+"='network'\n"+HTTPSPortVar+"='16443'\n")
+	write(envPath, "STOWAGE_NAME='notes'\n"+TuneProfileVar+"='network'\n"+HTTPSPortVar+"='16443'\n")
 	in.retune(context.Background(), sys, &stderr)
 	if raw, _ := os.ReadFile(reserved); !strings.Contains(string(raw), "16443") || !strings.Contains(stderr.String(), "tuned by the network profile") {
 		t.Errorf("a changed port not reserved: %q %s", raw, stderr.String())
 	}
-	write(envPath, TuneProfileVar+"='default'\n")
+	write(envPath, "STOWAGE_NAME='notes'\n"+TuneProfileVar+"='default'\n")
 	write(budget, "1\n")
 	stderr.Reset()
 	in.retune(context.Background(), sys, &stderr)
@@ -291,7 +291,7 @@ func TestTheVMsProfile(t *testing.T) {
 	}
 	// A tuning that fails is a note: the install is done.
 	write(record, "default\n")
-	write(envPath, TuneProfileVar+"='network'\n")
+	write(envPath, "STOWAGE_NAME='notes'\n"+TuneProfileVar+"='network'\n")
 	e.log.Reset()
 	in.retune(context.Background(), fakeTune(root, 1000), &stderr)
 	if !strings.Contains(e.log.String(), "note: tuning the VM now failed") {
@@ -374,7 +374,7 @@ func TestAReportSaysTheRecordDoesNotRead(t *testing.T) {
 	if err := os.MkdirAll(e.dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(e.dir, envName), []byte("not a record\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(e.dir, envName), []byte("STOWAGE_NAME='notes'\nnot a record\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	in := e.installer(func(o *Options) { o.Tune = fakeTune(tuneRoot(t), 1000) })

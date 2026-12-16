@@ -989,7 +989,7 @@ func TestTheBootAppliesTheL4AllowlistsBeforeDocker(t *testing.T) {
 	in, host, log := gateway(t, 0)
 	in.R.Nftables, in.R.Spec.Host = nil, nil
 	in.R.Spec.L4.Routes = []spec.L4Route{{Name: "db", Protocol: "tcp", Port: 5432, Upstream: "postgres:5432", AllowInput: "DB_SOURCES", BindInput: "DB_BIND"}}
-	env := NewEnvFile()
+	env := testRecord()
 	env.Set("DB_SOURCES", "10.0.0.0/8")
 	env.Set("DB_BIND", "192.0.2.7")
 	if err := env.WriteFile(in.path(envName)); err != nil {
@@ -1089,7 +1089,7 @@ func TestARevertNamesTheStartThatPublishesEverywhere(t *testing.T) {
 		in, _, log := gateway(t, 0)
 		in.R.Nftables, in.R.Spec.Host = nil, nil
 		in.R.Spec.L4.Routes = []spec.L4Route{{Name: "db", Protocol: "tcp", Port: 5432, Upstream: "postgres:5432", AllowInput: allow}}
-		if err := NewEnvFile().WriteFile(in.path(envName)); err != nil {
+		if err := testRecord().WriteFile(in.path(envName)); err != nil {
 			t.Fatal(err)
 		}
 		if err := in.writeGateway(gatewayRecord{Digest: dirDigest(in.gatewayDir()), Dir: in.gatewayDir()}); err != nil {
@@ -1135,7 +1135,7 @@ func TestAnIPv6BindOfAnAllowlistedRouteIsRefusedEarly(t *testing.T) {
 	in.R.Nftables, in.R.Spec.Host = nil, nil
 	in.R.Spec.Inputs = append(in.R.Spec.Inputs, spec.Input{Key: "SRC"}, spec.Input{Key: "BIND"})
 	in.R.Spec.L4.Routes = []spec.L4Route{{Name: "db", Protocol: "tcp", Port: 5432, Upstream: "postgres:5432", AllowInput: "SRC", BindInput: "BIND"}}
-	env := NewEnvFile()
+	env := testRecord()
 	env.Set("BIND", "2001:db8::5")
 	if err := env.WriteFile(in.path(envName)); err != nil {
 		t.Fatal(err)
@@ -1145,7 +1145,7 @@ func TestAnIPv6BindOfAnAllowlistedRouteIsRefusedEarly(t *testing.T) {
 	}
 	// A record that does not read could hide one: refused too.
 	raw, _ := os.ReadFile(in.path(envName))
-	if err := os.WriteFile(in.path(envName), []byte("not a record\n"), 0o600); err != nil {
+	if err := os.WriteFile(in.path(envName), []byte("STOWAGE_NAME='notes'\nnot a record\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := in.consent(ctx); err == nil || !strings.Contains(err.Error(), "the install's record") || in.gatewayRecorded() {
@@ -1615,7 +1615,7 @@ func TestAConsentWhoseRecordFailsLeavesTheUnitsAsTheyWere(t *testing.T) {
 	ctx := context.Background()
 	for _, recorded := range []bool{false, true} {
 		in, host, _ := gateway(t, 0)
-		if err := NewEnvFile().WriteFile(in.path(envName)); err != nil {
+		if err := testRecord().WriteFile(in.path(envName)); err != nil {
 			t.Fatal(err)
 		}
 		var was []byte
@@ -1674,7 +1674,7 @@ func TestAConsentBesideAnotherInstallsIsRefused(t *testing.T) {
 	second, _, _ := gateway(t, 0)
 	second.O.Systemd, second.O.GatewayRun = first.O.Systemd, first.O.GatewayRun
 	for _, in := range []*Installer{first, second} {
-		if err := NewEnvFile().WriteFile(in.path(envName)); err != nil {
+		if err := testRecord().WriteFile(in.path(envName)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1713,7 +1713,7 @@ func TestAConsentBesideAnotherInstallsIsRefused(t *testing.T) {
 	}
 	second.R.Spec.L4.Routes = []spec.L4Route{{Name: "db", Protocol: "tcp", Port: 5432, Upstream: "postgres:5432", AllowInput: "SRC", BindInput: "BIND"}}
 	for bind, shared := range map[string]bool{"192.0.2.6": false, "192.0.2.5": true, "": true, "0.0.0.0": true} {
-		env := NewEnvFile()
+		env := testRecord()
 		env.Set("BIND", bind)
 		if err := env.WriteFile(second.path(envName)); err != nil {
 			t.Fatal(err)
@@ -1760,5 +1760,32 @@ func TestTheTablesUnitIsInertWithoutTheRecord(t *testing.T) {
 	cond := "\nConditionPathExists=" + strings.ReplaceAll(filepath.Join(in.gatewayDir(), GatewayFile), "%", "%%") + "\n"
 	if !strings.Contains(content, cond) || !strings.Contains(content, "\nExecStart=\"") {
 		t.Errorf("unit %q", content)
+	}
+}
+
+// tune --apply in a directory whose .env the installer did not write consents to nothing: no
+// install is there, so the gateway waits for one (a note), and no start runs.
+func TestTuneApplyBesideAForeignEnvConsentsToNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	in, _, log := gateway(t, 0)
+	in.O.Tune, in.O.Yes, in.O.Out = fakeTune(tuneRoot(t), 0), true, io.Discard
+	docker := &fakeDocker{}
+	dockerInfo(docker, `27.3.1|Ubuntu 24.04 LTS|[]`)
+	in.O.Docker = docker
+	in.O.Exec = func(context.Context, string, []string) error {
+		t.Error("a start ran")
+		return nil
+	}
+	for _, foreign := range []string{"DATABASE_URL='dev'\n", "not KEY=value\n"} {
+		if err := os.WriteFile(in.path(envName), []byte(foreign), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.Tune(ctx, TuneOptions{Apply: true}); err != nil {
+			t.Fatalf("%q: %v", foreign, err)
+		}
+		if in.gatewayRecorded() || !strings.Contains(strings.Join(*log, ""), "note: no install in") {
+			t.Errorf("%q: consented beside it: %v", foreign, *log)
+		}
 	}
 }

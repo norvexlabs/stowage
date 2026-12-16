@@ -890,7 +890,7 @@ func TestNotInstalledIsOpensAbsentRefusal(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "gone")
 	empty := t.TempDir()
 	recorded := t.TempDir()
-	if err := os.WriteFile(filepath.Join(recorded, envName), []byte("A=1\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(recorded, envName), []byte("STOWAGE_NAME='notes'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	unreadable := t.TempDir()

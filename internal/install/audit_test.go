@@ -164,7 +164,7 @@ func TestAnAuditReadsWhatAMirrorCarries(t *testing.T) {
 	m.Artifacts.Disks = map[string]string{"qcow2": push("disk"), "raw": gone}
 	src := &auditSource{m: &m, prefix: prefix, c: registry.New(authn.NewMultiKeychain())}
 	in := e.installer(nil)
-	targets, err := in.carried(context.Background(), src)
+	targets, err := carriedAll(t, in, src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,14 +178,43 @@ func TestAnAuditReadsWhatAMirrorCarries(t *testing.T) {
 	if !strings.Contains(e.log.String(), "disk-raw sha256:eeeeeeeeeeee is not in "+prefix+" (a mirror carries the shapes and the disk formats its export named): not read") {
 		t.Errorf("log %s", e.log)
 	}
+	// The audit without --os says the VM's OS is left out only where audit --os can read it: a
+	// mirror holding any of it.
+	holds := func(what string, want bool) {
+		t.Helper()
+		all, err := releaseTargets(context.Background(), src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := in.holdsOS(context.Background(), src, all); got != want {
+			t.Errorf("%s: holds the VM's OS %v", what, got)
+		}
+	}
+	holds("a mirror holding the bundle and a disk", true)
 	m.Artifacts.OS = gone
-	if targets, err = in.carried(context.Background(), src); err != nil || len(targets) != 3 {
+	holds("a mirror holding a disk", true)
+	if targets, err = carriedAll(t, in, src); err != nil || len(targets) != 3 {
 		t.Errorf("without the OS bundle: %v %v", targets, err)
 	}
+	m.Artifacts.Disks = map[string]string{"raw": gone}
+	holds("a mirror holding none of it", false)
+	m.Artifacts.Disks = map[string]string{"qcow2": gone, "raw": gone}
 	// The project's own registry holds the whole release: nothing is left out, its error reported.
 	e.r.Spec.Registry.Prefix = prefix
-	if targets, err = in.carried(context.Background(), src); err != nil || len(targets) != 5 {
+	holds("the project's registry", true)
+	if targets, err = carriedAll(t, in, src); err != nil || len(targets) != 5 {
 		t.Errorf("the project's registry: %v %v", targets, err)
+	}
+	// A mirror that does not answer: logged, read as holding none.
+	e.r.Spec.Registry.Prefix = "r.example/acme"
+	m.Artifacts.OS = push("os")
+	all, err := releaseTargets(context.Background(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+	if in.holdsOS(context.Background(), src, all) || !strings.Contains(e.log.String(), "holds the VM's OS is not known (") {
+		t.Errorf("a mirror that does not answer:\n%s", e.log)
 	}
 }
 
@@ -248,6 +277,16 @@ func TestDiskGiB(t *testing.T) {
 	}
 }
 
+// carriedAll is carried of every target of src's release.
+func carriedAll(t *testing.T, in *Installer, src *auditSource) ([]sbom.Target, error) {
+	t.Helper()
+	all, err := releaseTargets(context.Background(), src)
+	if err != nil {
+		return nil, err
+	}
+	return in.carried(context.Background(), src, all)
+}
+
 // The trust of an audit: an install whose record does not read is refused (its keys unknown),
 // and so is a --registry that names no registry.
 func TestAuditRefusesWhatItCannotTrust(t *testing.T) {
@@ -257,11 +296,21 @@ func TestAuditRefusesWhatItCannotTrust(t *testing.T) {
 	if err := os.MkdirAll(e.dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(e.dir, envName), []byte("not KEY=value\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(e.dir, envName), []byte("STOWAGE_NAME='notes'\nnot KEY=value\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.installer(nil).Audit(context.Background(), AuditOptions{}); err == nil || !strings.Contains(err.Error(), e.dir) {
+	if _, err := e.installer(nil).Audit(context.Background(), AuditOptions{}); err == nil || !strings.Contains(err.Error(), e.dir) || !strings.Contains(err.Error(), "not KEY='value'") {
 		t.Errorf("an unreadable record: %v", err)
+	}
+	// A .env the installer did not write is no install: the audit goes on with this installer's
+	// release (which, here, carries no scanner).
+	for _, foreign := range []string{"not KEY=value\n", "DATABASE_URL='postgres://dev'\n"} {
+		if err := os.WriteFile(filepath.Join(e.dir, envName), []byte(foreign), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.installer(nil).Audit(context.Background(), AuditOptions{}); err == nil || !strings.Contains(err.Error(), "carries no scanner") {
+			t.Errorf("a foreign .env %q: %v", foreign, err)
+		}
 	}
 	f := newEnv(t)
 	f.r.Keys = e.r.Keys
@@ -359,5 +408,42 @@ func TestAnAuditReadsTheReleasesGateRecord(t *testing.T) {
 	}
 	if !strings.Contains(e.log.String(), "its findings are judged without it") {
 		t.Errorf("the bad record is not logged:\n%s", e.log)
+	}
+	// --os on a release without a VM OS is refused before any scan; on a mirror holding none of
+	// it, too.
+	e.docker.loadedBytes = 0
+	_, err = in.Audit(context.Background(), AuditOptions{OS: true})
+	if r, ok := Refusal(err); !ok || !strings.Contains(r.Reason, "--os: notes ") || !strings.Contains(r.Reason, "carries no VM OS") || !strings.Contains(r.Fix, "leave out --os") {
+		t.Errorf("--os without a VM OS: %v", err)
+	}
+	e.r.Manifest.Artifacts.OS = "sha256:" + strings.Repeat("b", 64)
+	mirror := e.installer(func(o *Options) { o.Registry = strings.TrimPrefix(srv.URL, "http://") + "/site/notes" })
+	_, err = mirror.Audit(context.Background(), AuditOptions{OS: true})
+	if r, ok := Refusal(err); !ok || !strings.Contains(r.Reason, "/site/notes holds none of notes ") || !strings.Contains(r.Fix, "kairos shape") {
+		t.Errorf("--os on a mirror without the VM OS: %v", err)
+	}
+	if e.docker.loadedBytes != 0 {
+		t.Error("the scanner was loaded before an --os refusal")
+	}
+}
+
+// An installer's copy of its release names no installer digest: one that cannot be read from the
+// release's tag leaves the gate record unread, said for the verdict (gateNote), and is an error
+// under --fail-on gate.
+func TestAnUnreadInstallerSaysWhyNoGateIsApplied(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	srv := httptest.NewServer(ggcrregistry.New(ggcrregistry.Logger(log.New(io.Discard, "", 0))))
+	t.Cleanup(srv.Close)
+	m := *e.r.Manifest
+	m.Artifacts.Installer = ""
+	src := &auditSource{m: &m, prefix: strings.TrimPrefix(srv.URL, "http://") + "/acme/notes", c: registry.New(authn.NewMultiKeychain())}
+	in := e.installer(nil)
+	if err := in.withInstaller(context.Background(), src, false); err != nil || !strings.HasPrefix(src.gateNote, "the installer, which carries its record, is not read (") {
+		t.Errorf("without --fail-on gate: %v, note %q", err, src.gateNote)
+	}
+	src.gateNote = ""
+	if err := in.withInstaller(context.Background(), src, true); err == nil || !strings.HasPrefix(err.Error(), "--fail-on gate: ") {
+		t.Errorf("--fail-on gate: %v", err)
 	}
 }

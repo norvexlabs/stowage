@@ -431,8 +431,8 @@ func newCommandOn(platform string, r *Release, self string, stdout, stderr io.Wr
 				return err
 			}
 			// What the install's absence refuses comes before the question.
-			if _, err := os.Stat(in.path(envName)); errors.Is(err, os.ErrNotExist) {
-				return in.noInstall(in.O.Dir)
+			if _, err := in.open(); isAbsent(err) {
+				return err
 			}
 			if _, err := in.rotation(onDocker, key, pass); err != nil {
 				return err

@@ -147,6 +147,24 @@ type Report struct {
 	// release carries none.
 	Gate     *ReleaseGate `json:"gate,omitempty"`
 	Subjects []Subject    `json:"subjects"`
+	// OS: the report is of the VM's OS alone (audit --os); OSLeftOut: the release carries a VM OS
+	// this report, of the rest, leaves out. Neither is in --json, which lists the subjects read.
+	OS        bool `json:"-"`
+	OSLeftOut bool `json:"-"`
+	// GateNote is why the release's gate record is not applied (Gate nil): it carries none, or it
+	// could not be read (GateOf). Printed in the verdict, not in --json.
+	GateNote string `json:"-"`
+	// Fails is why the run fails, its verdict at --fail-on (Verdict, GateVerdict), set before
+	// the report is printed: the verdict a person reads never says OK of a run that exits 1.
+	Fails string `json:"-"`
+}
+
+// SetFails records err, the run's verdict (Verdict, GateVerdict), for the print; nil fails nothing.
+func (r *Report) SetFails(err error) {
+	r.Fails = ""
+	if err != nil {
+		r.Fails = strings.TrimPrefix(err.Error(), "audit: ")
+	}
 }
 
 // Counts are the distinct findings by severity, but those the artifact's VEX says are not
@@ -244,8 +262,9 @@ func (r Report) JSON(w io.Writer) error {
 	return enc.Encode(r)
 }
 
-// Print writes r for a terminal: the findings by severity, highest first, then a summary.
-func (r Report) Print(w io.Writer) error {
+// PrintAll writes r for a terminal in full (audit --all): every finding by severity, highest
+// first, then a summary.
+func (r Report) PrintAll(w io.Writer) error {
 	// A VM's OS carries its release without a channel: what is not known is left out.
 	about := []string{fmt.Sprintf("revision %d", r.Revision)}
 	for _, s := range []string{r.Channel, r.Tag} {
@@ -265,6 +284,7 @@ func (r Report) Print(w io.Writer) error {
 		}
 		fmt.Fprintln(w)
 	}
+	r.notes(w)
 	type row struct {
 		subject string
 		f       Finding

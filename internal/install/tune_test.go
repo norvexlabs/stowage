@@ -425,7 +425,7 @@ func TestTheVMsTuneOnlyReports(t *testing.T) {
 	if err := os.MkdirAll(e.dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(e.dir, envName), []byte(TuneProfileVar+"='network'\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(e.dir, envName), []byte("STOWAGE_NAME='notes'\n"+TuneProfileVar+"='network'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	in := e.installer(func(o *Options) { o.Tune = sys; o.TunedAtBoot = true; o.Yes = true })
@@ -755,7 +755,7 @@ func TestTunePrintsThePickedTable(t *testing.T) {
 	if err := os.MkdirAll(e.dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := NewEnvFile()
+	env := testRecord()
 	env.Set("POSTURE", "enforce")
 	if err := env.WriteFile(in.path(envName)); err != nil {
 		t.Fatal(err)
@@ -802,7 +802,7 @@ func TestTuneReportsAPickedTableOfAnotherValue(t *testing.T) {
 	dockerInfo(docker, `27.3.1|Ubuntu 24.04 LTS|["name=seccomp,profile=builtin"]`)
 	in.O.Docker = docker
 	report := func(v string) string {
-		env := NewEnvFile()
+		env := testRecord()
 		env.Set("POSTURE", v)
 		if err := env.WriteFile(in.path(envName)); err != nil {
 			t.Fatal(err)
@@ -846,7 +846,7 @@ func TestTuneReportsAFailedPickOnItsTableAlone(t *testing.T) {
 	docker := &fakeDocker{loaded: map[string]string{}, compose: "2.29.1"}
 	dockerInfo(docker, `27.3.1|Ubuntu 24.04 LTS|["name=seccomp,profile=builtin"]`)
 	in.O.Docker = docker
-	env := NewEnvFile()
+	env := testRecord()
 	env.Set("POSTURE", "a")
 	env.Set("EDGE", "nope")
 	if err := env.WriteFile(in.path(envName)); err != nil {
@@ -882,7 +882,7 @@ func TestTuneReportsConsentedTables(t *testing.T) {
 	if err := in.loadTables(ctx, none); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewEnvFile().WriteFile(in.path(envName)); err != nil {
+	if err := testRecord().WriteFile(in.path(envName)); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer

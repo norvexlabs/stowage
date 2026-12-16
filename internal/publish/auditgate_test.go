@@ -450,7 +450,7 @@ func TestTheGateIsRecordedOnTheInstaller(t *testing.T) {
 
 	// The publisher's audit reads it: the finding is accepted, and --fail-on gate passes.
 	p, _ := e.publisher()
-	rep, err := p.Audit(context.Background(), "stable", "", 1, *e.scan, true)
+	rep, err := p.Audit(context.Background(), "stable", "", 1, *e.scan, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +496,7 @@ func TestTheGateRecordCarriesTheOverride(t *testing.T) {
 		t.Fatalf("records = %+v, want the recorded override again", recs)
 	}
 	p, _ := e.publisher()
-	rep, err := p.Audit(context.Background(), "stable", "", 1, *e.scan, true)
+	rep, err := p.Audit(context.Background(), "stable", "", 1, *e.scan, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +504,7 @@ func TestTheGateRecordCarriesTheOverride(t *testing.T) {
 		t.Fatalf("a release published past its gate: verdict %v", err)
 	}
 	var b bytes.Buffer
-	_ = rep.Print(&b)
+	_ = rep.PrintAll(&b)
 	if !strings.Contains(b.String(), "published past it: the fix breaks the api") {
 		t.Errorf("the override is not printed:\n%s", b.String())
 	}
@@ -535,14 +535,14 @@ func TestNoGateRecordWithoutAGatePassed(t *testing.T) {
 		return plain.scan.Docker(ctx, stdout, args...)
 	}
 	p, _ := plain.publisher()
-	_, err := p.Audit(context.Background(), "stable", "", 1, s, true)
+	_, err := p.Audit(context.Background(), "stable", "", 1, s, true, false)
 	if ng, ok := errors.AsType[*sbom.NoGateError](err); !ok || !strings.Contains(ng.Error(), "notes 1.0.0 (revision 1) records no audit gate") {
 		t.Fatalf("--fail-on gate on a release with no record: %v", err)
 	}
 	if scans != 0 {
 		t.Fatalf("scanned %d times before refusing", scans)
 	}
-	rep, err := p.Audit(context.Background(), "stable", "", 1, s, false)
+	rep, err := p.Audit(context.Background(), "stable", "", 1, s, false, false)
 	if err != nil || rep.Gate != nil {
 		t.Fatalf("an audit without the record: %+v %v", rep, err)
 	}

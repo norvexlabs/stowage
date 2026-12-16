@@ -88,7 +88,8 @@ done
 [[ -n $att ]] || fail "the api's SBOM attestation is not among its referrers"
 curl -sf -u "publisher:$STOWAGE_PUSH_TOKEN" -X DELETE "http://$REG/v2/notes/notes-api/manifests/$att" || fail "deleting the api's SBOM"
 if env -u STOWAGE_PUSH_TOKEN "${S[@]}" audit --channel beta --db "$GRYPE_DB" >"$WORK/audit-lost.txt" 2>"$WORK/audit-lost.log"; then fail "audit passed with the api's SBOM gone"; fi
-grep -q 'audit: not audited: api$' "$WORK/audit-lost.log" && grep -q '^api .*not audited: .*no https://spdx.dev/Document attestation by a trusted key' "$WORK/audit-lost.txt" ||
+grep -q 'audit: not audited: api$' "$WORK/audit-lost.log" && grep -q '^  api: not audited: .*no https://spdx.dev/Document attestation by a trusted key' "$WORK/audit-lost.txt" &&
+	grep -Eq '^([0-9]+ findings? and )?1 artifact not audited needs? your attention\.$' "$WORK/audit-lost.txt" ||
 	{ cat "$WORK/audit-lost.txt" "$WORK/audit-lost.log"; fail "the audit does not name the api's SBOM gone"; }
 
 step "verify, promote, verify"
@@ -260,12 +261,14 @@ rc=$?
 set -e
 [[ $rc == 3 ]] && grep -q 'records no audit gate' "$WORK/gate-r1.log" && grep -q 'to go on: give a severity instead: --fail-on high' "$WORK/gate-r1.log" && [[ ! -s $WORK/gate-r1.txt ]] ||
 	{ cat "$WORK/gate-r1.txt" "$WORK/gate-r1.log"; fail "--fail-on gate on a release with no record: exit $rc"; }
-# Revision 2, published past its gate, records the override: --fail-on gate fails, and says so.
-if env -u STOWAGE_PUSH_TOKEN "${S[@]}" audit 1.0.0 --channel stable --revision 2 --db "$GRYPE_DB" --fail-on gate >"$WORK/gate-r2.txt" 2>"$WORK/gate-r2.log"; then
+# Revision 2, published past its gate, records the override: --fail-on gate fails, and says so
+# (--all: every finding, then the totals).
+if env -u STOWAGE_PUSH_TOKEN "${S[@]}" audit 1.0.0 --channel stable --revision 2 --db "$GRYPE_DB" --fail-on gate --all >"$WORK/gate-r2.txt" 2>"$WORK/gate-r2.log"; then
 	fail "--fail-on gate passed a release published past its gate"
 fi
-grep -qx "the release's audit gate: fails on negligible; published past it: e2e: accepted" "$WORK/gate-r2.txt" ||
-	{ cat "$WORK/gate-r2.txt" "$WORK/gate-r2.log"; fail "the audit does not print the recorded gate"; }
+grep -qx "the release's audit gate: fails on negligible; published past it: e2e: accepted" "$WORK/gate-r2.txt" &&
+	grep -Eq '^[0-9]+ artifacts, vulnerabilities: ' "$WORK/gate-r2.txt" ||
+	{ cat "$WORK/gate-r2.txt" "$WORK/gate-r2.log"; fail "the audit --all does not print the recorded gate and every finding"; }
 # An allowance for each finding the gate refused (a disk's are its bundle's, under os), until a
 # month from now: revision 3 passes its gate under them, and records them.
 env -u STOWAGE_PUSH_TOKEN "${S[@]}" audit 1.0.0 --channel stable --revision 2 --db "$GRYPE_DB" --json >"$WORK/gate-r2.json" 2>>"$WORK/gate-r2.log" ||

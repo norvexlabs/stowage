@@ -106,9 +106,12 @@ func (in *Installer) open() (*EnvFile, error) {
 		return nil, err
 	}
 	in.O.Dir = dir
-	env, err := ReadEnvFile(in.path(envName))
+	env, err := readRecord(in.path(envName))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, in.noInstall(dir)
+	}
+	if isNotRecord(err) {
+		return nil, absent(in.fixOn("give the --dir of the install", ""), "%s holds no install: %w", dir, err)
 	}
 	return env, err
 }

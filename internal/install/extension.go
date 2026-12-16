@@ -27,7 +27,7 @@ func (in *Installer) Finished(ctx context.Context, shape string) {
 	if in.O.DryRun {
 		return
 	}
-	env, err := ReadEnvFile(in.path(envName))
+	env, err := readRecord(in.path(envName))
 	if err != nil {
 		return
 	}

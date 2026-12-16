@@ -184,12 +184,11 @@ func (e *NoGateError) Fix() string { return "give a severity instead: --fail-on 
 
 // GateOf is the gate record the installer among targets carries, read with read and checked
 // (ReadGate) before any scan: nil when it carries none or the record cannot be read, which is
-// logged (its findings are then judged without it), unless need (--fail-on gate), where either
-// is an error: a NoGateError naming release when there is none.
-func GateOf(ctx context.Context, read AttestedGate, targets []Target, need bool, release string, logf func(string, ...any)) ([]byte, error) {
-	var doc []byte
-	var err error
-	if d, ok := InstallerDigest(targets); ok {
+// logged (its findings are then judged without it) and said in note (Report.GateNote), unless
+// need (--fail-on gate), where either is an error: a NoGateError naming release when there is none.
+func GateOf(ctx context.Context, read AttestedGate, targets []Target, need bool, release string, logf func(string, ...any)) (doc []byte, note string, err error) {
+	d, ok := InstallerDigest(targets)
+	if ok {
 		doc, err = read(ctx, d)
 	}
 	if err == nil && doc != nil {
@@ -197,12 +196,16 @@ func GateOf(ctx context.Context, read AttestedGate, targets []Target, need bool,
 	}
 	switch {
 	case err != nil && need:
-		return nil, fmt.Errorf("--fail-on gate: the audit gate's record of %s: %w", release, err)
+		return nil, "", fmt.Errorf("--fail-on gate: the audit gate's record of %s: %w", release, err)
 	case err != nil:
 		logf("the audit gate's record of %s: %v: its findings are judged without it", release, err)
-		return nil, nil
+		return nil, fmt.Sprintf("its record does not read (%v)", err), nil
 	case doc == nil && need:
-		return nil, &NoGateError{Release: release}
+		return nil, "", &NoGateError{Release: release}
+	case doc == nil && !ok:
+		return nil, "the release's installer, which carries it, is not read", nil
+	case doc == nil:
+		return nil, "the release records none (its project declares no audit gate, or a Stowage before 0.67.0 published it)", nil
 	}
-	return doc, nil
+	return doc, "", nil
 }

@@ -185,9 +185,9 @@ func (in *Installer) loginFor(prefix string) (user, password string, err error) 
 // settings'), when it is not the release's own registry; empty for none.
 func (in *Installer) installMirror() (string, error) {
 	prefix := ""
-	if env, err := ReadEnvFile(in.path(envName)); err == nil {
+	if env, err := readRecord(in.path(envName)); err == nil {
 		prefix, _ = env.Get("STOWAGE_REGISTRY")
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if !errors.Is(err, os.ErrNotExist) && !isNotRecord(err) {
 		return "", err
 	} else if !in.O.Preloaded {
 		prefix = strings.TrimSuffix(in.O.Registry, "/")
@@ -397,6 +397,9 @@ func (in *Installer) loginInstalled() error {
 	if _, err := os.Stat(in.path(envName)); errors.Is(err, os.ErrNotExist) {
 		return refuse(fmt.Sprintf("give the first install its login: %s --dir %s --registry-login-file FILE", in.R.Ctl(), shellQuote(dir)), "%s holds no install: the first install takes its login with --registry-login-file", dir)
 	} else if err != nil {
+		return err
+	}
+	if _, err := in.open(); isNotRecord(err) {
 		return err
 	}
 	return nil

@@ -32,6 +32,37 @@ type Target struct {
 	Err string
 }
 
+// IsOS: the target is the VM's OS — the OS bundle or one of its disks — which only a VM runs.
+func (t Target) IsOS() bool { return t.Name == "os" || t.Disk }
+
+// Scoped are the targets an audit of scope scans: the VM's OS alone when os (audit --os), else
+// every other one (what a Docker host, a cluster and the operator's machine run).
+func Scoped(targets []Target, os bool) []Target {
+	var out []Target
+	for _, t := range targets {
+		if t.IsOS() == os {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// HasOS: targets hold the VM's OS.
+func HasOS(targets []Target) bool { return slices.ContainsFunc(targets, Target.IsOS) }
+
+// NoOSError refuses audit --os on a release that carries no VM OS (no kairos shape): Release names
+// it.
+type NoOSError struct{ Release string }
+
+func (e *NoOSError) Error() string {
+	return fmt.Sprintf("--os: %s carries no VM OS: its project ships no kairos shape", e.Release)
+}
+
+// Fix is what to run instead.
+func (e *NoOSError) Fix() string {
+	return "leave out --os: the audit without it reads every other artifact"
+}
+
 // OtherPlatforms stands for the installer index's images but the target's when the index could
 // not be read: one target not audited in their place.
 const OtherPlatforms = "other platforms"

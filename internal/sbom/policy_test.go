@@ -279,7 +279,7 @@ func TestPrintSplitsByOwnerAndFix(t *testing.T) {
 		Finding{ID: "GO-1", Severity: High, Package: "m", Version: "v1", Type: "go-module", Path: "/bin/api", Fixed: []string{"v2"}, State: "fixed", VEX: &VEX{Status: VEXNotAffected, Justification: VEXCodeNotLinked}},
 		Finding{ID: "GO-2", Severity: Low, Package: "m", Version: "v1", Type: "go-module", Path: "/bin/api", Fixed: []string{"v2"}, State: "fixed", VEX: &VEX{Status: VEXAffected}})
 	var b bytes.Buffer
-	if err := r.Print(&b); err != nil {
+	if err := r.PrintAll(&b); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{

@@ -205,6 +205,22 @@ func TestTheDockerRegistryLoginVerb(t *testing.T) {
 	if _, err := run(raw, "-"); err == nil || !strings.Contains(err.Error(), "holds no install: the first install takes its login with --registry-login-file") {
 		t.Errorf("no install: %v", err)
 	}
+	// A .env the installer did not write is no install: no login is recorded beside it.
+	if err := os.MkdirAll(e.dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.dir, envName), []byte("DATABASE_URL='dev'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(raw, "-"); !isAbsent(err) || !strings.Contains(err.Error(), "not an install's record") {
+		t.Errorf("a foreign .env: %v", err)
+	}
+	if _, err := os.Stat(registryLoginFile(e.dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a login recorded beside a foreign .env: %v", err)
+	}
+	if err := os.Remove(filepath.Join(e.dir, envName)); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.install(nil); err != nil {
 		t.Fatal(err)
 	}

@@ -706,6 +706,19 @@ Off until the project configures a key (`signing: { provider: cosign-key, keys: 
   version the VM runs is all an audit needs; a VM holds no scanner (the bundle does not preload
   it) and none of its database (1 GB), and its persistent space stays the app's. The export
   hands the verified documents to the operator's own tools, which keep watching them.
+- **An audit reads what the operator runs, and says a verdict**: `audit` leaves the VM's OS out
+  (the OS bundle and its disks; `--os` reads it alone), as a Docker host or a cluster never runs
+  it, and its kernel's thousands of unfixed findings drowned the few that need someone; the
+  exit status, `--fail-on` and `--json` hold what was read, so one meaning per run (`--os` "also"
+  would make the default's failure depend on an OS the host does not run). No audit runs on the
+  VM, so no shape includes the OS by default. The default print counts each distinct finding once
+  in one standing and details only what needs attention — fixable at high or above, neither
+  accepted by the release's gate nor said not affected by the VEX — grouped by package version,
+  with who fixes it, read from the subject the report already names (Stowage's artifacts, the
+  project's images, the VM's OS); `--all` keeps the per-finding table, `--json` its content. The
+  gate record is applied by every audit that finds it (it marks, it never hides); a record not
+  applied is said in the verdict with why, since its log line scrolled away above thousands of
+  findings.
 - **The audit gate**: a scan after publication tells an operator what already reached them; the
   gate scans before a channel points at the release, so a fixable critical never reaches the
   stable channel unchecked. It reuses the audit as it is (the attested SBOMs, the same scanner and
@@ -1188,7 +1201,10 @@ Stowage calls a project's programs: the two never share a reader.
   program compares its configuration with what the install holds instead of remembering what it
   gave. Each shape adds its own (the services; the helm revision; the VM's boot fields). A
   refusal of `status --json` prints `{format, refused: {reason, fix, absent}}` and exits 3:
-  `absent` (true) says no install is there — no `.env` in the directory, no helm release in the
+  `absent` (true) says no install is there — no install's `.env` in the directory (a `.env`
+  without `STOWAGE_NAME`, which every install records, is a source checkout's or another tool's:
+  the record names itself, so no marker file can drift from it; one that does not read but holds a
+  `STOWAGE_NAME=` line is a damaged record, refused, as its keys are unknown), no helm release in the
   namespace — told apart from every other refusal (a release not from Stowage's chart), so a
   program's create tells "nothing here" from "something else here". The VM always answers its
   status (`installed` null before the first install), with the first install's `registry`,

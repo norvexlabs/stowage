@@ -248,7 +248,7 @@ func (in *Installer) Tune(ctx context.Context, t TuneOptions) error {
 		}
 		gateway := !sys.Owned && in.gatewayDeclared()
 		switch {
-		case gateway && !fileExists(in.path(envName)):
+		case gateway && !in.hasRecord():
 			in.O.logf("note: no install in %s (--dir): %s are applied once one is", in.O.Dir, in.gatewayWhat())
 			gateway = false
 		case gateway:

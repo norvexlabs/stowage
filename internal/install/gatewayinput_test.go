@@ -369,7 +369,7 @@ func TestTheInputTableJudgesTheHostsOwnBridges(t *testing.T) {
 	}
 	// At boot, before Docker: every link named as Docker names its bridges is judged, the recorded
 	// named bridges are left alone (a line no bridge name is left out).
-	env := NewEnvFile()
+	env := testRecord()
 	env.Set("DNS_SOURCES", values["DNS_SOURCES"])
 	if err := env.WriteFile(in.path(envName)); err != nil {
 		t.Fatal(err)
@@ -631,7 +631,7 @@ func TestTheInputTableAtBootAndNotAsRoot(t *testing.T) {
 	}
 	// At boot, as root.
 	in, host, log, values = inputInstall(t, 0)
-	env := NewEnvFile()
+	env := testRecord()
 	env.Set("DNS_SOURCES", values["DNS_SOURCES"])
 	env.Set(InterfaceVar("uplink"), "eth0")
 	if err := env.WriteFile(in.path(envName)); err != nil {
@@ -676,7 +676,7 @@ func TestTheInputTableAtBootAndNotAsRoot(t *testing.T) {
 		t.Errorf("unread, not closed: %q", raw)
 	}
 	// A revert notes the routes open, and deletes the table.
-	if err := NewEnvFile().WriteFile(in.path(envName)); err != nil {
+	if err := testRecord().WriteFile(in.path(envName)); err != nil {
 		t.Fatal(err)
 	}
 	*log = nil
@@ -697,7 +697,7 @@ func TestTwoInstallsInputHoldsShareNoPort(t *testing.T) {
 	if err := os.WriteFile(other, []byte(script), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewEnvFile().WriteFile(in.path(envName)); err != nil {
+	if err := testRecord().WriteFile(in.path(envName)); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {

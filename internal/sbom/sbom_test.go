@@ -236,7 +236,7 @@ func TestReportPrint(t *testing.T) {
 			{Name: "installer", Digest: "sha256:3", Error: "no SBOM"},
 		}}
 	var b bytes.Buffer
-	if err := r.Print(&b); err != nil {
+	if err := r.PrintAll(&b); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()

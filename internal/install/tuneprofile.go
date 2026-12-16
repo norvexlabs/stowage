@@ -145,8 +145,8 @@ func (in *Installer) stackPorts(get func(string) string) []int {
 // installedEnv reads the install's recorded values; none before an install, or when the record
 // does not read (it is root's: 0600), which err says.
 func (in *Installer) installedEnv() (get func(string) string, err error) {
-	env, err := ReadEnvFile(in.path(envName))
-	if errors.Is(err, os.ErrNotExist) {
+	env, err := readRecord(in.path(envName))
+	if errors.Is(err, os.ErrNotExist) || isNotRecord(err) {
 		err = nil
 	}
 	if env == nil {

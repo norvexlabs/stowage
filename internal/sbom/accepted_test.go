@@ -2,10 +2,14 @@ package sbom
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-containerregistry/pkg/name"
 )
 
 // gateDoc is a gate record of entries, failing on high, fixable findings only.
@@ -232,7 +236,7 @@ func TestPrintSaysWhatTheGateAccepted(t *testing.T) {
 		t.Fatal(err)
 	}
 	var b bytes.Buffer
-	if err := r.Print(&b); err != nil {
+	if err := r.PrintAll(&b); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
@@ -262,8 +266,40 @@ func TestPrintSaysWhatTheGateAccepted(t *testing.T) {
 	// Without a record, the report says nothing of a gate.
 	plain := acceptedReport()
 	b.Reset()
-	_ = plain.Print(&b)
+	_ = plain.PrintAll(&b)
 	if strings.Contains(b.String(), "gate") {
 		t.Errorf("a report with no record speaks of a gate:\n%s", b.String())
+	}
+}
+
+// GateOf says why the record is not applied when it is not: none recorded, one that does not
+// read, or no installer read to carry it; a record applied says nothing.
+func TestGateOfSaysWhyNoRecordIsApplied(t *testing.T) {
+	t.Parallel()
+	d, err := name.NewDigest("r.example/acme/notes-installer@sha256:" + strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := Target{Name: "installer", Digest: d}
+	read := func(doc []byte, err error) AttestedGate {
+		return func(context.Context, name.Digest) ([]byte, error) { return doc, err }
+	}
+	logf := func(string, ...any) {}
+	for what, c := range map[string]struct {
+		read    AttestedGate
+		targets []Target
+		note    string
+		doc     bool
+	}{
+		"none recorded":       {read(nil, nil), []Target{inst}, "the release records none", false},
+		"one that won't read": {read([]byte(`{"fail_on":"x"}`), nil), []Target{inst}, "its record does not read (fail_on: ", false},
+		"a read that fails":   {read(nil, errors.New("registry down")), []Target{inst}, "its record does not read (registry down)", false},
+		"no installer":        {read([]byte(`{"fail_on":"high"}`), nil), nil, "the release's installer, which carries it, is not read", false},
+		"applied":             {read([]byte(`{"fail_on":"high"}`), nil), []Target{inst}, "", true},
+	} {
+		doc, note, err := GateOf(context.Background(), c.read, c.targets, false, "notes 1.0.0 (revision 1)", logf)
+		if err != nil || (doc != nil) != c.doc || c.note == "" && note != "" || !strings.HasPrefix(note, c.note) {
+			t.Errorf("%s: doc %s, note %q, err %v", what, doc, note, err)
+		}
 	}
 }

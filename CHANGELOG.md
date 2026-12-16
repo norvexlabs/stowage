@@ -18,12 +18,34 @@ follow [SemVer](https://semver.org/).
   the project, nested ones included, is checked out from the repository's own copies of them
   (nothing fetched, no repository changed). One missing locally is refused at the commit, naming
   `git submodule update --init --recursive`.
+- `audit --os` (the publisher's and the installer's) audits the VM's OS alone — the OS bundle and
+  its disks — with the same verdict, and `audit --all` prints every finding as `audit` did before.
 
 ### Changed
+
+- `audit` prints a verdict first: `OK: nothing needs your attention.` or how many findings need it
+  (fixable, high or critical, neither accepted by the release's gate nor said not affected by its
+  VEX), the rest counted once each by standing (fixable lower, accepted with the earliest end, not
+  affected, no fix published yet with the package found most, no fix coming), in plain words
+  (`not rated yet` for an unrated finding), whether the release's gate record was applied and, if
+  not, why; then only what needs attention, one line per package version with its fix and who
+  fixes it (Stowage, the project, or the VM's OS). `--json` is unchanged but for the VM's OS.
+- `audit` no longer reads the VM's OS (the OS bundle and its disks), which only a VM runs, and
+  says so when the release carries one: run `audit --os` for it. Its exit status, `--fail-on`
+  (`gate` included) and `--json` hold what was read; `sbom export` still writes every SBOM.
 
 - In accessible mode, a question that already holds an answer (after "Change an answer", or an
   answer given) shows it and offers to keep it (Enter) or answer again, where Enter goes back to
   the default: an answer can now be cleared there, as in the full form.
+
+### Fixed
+
+- A directory whose `.env` the installer did not write — a checkout of the project's source with
+  its own `.env` for development, where the default `--dir ./<name>` points — is no longer read
+  as an install: `audit` and `sbom export` read the installer's own release, a verb that needs an
+  install is refused as for a directory with none (naming `--dir`), and `install` refuses rather
+  than replace that `.env`. A `.env` is an install's when it holds `STOWAGE_NAME`; one that does
+  not read but has that line is still refused as a damaged record.
 
 ## [0.67.0] - 2026-12-15
 

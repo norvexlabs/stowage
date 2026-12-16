@@ -66,7 +66,7 @@ refusal is the verb's Result.
 <short>-stow tune --apply | --revert [--profile default|network] [--yes] [--restart-docker] [--no-input] [--accessible]
 <short>-stow mirror export [--channel C] [--version V [--revision N]] [--shapes S,…] [--output FILE] [--disks F,…|none]
 <short>-stow mirror import FILE --to PREFIX [--registry-ca FILE] [--older]
-<short>-stow audit [--version V [--channel C] [--revision N]] [--registry PREFIX [--registry-ca FILE]] [--db FILE] [--fail-on S|gate] [--offline] [--json] [--dir D]
+<short>-stow audit [--version V [--channel C] [--revision N]] [--registry PREFIX [--registry-ca FILE]] [--db FILE] [--fail-on S|gate] [--os] [--all | --json] [--offline] [--dir D]
 <short>-stow sbom export DIR [--version V [--channel C] [--revision N]] [--registry PREFIX [--registry-ca FILE]] [--dir D]
 ```
 
@@ -79,11 +79,23 @@ refusal is the verb's Result.
   `--version`), from the registry it pulls from with the keys it trusts (with or without `--version`: an older installer never brings back a key a
   later release dropped), elsewhere from `--registry` (a mirror, `--registry-ca` its CA) or this
   installer's registry, with this installer's keys. A directory holding an install whose record
-  does not read is refused. The SBOMs of every image, the installer, the
-  OS bundle and each disk (`disk-<format>`) are read as attested by a trusted key; an OS bundle
+  does not read is refused (a `.env` the installer did not write is no install: see "What makes a
+  directory an install" above). `audit` reads the SBOMs of every image and the installer — what
+  a Docker host, a cluster and the operator's machine run — and leaves out the VM's OS (the OS
+  bundle and its disks), which only a VM runs: its verdict says so when the release carries one
+  and the registry read holds it (`the VM's OS (the OS bundle and its disks) is not audited here:
+  audit --os audits it`; a mirror exported without the `kairos` shape holds none, and is silent,
+  as is one that does not answer that question, logged: `whether <prefix> holds the VM's OS is not
+  known (…): the audit does not say it left it out`).
+  `audit --os` reads the VM's OS alone, the OS bundle and each disk (`disk-<format>`), with the
+  same report (headed `<project> <version> (…), the VM's OS`); on a release without one it is
+  refused, exit 3 (`--os: <project> <version> (revision N) carries no VM OS: its project ships
+  no kairos shape`, fix `leave out --os: …`). `sbom export` writes every artifact's, the VM's OS
+  included. Each SBOM is read as attested by a trusted key; an OS bundle
   or a disk a mirror (`--registry`, or the one the install pulls from) does not hold (exported
   without the `kairos` shape, or with `--disks` naming other formats) is left out, logged as `<artifact> <digest> is not in <prefix>
-  (…): not read`.
+  (…): not read` — and `audit --os` on a mirror holding none of them is refused, exit 3 (`--os:
+  <prefix> holds none of <release>'s VM OS (its export left the kairos shape out)`).
 - `sbom export DIR` writes each artifact's SBOM, verified, as `DIR/<artifact>.spdx.json` (each
   image of the installer index but the linux/amd64 one, whose SBOM the index carries, as
   `DIR/installer/<os>-<arch>.spdx.json`, in a folder no image key can name) and `DIR/index.json`
@@ -106,7 +118,7 @@ refusal is the verb's Result.
   never pulls, and `audit` refuses `--version` — `sbom export --version` pulls no image and
   takes it; the SBOMs are still read from the registry the install records). Before the scans, grype's database is brought up to date once (`grype
   db update`; `--db` imports the file instead), and no scan checks it again. It prints and exits as the publisher's `stowage audit` does
-  (`--json`, `--fail-on`, `--db`, `not audited: <why>`), each artifact's findings given what its
+  (the verdict first, `--all`, `--json`, `--fail-on`, `--db`, `not audited: <why>`), each artifact's findings given what its
   newest VEX by a trusted key says of them (read from the same registry, beside its SBOM: no Go
   vulnerability database and no govulncheck on the install; see "VEX" in [publisher](publisher.md)),
   and the findings the release's gate accepted marked so, from the gate record its installer
@@ -114,7 +126,9 @@ refusal is the verb's Result.
   installer digest: the audit takes it from the manifest under the release's own tag — whatever
   channel the install follows now, yanked or not — signed by a trusted key and the same build,
   every other artifact alike; one it cannot read, or another build, leaves the installer
-  unaudited and no record read, logged — under `--fail-on gate`, an error) (read from the same registry, a mirror's included: an export
+  unaudited and no record read, logged and said in the verdict, `the release's audit gate is not
+  applied: the installer, which carries its record, is not read (<why>); nothing is accepted` —
+  under `--fail-on gate`, an error) (read from the same registry, a mirror's included: an export
   carries it with the installer): `accepted until <date>: <reason>`, still counted by `--fail-on
   <severity>` (the operator's own level), and `--fail-on gate` exits 1 where the release's gate,
   run now, would refuse —
@@ -128,6 +142,20 @@ refusal is the verb's Result.
 - A `--dir` (given or asked) whose name holds a control character (a line break, a tab, a NUL…)
   is refused before anything is written (`--dir "…": a directory name cannot hold a control
   character …`): the host's systemd units name it.
+- **What makes a directory an install**: its `.env` holding `STOWAGE_NAME`, which every install
+  records. A `.env` without it — one that reads as `KEY='value'` lines, or one that does not read
+  and has no line starting `STOWAGE_NAME=` (a checkout of the project's source with its own
+  `.env` for development, where the default `--dir ./<name>` may point) — is no install: a verb
+  that needs one is refused as for a directory with none (exit 3, `absent` in `--json`: `<dir>
+  holds no install: <dir>/.env is not an install's record (it holds no STOWAGE_NAME; the installer
+  did not write it)`, fix `give the --dir of the install`), `audit` and `sbom export` read this
+  installer's release as anywhere else, `tune --apply` consents to no L4 allowlist or gateway
+  there (`note: no install in <dir> (--dir): … are applied once one is`), `registry-login`
+  records no login, and `install` never replaces that `.env`: it is refused,
+  exit 3 (`<dir> holds no install, and an install there would replace its .env: …`, fix `give
+  --dir a directory of the install's own (a new or empty one)`). A `.env` that does not read but
+  has a `STOWAGE_NAME=` line is an install's damaged record: every verb is refused with the line
+  that does not read (`<dir>/.env:<n>: not KEY='value'`), never taken for no install.
 - Defaults: `--dir ./<name>`, `--address 127.0.0.1` (a 127.x address or `::1`, recorded bare
   in `STOWAGE_LOOPBACK_ADDRESS` — Compose's port syntax takes `::1:8080:80` — and bracketed in
   the routes' URLs, `http://[::1]:8080`; `localhost` is 127.0.0.1, and its URL `http://localhost:…`;

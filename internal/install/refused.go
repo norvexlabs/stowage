@@ -335,7 +335,7 @@ func printMachineResult(out io.Writer, err error, nothing bool, release func(don
 // releaseNow is the release the Docker install in O.Dir records; nil when it holds none, or an
 // install of another project.
 func (in *Installer) releaseNow() *Version {
-	env, err := ReadEnvFile(in.path(envName))
+	env, err := readRecord(in.path(envName))
 	if err != nil {
 		return nil
 	}

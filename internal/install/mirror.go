@@ -64,6 +64,9 @@ func (in *Installer) registryCA() ([]byte, error) {
 	if _, err := os.Stat(in.path(envName)); err != nil { // no install owns the directory
 		return nil, nil
 	}
+	if _, err := readRecord(in.path(envName)); isNotRecord(err) { // nor one the installer did not write
+		return nil, nil
+	}
 	ca, err := registry.ReadCA(in.path(RegistryCAFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil

@@ -241,17 +241,33 @@ func TestEndOfInputOrCtrlCNeverAnswers(t *testing.T) {
 	}
 }
 
+// A .env the installer did not write, made while the form asks, is never replaced either.
+func TestAForeignEnvMadeDuringTheFormIsRefused(t *testing.T) {
+	e := newEnv(t)
+	delete(e.vars, "ADMIN_EMAIL")
+	p := &fakePrompter{answers: map[string]string{"ADMIN_EMAIL": "a@x"}, onAsk: func() {
+		_ = os.MkdirAll(e.dir, 0o755)
+		_ = os.WriteFile(filepath.Join(e.dir, ".env"), []byte("X='dev'\n"), 0o600)
+	}}
+	if err := e.install(func(o *Options) { o.Prompt = p }); err == nil || !strings.Contains(err.Error(), "would replace its .env") {
+		t.Fatalf("err = %v", err)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(e.dir, ".env")); string(raw) != "X='dev'\n" || len(e.docker.ran("pull")) != 0 {
+		t.Errorf("the .env was replaced, or images pulled: %q", raw)
+	}
+}
+
 func TestADirectoryTakenDuringTheFormIsRefused(t *testing.T) {
 	e := newEnv(t)
 	delete(e.vars, "ADMIN_EMAIL")
 	p := &fakePrompter{answers: map[string]string{"ADMIN_EMAIL": "a@x"}, onAsk: func() {
 		_ = os.MkdirAll(e.dir, 0o755)
-		_ = os.WriteFile(filepath.Join(e.dir, ".env"), []byte("X='other run'\n"), 0o600)
+		_ = os.WriteFile(filepath.Join(e.dir, ".env"), []byte("STOWAGE_NAME='notes'\nX='other run'\n"), 0o600)
 	}}
 	if err := e.install(func(o *Options) { o.Prompt = p }); err == nil || !strings.Contains(err.Error(), "now holds an install") {
 		t.Fatalf("err = %v", err)
 	}
-	if raw, _ := os.ReadFile(filepath.Join(e.dir, ".env")); string(raw) != "X='other run'\n" || len(e.docker.ran("pull")) != 0 {
+	if raw, _ := os.ReadFile(filepath.Join(e.dir, ".env")); string(raw) != "STOWAGE_NAME='notes'\nX='other run'\n" || len(e.docker.ran("pull")) != 0 {
 		t.Errorf("the other run's .env was replaced, or images pulled: %q", raw)
 	}
 }

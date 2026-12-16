@@ -410,6 +410,9 @@ func (in *Installer) Install(ctx context.Context) (err error) {
 	}
 	o.Dir = dir
 	if _, err := os.Stat(in.path(envName)); err == nil {
+		if err := in.foreignEnv(dir); err != nil {
+			return err
+		}
 		if o.Secrets != nil {
 			return refuse("leave out --secrets: a re-run keeps the install's secrets", "%s holds an install, which keeps its secrets: --secrets is for a first install (a machine made again)", dir)
 		}
@@ -977,10 +980,23 @@ func tlsPublish(http, https int) (publish, error) {
 	return p, nil
 }
 
+// foreignEnv refuses a first install in dir, which holds a .env the installer did not write
+// (readRecord): an install never replaces it, it goes in a directory of its own.
+func (in *Installer) foreignEnv(dir string) error {
+	_, err := readRecord(in.path(envName))
+	if !isNotRecord(err) {
+		return nil
+	}
+	return refuse(in.fixOn("give --dir a directory of the install's own (a new or empty one)", ""), "%s holds no install, and an install there would replace its .env: %w", dir, err)
+}
+
 // dirFree refuses a directory another run or project has taken: an install's .env, or a
 // compose.yaml with none. Anything else is free: the lifecycle lock's file a refused first
 // install left, in the directory it made, included.
 func (in *Installer) dirFree(dir string) error {
+	if err := in.foreignEnv(dir); err != nil {
+		return err
+	}
 	if _, err := os.Stat(in.path(envName)); err == nil {
 		return refuse("run the installer again: the run finishes that install", "%s now holds an install: run again to finish it", dir)
 	}

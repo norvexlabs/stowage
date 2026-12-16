@@ -15,6 +15,7 @@ import (
 func auditCmd(o *options) *cobra.Command {
 	var channel, failOn, db string
 	var revision int
+	var all, osOnly bool
 	c := &cobra.Command{
 		Use:   "audit [<version>]",
 		Short: "Check a release's SBOMs are attested by a trusted key and scan them for known vulnerabilities",
@@ -40,32 +41,43 @@ func auditCmd(o *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			rep, err := pub.Audit(cmd.Context(), channel, v, revision, *s, gate)
+			rep, err := pub.Audit(cmd.Context(), channel, v, revision, *s, gate, osOnly)
 			if ng, ok := errors.AsType[*sbom.NoGateError](err); ok {
 				return refusedExit(o, install.Refused{Reason: ng.Error(), Fix: ng.Fix()})
+			}
+			if no, ok := errors.AsType[*sbom.NoOSError](err); ok {
+				return refusedExit(o, install.Refused{Reason: no.Error(), Fix: no.Fix()})
 			}
 			if err != nil {
 				return err
 			}
-			if o.json {
+			verdict := rep.Verdict(min, on)
+			if gate {
+				verdict = rep.GateVerdict()
+			}
+			rep.SetFails(verdict)
+			switch {
+			case o.json:
 				err = rep.JSON(o.out)
-			} else {
+			case all:
+				err = rep.PrintAll(o.out)
+			default:
 				err = rep.Print(o.out)
 			}
 			if err != nil {
 				return err
 			}
-			if gate {
-				return rep.GateVerdict()
-			}
-			return rep.Verdict(min, on)
+			return verdict
 		},
 	}
 	c.Flags().StringVar(&channel, "channel", "", "channel (default: the one that moves latest, else the first)")
 	c.Flags().IntVar(&revision, "revision", 1, "package revision (with <version>)")
 	c.Flags().StringVar(&failOn, "fail-on", "none", "exit non-zero on a vulnerability at or above this severity: none, negligible, low, medium, high, critical; or gate: where the release's audit gate, run now, refuses (its level, fixable findings alone when it counts those)")
 	c.Flags().StringVar(&db, "db", "", "a grype database archive to scan with, for a host that does not reach grype's servers")
+	c.Flags().BoolVar(&all, "all", false, "print every finding, each advisory in each file, not the verdict and what needs attention alone")
+	c.Flags().BoolVar(&osOnly, "os", false, "audit the VM's OS alone (the OS bundle and its disks), which the audit leaves out without it")
 	c.Flags().BoolVar(&o.json, "json", false, "machine-readable output")
+	c.MarkFlagsMutuallyExclusive("all", "json")
 	return c
 }
 

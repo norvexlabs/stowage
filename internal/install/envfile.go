@@ -3,6 +3,7 @@ package install
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -57,6 +58,62 @@ func ReadEnvFile(path string) (*EnvFile, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseEnv(path, raw)
+}
+
+// recordKey is the key every install's record holds (decide writes it first among Stowage's): a
+// .env without it is not one the installer wrote.
+const recordKey = "STOWAGE_NAME"
+
+// notRecordError is a .env in an install's place that the installer did not write: it holds no
+// recordKey. The directory holds no install (a source checkout's own .env, for one).
+type notRecordError struct{ path string }
+
+func (e notRecordError) Error() string {
+	return fmt.Sprintf("%s is not an install's record (it holds no %s; the installer did not write it)", e.path, recordKey)
+}
+
+// readRecord reads an install's record, the .env at path. One holding no recordKey — read, or not
+// read with no line starting "STOWAGE_NAME=" — is notRecordError; one that does not read but holds
+// such a line is a damaged record, refused with what does not read in it (its keys are unknown).
+func readRecord(path string) (*EnvFile, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	env, err := parseEnv(path, raw)
+	if err != nil {
+		for line := range strings.Lines(string(raw)) {
+			if strings.HasPrefix(line, recordKey+"=") {
+				return nil, err
+			}
+		}
+		return nil, notRecordError{path}
+	}
+	if _, ok := env.Get(recordKey); !ok {
+		return nil, notRecordError{path}
+	}
+	return env, nil
+}
+
+// hasRecord reports whether the install directory holds an install's record: a .env, unless one
+// the installer did not write (readRecord); one that cannot be read or does not parse is one.
+func (in *Installer) hasRecord() bool {
+	if !fileExists(in.path(envName)) {
+		return false
+	}
+	_, err := readRecord(in.path(envName))
+	return !isNotRecord(err)
+}
+
+// isNotRecord reports whether err is a .env the installer did not write.
+func isNotRecord(err error) bool {
+	var nr notRecordError
+	return errors.As(err, &nr)
+}
+
+// parseEnv parses raw, the file at path, as WriteFile writes it.
+func parseEnv(path string, raw []byte) (*EnvFile, error) {
 	e := NewEnvFile()
 	sc := bufio.NewScanner(bytes.NewReader(raw))
 	sc.Buffer(nil, maxEnvLine)

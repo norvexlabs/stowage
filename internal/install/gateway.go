@@ -1313,10 +1313,10 @@ func (in *Installer) lockedRevert(ctx context.Context) error {
 	}
 	// The consent published them on IPv4 alone (allowV4Only); the next start publishes them on
 	// every address, which a revert never starts itself (the stack may be stopped).
-	if routes := in.allowRoutes(); len(routes) > 0 && fileExists(in.path(envName)) {
+	if routes := in.allowRoutes(); len(routes) > 0 && in.hasRecord() {
 		in.O.logf("note: the L4 routes %s are open to every source now, and stay published on IPv4 alone until the next start, which publishes them on every address: `%s --dir %s --no-input --no-provision`", strings.Join(routes, ", "), in.ctl(), in.gatewayDir())
 	}
-	if get, err := in.installedEnv(); err == nil && fileExists(in.path(envName)) {
+	if get, err := in.installedEnv(); err == nil && in.hasRecord() {
 		if held := in.heldNamesIn(get); len(held) > 0 {
 			in.O.logf("note: %s answer on every interface now, published as the consent published them (on IPv4 alone, but the front with the stack's IPv6 on) until the next start, which publishes them on every address: `%s --dir %s --no-input --no-provision`", strings.Join(held, ", "), in.ctl(), in.gatewayDir())
 		}
