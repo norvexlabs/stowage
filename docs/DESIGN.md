@@ -1163,7 +1163,9 @@ for layout and colour. Raw `read` prompts are not used.
   outside `--json`, `--sarif`, accessible mode and `NO_COLOR`; otherwise every helper prints the
   exact text the command printed before it had styles (tabwriter tables, `%-Ns` fields, silent
   waits), which tests hold byte for byte against goldens. Suites, the provider and stowage-deploy
-  read only the plain text or `--json`, so styling can never break them.
+  read only the plain text or `--json`, so styling can never break them. No other package styles or imports
+  Charm (the prompter takes huh): CLAUDE.md's code rule, held by `TestNoUIOutsideInternalUI`, so
+  new output cannot drift from the one look or leak escapes into the plain text.
 - **A ship's checklist shares the terminal with Docker by never redrawing above it.** Docker's
   build output goes straight to the terminal (its own TTY progress, which a pipe would turn into
   plain text), so nothing of Stowage's moves the cursor over it: each step prints one header line

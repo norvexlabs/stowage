@@ -336,9 +336,20 @@ asks for one:
   field named after an algorithm (`public_key_p384`). Every algorithm in use is in DESIGN's
   cryptography inventory, with the upstream release that would bring its post-quantum successor.
 - **No mTLS, no client certificates**: registry auth is a pull account + a publisher token.
-- **Operator-facing terminal UI uses Charm's components** (huh forms, bubbles spinners/progress,
-  lipgloss layout) — never raw `read` prompts or hand-rolled ANSI. Every interactive step also
-  works without a TTY (flags, environment, `--answers` file) and in accessible mode.
+- **Operator-facing terminal UI goes through `internal/ui`**: every output of `stowage` and
+  `<short>-stow` meant for a person is written with its `Printer` (heading, OK, warn, error, dim,
+  bold, `Field`, `Warning`), its `Table`, its `Spin`/`Wait` and its `RunLog` (checklist, progress,
+  `LogLine`/`Key`), under its one styled/plain rule — so a terminal gets one look and everything
+  else the plain text. A new listing is a `Table`, a new wait a spinner or wait, a new question
+  goes through `internal/install`'s Prompter (huh, its accessible line mode); a missing style is
+  added to `internal/ui`, never written beside it. Charm's packages (lipgloss, bubbles, bubbletea,
+  huh, `charmbracelet/x`) are imported only by `internal/ui`, huh by the prompter
+  (`internal/install/prompt.go`) too, and `charmbracelet/x/ansi` by a test that strips escapes;
+  no other Go file writes a terminal escape. **Plain output is a contract** (not a terminal,
+  `--json`, `--sarif`, accessible mode, `NO_COLOR`): suites and tools read it, so a change to it
+  is deliberate, its golden updated in the same change, and a command or message path added or
+  converted gets a plain golden. Every interactive step also works without a TTY (flags,
+  environment, `--answers` file) and in accessible mode.
 - **Dependencies**: licence compatible with Apache-2.0, maintained (e.g. `go.yaml.in/yaml/v3`, not
   the archived `gopkg.in/yaml.v3`), added through `make tidy`. Prefer the standard library.
 - **OpenTofu modules are written against the provider's latest release**: before writing or
@@ -370,6 +381,11 @@ asks for one:
   match kills the one still writing with SIGPIPE, and the check fails whatever it found, more often
   under the parallel suites' load. A first line is `sed -n 1p`; neither helper is negated (a negated
   grep passes on its failure). `TestNoSuitePipeClosesEarly` refuses the other way.
+- Terminal UI stays in `internal/ui`: `TestNoUIOutsideInternalUI` refuses a Charm import outside
+  the places the code rule allows and a terminal escape (`\x1b[`, `\033[`, `\u001b[`, an ESC
+  rune, however spelled) in a non-test Go file outside `internal/ui`; `TestNoPromptBypassesTheForms`
+  refuses a question asked around the prompter. A styled print is tested against its plain golden
+  with the escapes stripped (`ansi.Strip`).
 - **Fast**: `go test ./...` stays around 4 s. A test never waits out real seconds — a timeout is
   scaled by an unexported unit or delay the test shortens — and a test that sets no environment
   and no package variable runs with `t.Parallel()`.
