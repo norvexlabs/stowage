@@ -10,6 +10,7 @@ import (
 
 	"github.com/norvexlabs/stowage/internal/install"
 	"github.com/norvexlabs/stowage/internal/sbom"
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 func auditCmd(o *options) *cobra.Command {
@@ -42,7 +43,10 @@ func auditCmd(o *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			wait := ui.New(o.err, o.json || sarif).Spin("auditing the release: its SBOMs read and scanned")
+			pub.Log = wait
 			rep, err := pub.Audit(cmd.Context(), channel, v, revision, *s, gate, osOnly)
+			wait.Stop()
 			if ng, ok := errors.AsType[*sbom.NoGateError](err); ok {
 				return refusedExit(o, install.Refused{Reason: ng.Error(), Fix: ng.Fix()})
 			}
@@ -64,9 +68,9 @@ func auditCmd(o *options) *cobra.Command {
 			case sarif:
 				err = rep.SARIF(o.out, o.buildVersion)
 			case all:
-				err = rep.PrintAll(o.out)
+				err = rep.PrintAllTo(ui.New(o.out, false))
 			default:
-				err = rep.Print(o.out)
+				err = rep.PrintTo(ui.New(o.out, false))
 			}
 			if err != nil {
 				return err
@@ -104,6 +108,12 @@ func (o *options) docker() sbom.Docker {
 	return sbom.DockerCLI
 }
 
+// exportLine prints an artifact sbom export wrote: its name in a column of 12, its digest, its
+// SBOM's path and its VEX's.
+func exportLine(p ui.Printer, dir string, a sbom.Exported) {
+	p.Field(12, a.Name, a.Digest+"  "+filepath.Join(dir, a.File)+sbom.VEXText(dir, a))
+}
+
 func sbomCmd(o *options) *cobra.Command {
 	root := &cobra.Command{Use: "sbom", Short: "A release's SBOMs (SPDX), attested by the release key"}
 	var channel string
@@ -122,10 +132,14 @@ func sbomCmd(o *options) *cobra.Command {
 			if len(args) == 2 {
 				v = args[0]
 			}
+			wait := ui.New(o.err, false).Spin("exporting the release's SBOMs")
+			pub.Log = wait
 			idx, err := pub.ExportSBOMs(cmd.Context(), channel, v, revision, dir)
+			wait.Stop()
+			out := ui.New(o.out, false)
 			for _, a := range idx.Artifacts {
 				if a.File != "" {
-					fmt.Fprintf(o.out, "%-12s %s  %s%s\n", a.Name, a.Digest, filepath.Join(dir, a.File), sbom.VEXText(dir, a))
+					exportLine(out, dir, a)
 				}
 			}
 			return err

@@ -216,6 +216,43 @@ func TestAFileBlobGoesUpInChunksAndResumes(t *testing.T) {
 		}
 	})
 
+	t.Run("its progress shown in place of its lines", func(t *testing.T) {
+		f, c, out, repo, b := uploadFixture(t)
+		var rec progressRecord
+		c.progress = &rec
+		f.patch = func(n int, w http.ResponseWriter, r *http.Request) bool {
+			time.Sleep(6 * time.Millisecond) // progress lines, every 30 ms, were they logged
+			if n == 1 {
+				drop(w, r)
+			}
+			return false
+		}
+		if err := pushed(t, c, repo, b); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), " %), ") || !strings.Contains(out.String(), "from the last byte acknowledged") {
+			t.Errorf("the log, progress shown:\n%s", out)
+		}
+		if len(rec.done) < 2 || rec.done[len(rec.done)-1] != b.size || !slices.IsSorted(rec.done) || rec.total != b.size || rec.ended != 1 || rec.label != "disk.raw" {
+			t.Errorf("progress %+v of %d", rec, b.size)
+		}
+	})
+
+	t.Run("its progress not shown is logged", func(t *testing.T) {
+		f, c, out, repo, b := uploadFixture(t)
+		c.progress = &progressRecord{hidden: true}
+		f.patch = func(int, http.ResponseWriter, *http.Request) bool {
+			time.Sleep(6 * time.Millisecond) // progress lines, every 30 ms
+			return false
+		}
+		if err := pushed(t, c, repo, b); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), " %), ") {
+			t.Errorf("the log, progress not shown:\n%s", out)
+		}
+	})
+
 	t.Run("already there", func(t *testing.T) {
 		f, c, _, repo, b := uploadFixture(t)
 		if err := pushed(t, c, repo, b); err != nil {
@@ -1081,3 +1118,20 @@ func TestAChunkCeilingRecovers(t *testing.T) {
 		}
 	})
 }
+
+// progressRecord records what a push shows of its progress.
+type progressRecord struct {
+	label  string
+	done   []int64
+	total  int64
+	ended  int
+	hidden bool // it reports showing nothing: the push logs its progress lines
+}
+
+func (p *progressRecord) Progress(label string, done, total int64) bool {
+	p.label, p.total = label, total
+	p.done = append(p.done, done)
+	return !p.hidden
+}
+
+func (p *progressRecord) ProgressDone(string) { p.ended++ }

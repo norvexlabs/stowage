@@ -1,0 +1,22 @@
+stdout:
+notes 1.0.0 revision 1 · channel stable · tag 1.0.0 · seq 1
+sha256:<hex>
+docker: installable
+kubernetes: installable
+Not signed (no signing): an install trusts whatever the registry serves.
+Then: docker run --rm <registry>/acme/notes/notes-installer@sha256:<hex> > notes.sh
+
+stderr:
+chart: push sha256:<hex>
+installer: push sha256:<hex>
+image api: tag sha256:<hex> → 1.0.0
+image postgres: tag sha256:<hex> → 1.0.0
+image web: tag sha256:<hex> → 1.0.0
+image front: tag sha256:<hex> → 1.0.0
+image backup: tag sha256:<hex> → 1.0.0
+image chown: tag sha256:<hex> → 1.0.0
+installer: tag sha256:<hex> → 1.0.0
+chart: tag sha256:<hex> → charts/notes-stable:0.1.0
+release 1.0.0 published (seq 1)
+channel stable → 1.0.0
+installer :latest → 1.0.0

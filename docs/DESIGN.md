@@ -1164,6 +1164,15 @@ for layout and colour. Raw `read` prompts are not used.
   exact text the command printed before it had styles (tabwriter tables, `%-Ns` fields, silent
   waits), which tests hold byte for byte against goldens. Suites, the provider and stowage-deploy
   read only the plain text or `--json`, so styling can never break them.
+- **A ship's checklist shares the terminal with Docker by never redrawing above it.** Docker's
+  build output goes straight to the terminal (its own TTY progress, which a pipe would turn into
+  plain text), so nothing of Stowage's moves the cursor over it: each step prints one header line
+  as it starts (the publisher's `Step`, which never writes to the log), the log's lines go
+  indented under it, and the ticked checklist is printed once, when the run ends. The only
+  redrawn line is a chunked push's progress bar, the last line, erased before any log line and
+  drawn again after it: pushes run when no Docker command does, so nothing else writes there
+  meanwhile. Builds and disk images show Docker's own progress, no spinner; a live list redrawn
+  in place (bubbletea) would fight Docker for the cursor.
 - The same binary is the Docker shape's lifecycle command (`<short>-stow` is a name for it), so a
   re-run takes the first install's flags (`--set`, `--answers`, `--domains`, the front's ports) to
   change what the install recorded.

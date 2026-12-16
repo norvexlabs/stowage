@@ -577,8 +577,27 @@ not decode (exit `1`).
 The text output for people is styled only on a terminal: colours, bold headings, `warning:` and
 the error's prefix (`stowage:`, `error:`) in colour, tables laid out by lipgloss (`stowage plan`,
 `stowage releases`, `backup list` on the VM), the key column of `status` (every shape), and a
-spinner on standard error while `stowage releases` and `stowage verify` read the registry. It is
-plain, byte for byte the text below and on each command's page, whenever any of these holds:
+spinner on standard error while `stowage releases` and `stowage verify` read the registry. On the
+publisher's side, styled too:
+
+- `stowage ship` and `stowage promote`: their log on standard error is a checklist — a header
+  line as each step starts (`plan`, `image <key>`, `os bundle`, `disks`, `opentofu`, `chart`,
+  `installer`, `audit`, `tags`, `release`, `verify`, `channel`, `cleanup`; a promotion's `source`
+  first), the log's lines indented under it, a `warning:` in colour, and once the run ends the
+  steps ticked, each with its warnings counted, the one a failed run stopped in marked. Docker's
+  build output streams to the terminal as Docker writes it, between the header lines. A large
+  blob's chunked push (a disk) is a progress bar with its bytes on the last line, in place of the
+  `push …: … of … (… %)` lines a plain log gets every 30 seconds; its retries and its end are
+  logged as lines all the same;
+- a spinner while `stowage yank`, `prune`, `audit`, `sbom export`, `resolve` and `fetch` read or
+  write the registry or scan;
+- `stowage audit`'s verdict, each module's state and every count in its severity's colour
+  (critical and high as errors, medium as a warning, the lower ones dimmed), `audit --all`'s
+  severities likewise;
+- `stowage lint`'s (and a refused ship's) `error` and `warning`, and its total; the key column of
+  `resolve`, `fetch` and `sbom export`; a refusal's `stowage:` prefix and its `to go on:` hint.
+
+It is plain, byte for byte the text below and on each command's page, whenever any of these holds:
 
 - the stream is not a terminal (a pipe, a file, a program reading it) — each stream is judged on
   its own, so `stowage plan 2>log` styles its table and leaves the log plain;

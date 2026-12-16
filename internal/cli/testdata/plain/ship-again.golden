@@ -1,0 +1,16 @@
+stdout:
+notes 1.0.0 revision 1 · channel beta · tag beta-1.0.0 · seq 1
+sha256:<hex>
+docker: installable
+kubernetes: installable
+Not signed (no signing): an install trusts whatever the registry serves.
+Then: docker run --rm <registry>/acme/notes/notes-installer@sha256:<hex> > notes.sh
+
+stderr:
+release beta-1.0.0 unchanged
+image api: beta-1.0.0 unchanged
+image postgres: beta-1.0.0 unchanged
+image web: beta-1.0.0 unchanged
+image front: beta-1.0.0 unchanged
+image backup: beta-1.0.0 unchanged
+image chown: beta-1.0.0 unchanged

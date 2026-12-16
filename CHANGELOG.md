@@ -13,6 +13,14 @@ follow [SemVer](https://semver.org/).
   the front's, and without `--ipv6` an IPv6 client is the stack network's IPv4 gateway. Other
   client headers (`Forwarded`, `X-Real-IP`) pass as sent unless `strip_headers` lists them; on
   Kubernetes the chart's ingress decides.
+- On a terminal, `stowage ship` and `stowage promote` show their steps as a checklist: a header
+  line as each step starts, the log under it, and the steps ticked once the run ends, with their
+  warnings counted and the step a failed run stopped in marked; Docker's build output streams as
+  before. A disk's push is a progress bar with its bytes, in place of its progress lines.
+  `stowage yank`, `prune`, `audit`, `sbom export`, `resolve` and `fetch` show a spinner while they
+  wait; `stowage audit` colours its verdict and counts by severity; `stowage lint` colours its
+  errors and warnings. Outside a terminal, under `--json` or `--sarif`, in accessible mode and with
+  `NO_COLOR` set, the output is unchanged, byte for byte.
 
 ## [0.70.0] - 2026-12-16
 

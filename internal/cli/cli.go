@@ -75,6 +75,17 @@ type options struct {
 	json     bool
 	now      func() time.Time
 	out, err io.Writer
+	// runLog is the run log on err (log), made once per run.
+	runLog *ui.RunLog
+}
+
+// log is the run's log on standard error: what the publisher logs, styled on a terminal (not
+// under --json), the run's steps and a push's progress with it; plain, err itself.
+func (o *options) log() *ui.RunLog {
+	if o.runLog == nil {
+		o.runLog = ui.New(o.err, o.json).RunLog()
+	}
+	return o.runLog
 }
 
 func (o *options) specFile() string {
@@ -209,17 +220,26 @@ func lintCmd(o *options) *cobra.Command {
 					return err
 				}
 			} else {
+				out := ui.New(o.out, false)
 				for _, f := range res.Findings {
-					fmt.Fprintln(o.out, f)
+					fmt.Fprintln(o.out, findingLine(out, f))
 				}
 				for _, a := range res.Accepted {
-					fmt.Fprintln(o.out, a)
+					fmt.Fprintln(o.out, out.Dim(fmt.Sprint(a)))
 				}
-				fmt.Fprintf(o.out, "%d error(s), %d warning(s)", res.Errors(), len(res.Findings)-res.Errors())
+				total := fmt.Sprintf("%d error(s), %d warning(s)", res.Errors(), len(res.Findings)-res.Errors())
 				if n := len(res.Accepted); n > 0 {
-					fmt.Fprintf(o.out, ", %d accepted", n)
+					total += fmt.Sprintf(", %d accepted", n)
 				}
-				fmt.Fprintln(o.out)
+				switch {
+				case res.Errors() > 0:
+					total = out.Error(total)
+				case len(res.Findings) > 0:
+					total = out.Warn(total)
+				default:
+					total = out.OK(total)
+				}
+				fmt.Fprintln(o.out, total)
 			}
 			if res.Errors() > 0 {
 				return ExitError{Code: 1}
@@ -229,6 +249,17 @@ func lintCmd(o *options) *cobra.Command {
 	}
 	c.Flags().BoolVar(&o.json, "json", false, "machine-readable output")
 	return c
+}
+
+// findingLine is a lint finding as its String says it, its severity styled when p is.
+func findingLine(p ui.Printer, f lint.Finding) string {
+	sev := string(f.Severity)
+	if f.Severity == lint.Error {
+		sev = p.Error(sev)
+	} else {
+		sev = p.Warn(sev)
+	}
+	return fmt.Sprintf("%s: %s: %s", sev, f.Where, f.Message)
 }
 
 func versionCmd(o *options) *cobra.Command {

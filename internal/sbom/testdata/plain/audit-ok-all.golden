@@ -1,0 +1,14 @@
+notes 1.0.0 (revision 1, stable)
+the release's audit gate is not applied: published by Stowage 0.66.0, before releases recorded their gate; nothing is accepted
+the VM's OS (the OS bundle and its disks) is not audited here: `notes-stow audit --dir /srv/notes --os` audits it
+critical  api    CVE-2   zlib 1 (deb)                        no fix yet
+critical  front  CVE-6   openssl 3 (apk)                     fixed in 3.1; accepted until 2027-02-01: r
+high      api    CVE-5   tar 1 (deb)                         won't fix
+high      api    GO-1    golang.org/x/net 0.1.0 (go-module)  fixed in 0.2.0; not affected: code not linked
+medium    api    CVE-4   curl 8 (deb)                        fixed in 8.1
+low       api    CVE-3   bash 5 (deb)                        no fix yet
+unknown   api    CVE-1   zlib 1 (deb)                        no fix yet
+unknown   api    CVE-10  curl 8 (deb)                        fixed in 8.1
+3 artifacts, vulnerabilities: 2 critical, 1 high, 1 medium, 1 low, 2 unknown
+  the project's: fixable 1 medium, 1 unknown; no fix yet 1 critical, 1 low, 1 unknown; won't fix 1 high; not affected (code not linked) 1 high
+  Stowage's: fixable 1 critical; no fix yet none; won't fix none; not affected (code not linked) none

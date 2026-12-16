@@ -44,8 +44,9 @@ func (o *options) lintGate() error {
 	if res.Errors() == 0 {
 		return nil
 	}
+	p := ui.New(o.err, o.json)
 	for _, f := range res.Findings {
-		fmt.Fprintln(o.err, f)
+		fmt.Fprintln(o.err, findingLine(p, f))
 	}
 	return fmt.Errorf("lint: %d error(s): fix them before publishing", res.Errors())
 }
@@ -93,8 +94,9 @@ func (o *options) publisher(ctx context.Context, p *project.Project, a access) (
 			up, cloudVars, cloudErr = o.clouds(p, cache)
 		}
 	}
-	// A large blob's push logs its progress where the run logs.
-	reg := registry.New(kc, append(slices.Clip(o.registryOpts), registry.WithLog(o.err))...)
+	// A large blob's push logs its progress where the run logs; on a terminal, as a progress bar.
+	log := o.log()
+	reg := registry.New(kc, append(slices.Clip(o.registryOpts), registry.WithLog(log), registry.WithProgress(log))...)
 	var signer publish.Signer
 	if a != listAccess {
 		if signer, err = o.signer(ctx, p, kc, a, reg); err != nil {
@@ -158,7 +160,8 @@ func (o *options) publisher(ctx context.Context, p *project.Project, a access) (
 		VEX:            vex,
 		AuditOverride:  o.auditOverride,
 		Now:            o.now,
-		Log:            o.err,
+		Log:            log,
+		Step:           log.Step,
 	}, nil
 }
 
@@ -515,6 +518,7 @@ func (o *options) ship(ctx context.Context, channel string, revision int, want s
 		}
 	}
 	r, err := pub.Ship(ctx, publish.ShipOptions{Version: v, Channel: channel, Revision: revision, Disks: disks})
+	o.log().Finish(err)
 	if err := o.published(p, r, err); err != nil {
 		return err
 	}
@@ -530,7 +534,7 @@ func (o *options) published(p *project.Project, r *publish.Ref, err error) error
 		if perr := o.printRelease(p, r); perr != nil {
 			return perr
 		}
-		fmt.Fprintf(o.err, "stowage: %v\n", ce)
+		ui.New(o.err, o.json).ErrorLine("stowage:", ce)
 		return ExitError{Code: 3}
 	}
 	if err != nil {
@@ -630,6 +634,7 @@ func promoteCmd(o *options) *cobra.Command {
 				return err
 			}
 			r, err := pub.Promote(cmd.Context(), v, from, to, revision)
+			o.log().Finish(err)
 			if err := o.published(p, r, err); err != nil {
 				return err
 			}
@@ -662,6 +667,9 @@ func yankCmd(o *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			wait := ui.New(o.err, false).Spin("yanking " + args[0] + " on the registry")
+			defer wait.Stop()
+			pub.Log = wait
 			return pub.Yank(cmd.Context(), channel, args[0], revision, reason)
 		},
 	}
@@ -695,11 +703,14 @@ func pruneCmd(o *options) *cobra.Command {
 				v = args[0]
 			}
 			var pruned []string
+			wait := ui.New(o.err, false).Spin("pruning the channel " + channel + " on the registry")
+			pub.Log = wait
 			if keeping {
 				pruned, err = pub.PruneKeep(cmd.Context(), channel, keep)
 			} else {
 				pruned, err = pub.Prune(cmd.Context(), channel, v)
 			}
+			wait.Stop()
 			for _, t := range pruned {
 				fmt.Fprintln(o.out, t)
 			}

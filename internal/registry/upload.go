@@ -103,12 +103,16 @@ func (c *Client) pushFile(ctx context.Context, repo name.Repository, b Blob) err
 		b:            b,
 		f:            f,
 		log:          c.log,
+		progress:     c.progress,
 		label:        cmpLabel(b),
 		chunk:        chunkMin,
 		least:        chunkMin,
 		ceiling:      c.ceiling(repo),
 	}
 	err = u.run(ctx)
+	if u.progress != nil {
+		u.progress.ProgressDone(progressLabel(b))
+	}
 	if err != nil {
 		u.abort(ctx)
 	}
@@ -199,6 +203,14 @@ func cmpLabel(b Blob) string {
 	return b.digest.String()
 }
 
+// progressLabel names a blob on a progress bar, short: its title, else its short digest.
+func progressLabel(b Blob) string {
+	if t := b.Annotations[TitleAnnotation]; t != "" {
+		return t
+	}
+	return Short(b.digest.String())
+}
+
 type upload struct {
 	hc       *http.Client
 	commitHC *http.Client // hc, with the commit's bound on its response; made by commitClient
@@ -212,6 +224,7 @@ type upload struct {
 	b          Blob
 	f          *os.File
 	log        io.Writer
+	progress   Progress // shown the bytes acknowledged, in place of the progress lines while it shows them
 	label      string
 	loc        *url.URL  // the upload session
 	off        int64     // the bytes the registry acknowledged
@@ -287,7 +300,8 @@ func (u *upload) run(ctx context.Context) error {
 		}
 		if err == nil {
 			wait = retryWait * uploadUnit
-			if time.Since(logged) >= progressEvery*uploadUnit && u.off < u.b.size {
+			shown := u.progress != nil && u.progress.Progress(progressLabel(u.b), u.off, u.b.size)
+			if !shown && time.Since(logged) >= progressEvery*uploadUnit && u.off < u.b.size {
 				logged = time.Now()
 				rate := float64(u.off) / time.Since(u.from).Seconds()
 				u.logf("push %s: %s of %s (%d %%), %s/s", u.label, size(u.off), size(u.b.size), u.off*100/u.b.size, size(int64(rate)))

@@ -1,0 +1,11 @@
+notes 1.0.0 (revision 1, stable)
+OK: nothing needs your attention.
+  3 artifacts audited
+the release's audit gate is not applied: published by Stowage 0.66.0, before releases recorded their gate; nothing is accepted
+the VM's OS (the OS bundle and its disks) is not audited here: `notes-stow audit --dir /srv/notes --os` audits it
+
+api, the project's image: OK; 1 fixable, lower severity; 1 fixable, not rated yet; 3 with no fix yet (1 critical); 1 with no fix coming (1 high); 1 not affected (1 high)
+front, built by Stowage: OK; 1 accepted by the gate until 2027-02-01 (1 critical)
+nothing to act on: backup
+
+Every finding, each advisory in each file: `notes-stow audit --dir /srv/notes --all`.

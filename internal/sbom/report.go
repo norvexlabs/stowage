@@ -1,6 +1,7 @@
 package sbom
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 // Severity is a finding's, as grype rates it; ordered, Unknown lowest.
@@ -274,7 +277,13 @@ func (r Report) JSON(w io.Writer) error {
 
 // PrintAll writes r for a terminal in full (audit --all): every finding by severity, highest
 // first, then a summary.
-func (r Report) PrintAll(w io.Writer) error {
+func (r Report) PrintAll(w io.Writer) error { return r.PrintAllTo(ui.Printer{W: w}) }
+
+// PrintAllTo is PrintAll on p's writer, styled when p is: each finding's severity in its style
+// (severityStyle), an artifact not audited as an error. The columns are laid out on the plain
+// text, so they line up as PrintAll's.
+func (r Report) PrintAllTo(st ui.Printer) error {
+	w := st.W
 	// A VM's OS carries its release without a channel: what is not known is left out.
 	about := []string{fmt.Sprintf("revision %d", r.Revision)}
 	for _, s := range []string{r.Channel, r.Tag} {
@@ -282,22 +291,35 @@ func (r Report) PrintAll(w io.Writer) error {
 			about = append(about, s)
 		}
 	}
-	fmt.Fprintf(w, "%s %s (%s)", r.Project, r.Version, strings.Join(about, ", "))
+	head := fmt.Sprintf("%s %s (%s)", r.Project, r.Version, strings.Join(about, ", "))
 	if r.DBBuilt != "" {
-		fmt.Fprintf(w, ", vulnerability database built %s", r.DBBuilt)
+		head += ", vulnerability database built " + r.DBBuilt
 	}
-	fmt.Fprintln(w)
-	r.gateLines(w)
-	r.notes(w)
+	fmt.Fprintln(w, st.Heading(head))
+	r.gateLines(w, st)
+	r.notes(w, st)
 	type row struct {
 		subject string
 		f       Finding
 	}
 	var rows []row
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	var table bytes.Buffer
+	tw := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
+	// Each row's lines, in the order written: a cell may hold a newline (an allowance's reason, an
+	// error), so a row is one line or more. Its first line is styled: an error for a subject not
+	// audited (sev -1), else its severity, which starts it.
+	type span struct {
+		sev   Severity
+		lines int
+	}
+	var spans []span
+	put := func(sev Severity, line string) {
+		fmt.Fprint(tw, line)
+		spans = append(spans, span{sev, strings.Count(line, "\n")})
+	}
 	for _, s := range r.Subjects {
 		if s.Error != "" {
-			fmt.Fprintf(tw, "%s\t%s\tnot audited: %s\n", s.Label(), s.Digest, s.Error)
+			put(-1, fmt.Sprintf("%s\t%s\tnot audited: %s\n", s.Label(), s.Digest, s.Error))
 		}
 		for _, f := range s.Findings {
 			rows = append(rows, row{s.Label(), f})
@@ -307,10 +329,34 @@ func (r Report) PrintAll(w io.Writer) error {
 		return cmp.Or(cmp.Compare(b.f.Severity, a.f.Severity), cmp.Compare(a.subject, b.subject), cmp.Compare(a.f.ID, b.f.ID))
 	})
 	for _, x := range rows {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s %s (%s)%s\t%s%s\n", x.f.Severity, x.subject, x.f.ID, x.f.Package, x.f.Version, x.f.Type, inText(x.f), fixText(x.f), vexText(x.f)+acceptedText(x.f))
+		put(x.f.Severity, fmt.Sprintf("%s\t%s\t%s\t%s %s (%s)%s\t%s%s\n", x.f.Severity, x.subject, x.f.ID, x.f.Package, x.f.Version, x.f.Type, inText(x.f), fixText(x.f), vexText(x.f)+acceptedText(x.f)))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
+	}
+	// Plain, the table as laid out; styled, each row's lines (spans), its lines past the first
+	// as they are.
+	lines := []string{table.String()}
+	if st.On {
+		lines = strings.SplitAfter(table.String(), "\n")
+	}
+	at, left := -1, 0
+	for _, l := range lines {
+		if st.On && l != "" {
+			if left == 0 && at+1 < len(spans) {
+				at++
+				left = spans[at].lines
+				if sev := spans[at].sev; sev < 0 {
+					l = st.Error(strings.TrimSuffix(l, "\n")) + "\n"
+				} else if word := sev.String(); strings.HasPrefix(l, word) {
+					l = severityStyle(st, sev, word) + strings.TrimPrefix(l, word)
+				}
+			}
+			left--
+		}
+		if _, err := io.WriteString(w, l); err != nil {
+			return err
+		}
 	}
 	accepted := ""
 	if r.Gate != nil {

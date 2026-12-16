@@ -1,0 +1,16 @@
+notes 1.0.0 (revision 1, beta, beta-1.0.0), vulnerability database built 2026-12-01
+the release's audit gate (applied): refuses fixable high or critical findings; published past it: a hotfix; it fails now (--fail-on gate exits 1)
+the release's gate accepted CVE-0 in api until 2026-01-01: expired, its findings count
+web    not audited: unreadable:
+second line
+installer (darwin/arm64)            not audited: no SBOM
+critical                  front     GO-2    stdlib go1.24.1 (go-module)  fixed in 1.24.2
+high                      api       CVE-8   curl 8 (deb)                 fixed in 8.2
+high                      postgres  CVE-20  zlib 1 (deb)                 fixed in 2; accepted until 2027-01-01: line one
+high risk, line two
+medium      api    CVE-9  curl 8 (deb)                                          fixed in 8.1
+low         api    CVE-7  bash 5 (deb)                                          no fix yet
+negligible  front  GO-4   golang.org/x/net 0.1.0 (go-module) in /usr/bin/caddy  fixed in 0.3.0
+5 artifacts, vulnerabilities: 1 critical, 2 high, 1 medium, 1 low, 1 negligible; of which the release's gate accepted: 1 high
+  the project's: fixable 2 high, 1 medium; no fix yet 1 low; won't fix none; not affected (code not linked) none; of which the release's gate accepted 1 high
+  Stowage's: fixable 1 critical, 1 negligible; no fix yet none; won't fix none; not affected (code not linked) none; of which the release's gate accepted none

@@ -1,0 +1,5 @@
+stdout:
+error: deploy/compose.yaml:25: ${LOG_LEVEL} has no default and is no input, secret, safe default or route domain: compose would run with it empty or refuse to start
+1 error(s), 0 warning(s)
+
+stderr:

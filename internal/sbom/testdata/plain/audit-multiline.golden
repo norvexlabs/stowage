@@ -1,0 +1,26 @@
+notes 1.0.0 (revision 1, beta, beta-1.0.0), vulnerability database built 2026-12-01
+2 findings and 2 artifacts not audited need your attention.
+This audit fails (exit 1): not audited: installer (darwin/arm64).
+  3 artifacts audited
+the release's audit gate (applied): refuses fixable high or critical findings; published past it: a hotfix; it fails now (--fail-on gate exits 1)
+the release's gate accepted CVE-0 in api until 2026-01-01: expired, its findings count
+
+front, built by Stowage: 1 finding needs your attention: a Stowage release that fixes it, then a ship
+  stdlib go1.24.1 (go-module): 1 advisory (1 critical), fixed when built with Go 1.24.2
+  fixable, lower severity: 1 (1 negligible): a fix exists: a Stowage release that fixes it, then a ship
+
+api, the project's image: 1 finding needs your attention: rebuild it with the fix, then a ship
+  curl 8 (deb): 1 advisory (1 high), a fix exists upstream (8.2)
+  fixable, lower severity: 1 (1 medium): a fix exists: rebuild it with the fix, then a ship
+  no fix published yet: 1 (1 low), all in bash
+
+web, the project's image: not audited
+  web: not audited: unreadable:
+second line
+
+installer, built by Stowage: not audited
+  installer (darwin/arm64): not audited: no SBOM
+
+postgres, the project's image: OK; 1 accepted by the gate until 2027-01-01 (1 high)
+
+Every finding, each advisory in each file: `audit --all`.

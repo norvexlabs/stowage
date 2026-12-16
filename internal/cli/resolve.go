@@ -13,6 +13,7 @@ import (
 	"github.com/norvexlabs/stowage/internal/install"
 	"github.com/norvexlabs/stowage/internal/registry"
 	"github.com/norvexlabs/stowage/internal/sigverify"
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 // resolveCmd answers which installer a version's release names, its signature checked against the
@@ -36,24 +37,27 @@ func resolveCmd(o *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			wait := ui.New(o.err, o.json).Spin("resolving the release on the registry")
 			res, err := install.Resolve(cmd.Context(), c, q)
+			wait.Stop()
 			if err != nil {
 				return refusedExit(o, err)
 			}
 			if o.json {
 				return o.emitJSON(res)
 			}
-			fmt.Fprintf(o.out, "%s %s (revision %d), channel %s\n", res.Name, res.Release.Version, res.Release.Revision, res.Channel)
-			fmt.Fprintf(o.out, "installer  %s\n", res.Installer)
+			out := ui.New(o.out, false)
+			fmt.Fprintln(o.out, out.Heading(fmt.Sprintf("%s %s (revision %d), channel %s", res.Name, res.Release.Version, res.Release.Revision, res.Channel)))
+			out.Field(10, "installer", res.Installer)
 			if res.OpenTofu != "" {
-				fmt.Fprintf(o.out, "opentofu   %s\n", res.OpenTofu)
+				out.Field(10, "opentofu", res.OpenTofu)
 			}
 			if res.StowageVersion != "" {
-				fmt.Fprintf(o.out, "stowage    %s\n", res.StowageVersion)
+				out.Field(10, "stowage", res.StowageVersion)
 			}
-			fmt.Fprintf(o.out, "signed by  %s\n", res.SignedBy)
+			out.Field(10, "signed by", res.SignedBy)
 			if res.Yanked {
-				fmt.Fprintf(o.out, "yanked     %s\n", res.YankReason)
+				out.Field(10, "yanked", out.Warn(res.YankReason))
 			}
 			if res.Changelog != "" {
 				fmt.Fprintf(o.out, "\n%s\n", strings.TrimRight(res.Changelog, "\n"))
@@ -85,7 +89,9 @@ func resolveAfter(cmd *cobra.Command, o *options, q *install.ResolveRequest, key
 	if err != nil {
 		return err
 	}
+	wait := ui.New(o.err, o.json).Spin("reading the channel's releases on the registry")
 	list, err := install.ResolveAfter(cmd.Context(), c, *q)
+	wait.Stop()
 	if err != nil {
 		return refusedExit(o, err)
 	}
@@ -99,7 +105,7 @@ func resolveAfter(cmd *cobra.Command, o *options, q *install.ResolveRequest, key
 	for _, r := range list.Releases {
 		mark := ""
 		if r.Yanked {
-			mark = "  yanked"
+			mark = "  " + ui.New(o.out, false).Warn("yanked")
 		}
 		fmt.Fprintf(o.out, "%s %s (revision %d)%s\n", list.Name, r.Version, r.Revision, mark)
 	}
@@ -174,9 +180,10 @@ func refusedExit(o *options, err error) error {
 	if !ok {
 		return err
 	}
-	fmt.Fprintf(o.err, "stowage: %s\n", r.Reason)
+	p := ui.New(o.err, o.json)
+	p.ErrorLine("stowage:", r.Reason)
 	if r.Fix != "" {
-		fmt.Fprintf(o.err, "stowage: to go on: %s\n", r.Fix)
+		fmt.Fprintf(o.err, "%s %s %s\n", p.Error("stowage:"), p.Heading("to go on:"), r.Fix)
 	}
 	return ExitError{Code: install.ExitRefused}
 }

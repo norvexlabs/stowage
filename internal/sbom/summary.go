@@ -6,6 +6,8 @@ import (
 	"io"
 	"slices"
 	"strings"
+
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 // A finding's standing in the printed verdict (Print), the first that holds: not affected (the
@@ -63,15 +65,38 @@ func plainSeverity(s Severity) string {
 	return s.String()
 }
 
-// plainCounts is counts by severity, highest first, in plain words.
-func plainCounts(n map[Severity]int) string {
+// styledCounts is counts by severity, highest first, in plain words, each severity's count in its
+// style (severityStyle) when st is styled.
+func styledCounts(st ui.Printer, n map[Severity]int) string {
 	var parts []string
 	for s := Critical; s >= Unknown; s-- {
 		if n[s] > 0 {
-			parts = append(parts, fmt.Sprintf("%d %s", n[s], plainSeverity(s)))
+			parts = append(parts, severityStyle(st, s, fmt.Sprintf("%d %s", n[s], plainSeverity(s))))
 		}
 	}
 	return strings.Join(parts, ", ")
+}
+
+// eachLine is text with style applied to each of its lines apart: a style given several lines
+// pads them to one width.
+func eachLine(text string, style func(string) string) string {
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		lines[i] = style(l)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// severityStyle is text in the style of severity s: critical and high as errors, medium as a
+// warning, the lower ones and those not rated dimmed.
+func severityStyle(st ui.Printer, s Severity, text string) string {
+	switch {
+	case s >= High:
+		return st.Error(text)
+	case s == Medium:
+		return st.Warn(text)
+	}
+	return st.Dim(text)
 }
 
 // fixWords says where a component's fix is: a Go module's (or Go's own) build, or upstream.
@@ -282,24 +307,24 @@ var standingWords = []struct {
 // print writes m's block: its name, whose it is and its state (what fixes a finding needing
 // attention), then each source package needing attention with its fix, each subject not audited,
 // and its other findings counted by standing.
-func (m *module) print(b *strings.Builder) {
-	n, _ := m.attention()
-	state := "OK"
+func (m *module) print(b *strings.Builder, st ui.Printer) {
+	n, top := m.attention()
+	state := st.OK("OK")
 	switch {
 	case m.audited == 0:
-		state = "not audited"
+		state = st.Error("not audited")
 	case n > 0:
 		verb := "need"
 		if n == 1 {
 			verb = "needs"
 		}
-		state = fmt.Sprintf("%s %s your attention: %s", plural(n, "finding"), verb, m.action)
+		state = severityStyle(st, top, fmt.Sprintf("%s %s your attention", plural(n, "finding"), verb)) + ": " + m.action
 	case len(m.notAudited) > 0:
-		state = "partly audited"
+		state = st.Warn("partly audited")
 	case len(m.order) == 0:
-		state = "OK, no known vulnerability"
+		state = st.OK("OK, no known vulnerability")
 	}
-	fmt.Fprintf(b, "%s, %s: %s\n", m.name, m.whose, state)
+	fmt.Fprintf(b, "%s, %s: %s\n", st.Heading(m.name), m.whose, state)
 	slices.SortStableFunc(m.comps, func(a, b *component) int {
 		return cmp.Or(cmp.Compare(b.top, a.top), cmp.Compare(len(b.ids), len(a.ids)), cmp.Compare(a.src, b.src))
 	})
@@ -309,10 +334,10 @@ func (m *module) print(b *strings.Builder) {
 			in = " in " + strings.Join(c.in, ", ")
 		}
 		fmt.Fprintf(b, "  %s%s: %s (%s), %s\n", c.name(), in,
-			plural(len(c.ids), "advisory"), plainCounts(c.sev), fixWords(c.typ, c.src, c.fixes))
+			plural(len(c.ids), "advisory"), styledCounts(st, c.sev), fixWords(c.typ, c.src, c.fixes))
 	}
 	for _, s := range m.notAudited {
-		fmt.Fprintf(b, "  %s\n", s)
+		fmt.Fprintf(b, "  %s\n", eachLine(s, st.Error))
 	}
 	total, bySev, noFixBy := m.tally()
 	for _, l := range standingWords {
@@ -321,7 +346,7 @@ func (m *module) print(b *strings.Builder) {
 		}
 		fmt.Fprintf(b, "  %s: %d", l.block, total[l.st])
 		if l.st != fixableUnrated {
-			fmt.Fprintf(b, " (%s)", plainCounts(bySev[l.st]))
+			fmt.Fprintf(b, " (%s)", styledCounts(st, bySev[l.st]))
 		}
 		switch l.st {
 		case fixableLower, fixableUnrated:
@@ -339,8 +364,8 @@ func (m *module) print(b *strings.Builder) {
 
 // line writes m, which needs no attention, on one line: its name, whose it is, OK, and its
 // findings counted by standing, the high and critical among them said.
-func (m *module) line(b *strings.Builder) {
-	fmt.Fprintf(b, "%s, %s: OK", m.name, m.whose)
+func (m *module) line(b *strings.Builder, st ui.Printer) {
+	fmt.Fprintf(b, "%s, %s: %s", st.Heading(m.name), m.whose, st.OK("OK"))
 	total, bySev, _ := m.tally()
 	for _, l := range standingWords {
 		if total[l.st] == 0 {
@@ -350,7 +375,7 @@ func (m *module) line(b *strings.Builder) {
 		if l.st == accepted {
 			fmt.Fprintf(b, " until %s", m.expiry)
 		}
-		if top := plainCounts(map[Severity]int{Critical: bySev[l.st][Critical], High: bySev[l.st][High]}); top != "" {
+		if top := styledCounts(st, map[Severity]int{Critical: bySev[l.st][Critical], High: bySev[l.st][High]}); top != "" {
 			fmt.Fprintf(b, " (%s)", top)
 		}
 	}
@@ -382,7 +407,12 @@ func mostText(by map[string]int) string {
 // other findings counted by standing; then one line per other module, and one line naming the
 // modules with nothing to act on or watch. A report of one module prints its block whatever it
 // holds. PrintAll lists every finding.
-func (r Report) Print(w io.Writer) error {
+func (r Report) Print(w io.Writer) error { return r.PrintTo(ui.Printer{W: w}) }
+
+// PrintTo is Print on p's writer, styled when p is: the verdict and each module's state in the
+// colour of what they say, counts in their severity's (severityStyle). Plain, it is Print's text.
+func (r Report) PrintTo(st ui.Printer) error {
+	w := st.W
 	about := []string{fmt.Sprintf("revision %d", r.Revision)}
 	for _, s := range []string{r.Channel, r.Tag} {
 		if s != "" {
@@ -397,7 +427,7 @@ func (r Report) Print(w io.Writer) error {
 		head += ", vulnerability database built " + r.DBBuilt
 	}
 	var b strings.Builder
-	fmt.Fprintln(&b, head)
+	fmt.Fprintln(&b, st.Heading(head))
 
 	// The modules, in the report's order; the release's distinct findings at their heaviest
 	// standing, for the verdict.
@@ -444,7 +474,7 @@ func (r Report) Print(w io.Writer) error {
 	}
 	switch {
 	case len(what) == 0 && r.Fails == "":
-		fmt.Fprintln(&b, "OK: nothing needs your attention.")
+		fmt.Fprintln(&b, st.OK("OK: nothing needs your attention."))
 	case len(what) == 0:
 		fmt.Fprintln(&b, "Nothing is fixable at high or critical, and every artifact was audited.")
 	default:
@@ -452,18 +482,18 @@ func (r Report) Print(w io.Writer) error {
 		if len(what) == 1 && strings.HasPrefix(what[0], "1 ") {
 			verb = "needs"
 		}
-		fmt.Fprintf(&b, "%s %s your attention.\n", strings.Join(what, " and "), verb)
+		fmt.Fprintln(&b, st.Error(fmt.Sprintf("%s %s your attention.", strings.Join(what, " and "), verb)))
 	}
 	if r.Fails != "" {
-		fmt.Fprintf(&b, "This audit fails (exit 1): %s.\n", r.Fails)
+		fmt.Fprintln(&b, st.Error(fmt.Sprintf("This audit fails (exit 1): %s.", r.Fails)))
 	}
 	fmt.Fprintf(&b, "  %s audited", plural(audited, "artifact"))
 	if len(best) == 0 {
 		fmt.Fprint(&b, ", no known vulnerability")
 	}
 	fmt.Fprintln(&b)
-	r.gateLines(&b)
-	r.notes(&b)
+	r.gateLines(&b, st)
+	r.notes(&b, st)
 
 	// A block per module with something to act on (or the report's only one): those needing
 	// attention first, the most severe first, then those not all audited; then a line per other
@@ -493,13 +523,13 @@ func (r Report) Print(w io.Writer) error {
 	})
 	for _, m := range acting {
 		fmt.Fprintln(&b)
-		m.print(&b)
+		m.print(&b, st)
 	}
 	if len(rest)+len(quiet) > 0 {
 		fmt.Fprintln(&b)
 	}
 	for _, m := range rest {
-		m.line(&b)
+		m.line(&b, st)
 	}
 	if len(quiet) > 0 {
 		names, unaffected := make([]string, len(quiet)), 0
@@ -507,14 +537,14 @@ func (r Report) Print(w io.Writer) error {
 			names[i] = m.name
 			unaffected += len(m.order)
 		}
-		fmt.Fprintf(&b, "nothing to act on: %s", strings.Join(names, ", "))
+		fmt.Fprintf(&b, "%s %s", st.OK("nothing to act on:"), strings.Join(names, ", "))
 		if unaffected > 0 {
 			fmt.Fprintf(&b, " (%s their VEX says are not affected)", plural(unaffected, "finding"))
 		}
 		fmt.Fprintln(&b)
 	}
 	if len(best) > 0 {
-		fmt.Fprintf(&b, "\nEvery finding, each advisory in each file: `%s`.\n", r.again("--all"))
+		fmt.Fprintf(&b, "\n%s\n", st.Dim(fmt.Sprintf("Every finding, each advisory in each file: `%s`.", r.again("--all"))))
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
@@ -529,7 +559,7 @@ func (r Report) again(flag string) string {
 // gateLines say the release's gate record when it is applied: what it refuses, whether the
 // release was published past it, and whether it passes now — the run's own verdict under
 // --fail-on gate (GateRun) — then each allowance of it expired since that matches a finding.
-func (r Report) gateLines(w io.Writer) {
+func (r Report) gateLines(w io.Writer, st ui.Printer) {
 	g := r.Gate
 	if g == nil {
 		return
@@ -545,13 +575,13 @@ func (r Report) gateLines(w io.Writer) {
 	passes := r.GateVerdict() == nil
 	switch {
 	case r.GateRun && passes:
-		fmt.Fprint(w, "; passes (exit 0)")
+		fmt.Fprint(w, "; "+st.OK("passes (exit 0)"))
 	case r.GateRun:
-		fmt.Fprint(w, "; fails (exit 1)")
+		fmt.Fprint(w, "; "+st.Error("fails (exit 1)"))
 	case passes:
-		fmt.Fprint(w, "; it passes now")
+		fmt.Fprint(w, "; "+st.OK("it passes now"))
 	default:
-		fmt.Fprint(w, "; it fails now (--fail-on gate exits 1)")
+		fmt.Fprint(w, "; "+st.Error("it fails now")+" (--fail-on gate exits 1)")
 	}
 	// The gate judged the whole release at its ship; this run judges what it read.
 	switch {
@@ -562,18 +592,18 @@ func (r Report) gateLines(w io.Writer) {
 	}
 	fmt.Fprintln(w)
 	for _, a := range g.Expired {
-		fmt.Fprintf(w, "the release's gate accepted %s until %s: expired, its findings count\n", a, a.Expires)
+		fmt.Fprintf(w, "the release's gate accepted %s until %s: %s\n", a, a.Expires, st.Warn("expired, its findings count"))
 	}
 }
 
 // notes says what the report left out: the release's gate record when it is not applied (why),
 // and the VM's OS when the release carries one this audit did not read.
-func (r Report) notes(w io.Writer) {
+func (r Report) notes(w io.Writer, st ui.Printer) {
 	if r.Gate == nil && r.GateNote != "" {
-		fmt.Fprintf(w, "the release's audit gate is not applied: %s; nothing is accepted\n", r.GateNote)
+		fmt.Fprintln(w, st.Dim(fmt.Sprintf("the release's audit gate is not applied: %s; nothing is accepted", r.GateNote)))
 	}
 	if r.OSLeftOut {
-		fmt.Fprintf(w, "the VM's OS (the OS bundle and its disks) is not audited here: `%s` audits it\n", r.again("--os"))
+		fmt.Fprintln(w, st.Dim(fmt.Sprintf("the VM's OS (the OS bundle and its disks) is not audited here: `%s` audits it", r.again("--os"))))
 	}
 }
 

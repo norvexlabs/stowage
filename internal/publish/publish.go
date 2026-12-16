@@ -157,11 +157,21 @@ type Publisher struct {
 	}
 	Now func() time.Time
 	Log io.Writer
+	// Step, when set, is told each step of a ship (or a promote) as it starts, by name, in order:
+	// a terminal's checklist. It never writes to Log.
+	Step func(name string)
 }
 
 func (p *Publisher) logf(format string, a ...any) {
 	if p.Log != nil {
 		fmt.Fprintf(p.Log, format+"\n", a...)
+	}
+}
+
+// step tells Step the ship's step name starts.
+func (p *Publisher) step(name string) {
+	if p.Step != nil {
+		p.Step(name)
 	}
 }
 
@@ -890,6 +900,7 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.step("plan")
 	g, err := p.Graph(o.Version, o.Revision, o.Channel)
 	if err != nil {
 		return nil, err
@@ -1053,6 +1064,7 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 	}
 	configs, manifests := map[string]string{}, map[string]string{}
 	for _, pl := range plans {
+		p.step("image " + pl.image)
 		if err := p.prepareImage(ctx, o.Version, pl); err != nil {
 			return nil, err
 		}
@@ -1111,6 +1123,7 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 				recorded = existing.Manifest.Artifacts.Disks
 			}
 		}
+		p.step("os bundle")
 		if osp, err = p.planOS(ctx, o, disks, tag, ch.Mutable || existing == nil, osNode.Inputs, images, configs, manifests, sources, immutable); err != nil {
 			return nil, err
 		}
@@ -1123,6 +1136,7 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 		if existing != nil && !ch.Mutable {
 			immutable = existing
 		}
+		p.step("opentofu")
 		if tofu, err = p.planOpenTofu(ctx, o, tag, ch.Mutable || existing == nil, n, sources, immutable); err != nil {
 			return nil, err
 		}
@@ -1223,12 +1237,15 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 		// channel's pointer is settled.
 		pushed := ""
 		if existing.Manifest.Yanked == nil {
+			p.step("installer")
 			if pushed, err = p.pushInstaller(ctx, keptInstaller); err != nil {
 				return nil, err
 			}
+			p.step("audit")
 			if _, err := p.auditGate(ctx, existing.Manifest, policy, existing); err != nil {
 				return nil, err
 			}
+			p.step("tags")
 			if err := moveTags(); err != nil {
 				return nil, err
 			}
@@ -1276,6 +1293,7 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 			}
 		}
 		if p.hasChart() {
+			p.step("chart")
 			cm, err := p.chartManifest(m)
 			if err != nil {
 				return nil, fmt.Errorf("chart: %w", err)
@@ -1285,6 +1303,7 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 			}
 		}
 		// The installer carries the manifest as it is about to be published, less its own digest.
+		p.step("installer")
 		img, err := p.installerIndex(m)
 		if err != nil {
 			return nil, fmt.Errorf("installer: %w", err)
@@ -1295,10 +1314,12 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 		// The gate judges every artifact the manifest names before it is written, and before any
 		// release tag (the installer's, which a bootstrap runs, included) holds an artifact of it.
 		// A yanked build re-pushed is judged too: its artifacts are new.
+		p.step("audit")
 		override, err := p.auditGate(ctx, m, policy, nil)
 		if err != nil {
 			return nil, err
 		}
+		p.step("tags")
 		if err := moveTags(); err != nil {
 			return nil, err
 		}
@@ -1314,6 +1335,7 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 				return nil, err
 			}
 		}
+		p.step("release")
 		d, err := p.writeRelease(ctx, tag, m, releaseRecords{override, nodes, untracked})
 		if err != nil {
 			return nil, err
@@ -1329,6 +1351,7 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 	if len(rel.Manifest.Artifacts.Disks) > 0 && recorded == nil {
 		p.checkDisksOf = tag
 	}
+	p.step("verify")
 	err = p.verifyRelease(ctx, rel, tag)
 	p.checkDisksOf = ""
 	if err != nil {
@@ -1345,6 +1368,7 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 			return rel, p.privateError(private, fmt.Sprintf("then ship again: release %s is published, no channel points at it yet, and a run of the same inputs carries on", tag))
 		}
 	}
+	p.step("channel")
 	if y := rel.Manifest.Yanked; y != nil {
 		err := fmt.Errorf("release %s is yanked (%s): it is not offered again; publish a new revision", tag, y.Reason)
 		// The channel never moves forward to it; a pointer still on it (a yank that stopped
@@ -1360,6 +1384,7 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 	if err := p.settleLatest(ctx, o.Channel, rel); err != nil {
 		return rel, err
 	}
+	p.step("cleanup")
 	p.sweepCharts(ctx, o.Channel)
 	p.sweepOrWarn(ctx)
 	if len(rel.Manifest.Artifacts.Disks) > 0 && recorded == nil {
@@ -1954,6 +1979,7 @@ func (p *Publisher) Promote(ctx context.Context, v, from, to string, revision in
 	if err := p.readyToPublish(); err != nil {
 		return nil, err
 	}
+	p.step("source")
 	src, err := p.Verify(ctx, from, v, revision)
 	if err != nil {
 		return nil, fmt.Errorf("promote: source: %w", err)

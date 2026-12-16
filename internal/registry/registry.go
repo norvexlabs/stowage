@@ -57,6 +57,7 @@ type Client struct {
 	awaitedOnce sync.Once
 	roots       *x509.CertPool
 	log         io.Writer // a large blob's push: its progress and its retries
+	progress    Progress  // a large blob's push, shown as it goes in place of its progress lines
 	ceilings    sync.Map  // registry host → *chunkCeiling: the largest chunk it takes
 }
 
@@ -77,6 +78,18 @@ func WithRootCAs(pool *x509.CertPool) Option { return func(c *Client) { c.roots 
 // WithLog has the client write a large blob's push progress and its retries, and a download's
 // resumes, to w.
 func WithLog(w io.Writer) Option { return func(c *Client) { c.log = w } }
+
+// Progress is shown a large blob's chunked push as it goes: Progress at each chunk the registry
+// acknowledges, reporting whether it shows it, and ProgressDone once the push ends, done or failed.
+type Progress interface {
+	Progress(label string, done, total int64) bool
+	ProgressDone(label string)
+}
+
+// WithProgress has the client show a large blob's push to p in place of the progress lines it
+// logs every so often (WithLog), while p reports it shows it; its retries and its end are logged
+// all the same.
+func WithProgress(p Progress) Option { return func(c *Client) { c.progress = p } }
 
 // maxCA bounds a CA file.
 const maxCA = 1 << 20

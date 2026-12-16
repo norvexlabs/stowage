@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/norvexlabs/stowage/internal/install"
+	"github.com/norvexlabs/stowage/internal/ui"
 )
 
 // fetchCmd unpacks an artifact of a version's release, its signature checked against the keys
@@ -28,19 +29,22 @@ func fetchCmd(o *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			wait := ui.New(o.err, o.json).Spin("fetching the release's " + args[2] + " from the registry")
 			res, err := install.Fetch(cmd.Context(), c, q, args[3])
+			wait.Stop()
 			if err != nil {
 				return refusedExit(o, err)
 			}
 			if o.json {
 				return o.emitJSON(res)
 			}
-			fmt.Fprintf(o.out, "%s %s (revision %d), channel %s\n", res.Name, res.Release.Version, res.Release.Revision, res.Channel)
-			fmt.Fprintf(o.out, "opentofu   %s\n", res.OpenTofu)
-			fmt.Fprintf(o.out, "unpacked   %s\n", res.Dir)
-			fmt.Fprintf(o.out, "signed by  %s\n", res.SignedBy)
+			out := ui.New(o.out, false)
+			fmt.Fprintln(o.out, out.Heading(fmt.Sprintf("%s %s (revision %d), channel %s", res.Name, res.Release.Version, res.Release.Revision, res.Channel)))
+			out.Field(10, "opentofu", res.OpenTofu)
+			out.Field(10, "unpacked", res.Dir)
+			out.Field(10, "signed by", res.SignedBy)
 			if res.Yanked {
-				fmt.Fprintf(o.out, "yanked     %s\n", res.YankReason)
+				out.Field(10, "yanked", out.Warn(res.YankReason))
 			}
 			return nil
 		},

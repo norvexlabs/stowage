@@ -1,0 +1,7 @@
+stdout:
+beta-1.0.0
+
+stderr:
+pruned beta-1.0.0
+channel beta: pointer is on beta-1.0.0, which is no longer offered
+channel beta has no complete release left: pointer removed

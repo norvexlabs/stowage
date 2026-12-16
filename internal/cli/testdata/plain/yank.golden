@@ -1,0 +1,7 @@
+stdout:
+
+stderr:
+release 1.0.0 yanked (now sha256:<hex>)
+channel stable: pointer is on 1.0.0, which is no longer offered
+channel stable has no complete release left: pointer removed
+installer :latest removed

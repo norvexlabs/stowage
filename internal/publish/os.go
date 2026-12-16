@@ -532,6 +532,7 @@ func (p *Publisher) buildDisks(ctx context.Context, o ShipOptions, osRef name.Di
 	}
 	defer stop()
 	host, _, _ := strings.Cut(source, "/")
+	p.step("disks")
 	p.logf("disks: make %s", strings.Join(formats, ", "))
 	made, cleanup, err := p.Disks.Build(ctx, kairos.DiskRequest{Source: source, Registry: host, Auth: acct, Formats: formats, Base: base, RootfsMiB: rootfs})
 	files := made.Files
