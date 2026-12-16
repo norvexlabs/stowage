@@ -3,3 +3,4 @@ bin
 internal/installerbin/stowage-install-*.gz
 internal/installerbin/stowage-install-*.sha256
 internal/installerbin/stowage-install-*.size
+.claude
