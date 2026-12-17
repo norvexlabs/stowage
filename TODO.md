@@ -21,31 +21,34 @@ Cloud alone proven.
    - Go modules forced over a release's own `go.mod` (`make self-audit` prints each one as
      `override:`): the front over Caddy 2.11.9 (golang.org/x/net 0.65.0 over its 0.60.0, go-jose/v4
      4.1.7 over 4.1.6, klauspost/compress 1.20.2 over 1.20.1, go-chi/chi/v5 5.5.0 over 5.4.0,
-     GO-2026-6824), the scanner over grype 0.122.1 (go-jose 4.1.7 over 4.1.6, x/net 0.65.0 over
-     0.62.0) and the backup runner over rclone 1.76.1 (x/net 0.65.0 over 0.62.0). The
+     GO-2026-6824; go.opentelemetry.io/otel/sdk/log 1.47.0 over its 0.22.0, which brings otel,
+     otel/sdk and otel/trace to 1.47.0 with it, GHSA-q7gw-24fr-5p69 and GO-2026-6975), the scanner over grype 0.122.1
+     (go-jose 4.1.7 over 4.1.6, x/net 0.65.0 over 0.62.0) and the backup runner over rclone 1.76.1 (x/net 0.65.0 over
+     0.62.0). The
      canonical form is a later upstream release that carries the module at that version or later.
-     Move the recipe to that release and drop its `--replace` / `go get`. Checked 2026-12-16:
-     Caddy 2.11.9 and grype 0.122.1 are the latest; rclone 1.76.1 carries pkg/sftp 1.13.13
-     (GO-2026-7077) and chi 5.5.0.
+     Move the recipe to that release and drop its `--replace` / `go get`. Checked 2026-12-17:
+     Caddy 2.11.9 is the latest (its master requires otel 1.47.0); grype 0.123.0 is released, its
+     image index not yet published (under Blocked); rclone 1.76.1 carries pkg/sftp 1.13.13
+     (GO-2026-7077) and chi 5.5.0; syft v1.58.0's image is out: repin `internal/sbom`'s Syft.
    - Alpine packages raised over a pinned base: `zlib>=1.4` (CVE-2026-4738), `libssl3>=3.5.10-r0`
      and `libcrypto3>=3.5.10-r0` (OpenSSL, CVE-2026-107496, -88823, -95691, -95692, -107493,
-     -107494, -121482, -124709, -84786), `busybox`, `busybox-binsh` and `ssl_client>=1.37.0-r32`
-     (BusyBox, CVE-2026-140044) in `internal/front/Dockerfile` and `internal/backup/Dockerfile`.
+     -107494, -121482, -124709, -84786), `busybox`, `busybox-binsh` and `ssl_client>=1.37.0-r34`
+     (BusyBox, CVE-2026-140044, CVE-2026-38753, CVE-2026-38754) in `internal/front/Dockerfile` and `internal/backup/Dockerfile`.
      These make the image depend on what Alpine's mirror serves at build time, so the recipe's
      digest no longer decides the image. The canonical form is a base image whose own build
-     carries the fix: repin its digest and drop the raise. Checked 2026-12-16: the latest builds
+     carries the fix: repin its digest and drop the raise. Checked 2026-12-17: the latest builds
      of alpine 3.24.4 and caddy 2.11.9-alpine still ship zlib 1.3.2-r1, OpenSSL 3.5.9 and BusyBox
-     1.37.0-r31; python 3.13-alpine and postgres 18-alpine, on Alpine 3.25.0, carry the fixes (the
+     1.37.0-r31; Alpine v3.24/main serves BusyBox 1.37.0-r34; python 3.13-alpine and postgres 18-alpine, on Alpine 3.25.0, carry the fixes (the
      examples' raises over them are gone).
    - Base images pinned by digest: repin each to its upstream's latest patch build whenever one
      is published, not only when an audit refuses it.
    - Findings with no upstream fix yet, to take once one is released (`make self-audit`
-     2026-11-09): the front's go-jose/v3 3.0.5, which Caddy 2.11.9 (and 2.11.7 before it) still
-     links beside v4, GHSA-mgcc-cww5-fp2q high (v3's last release is affected; v4 4.1.6 is
-     fixed); golang.org/x/crypto 0.58.0 in the front, the scanner and the backup runner,
-     GO-2026-5932 (its `openpgp` package), fixed in 0.59.0, which Stowage's own binaries carry
-     (checked 2026-12-15: Caddy 2.11.9, grype 0.122.1 and rclone 1.76.1, the latest, still require
-     0.57.0 or 0.58.0) — take each upstream's release that requires it.
+     2026-11-09): golang.org/x/crypto 0.58.0 in the front, the scanner and the backup runner, GO-2026-5932
+     (its `openpgp` package), fixed in 0.59.0, which Stowage's own binaries carry, and the scanner
+     with grype 0.123.0 (checked 2026-12-17: Caddy 2.11.9 and rclone 1.76.1, the latest, still
+     require 0.57.0 or 0.58.0) — take each upstream's release that requires it; BusyBox's CVE-2025-60876 (`wget`)
+     in the front, the backup runner and the volume helper, and CVE-2024-58251 and CVE-2025-46394
+     in the volume helper's busybox 1.37.0 (no later build of that image).
    - The audit allowance in `examples/full/audit-allow.yaml` (the OS bundle's runc, GO-2026-6612,
      until 2027-03-31; every project with the kairos shape and `audit` needs the same): removed
      once Docker ships a fixed build. Docker's containerd.io 2.4.3 builds runc 1.5.3 with
@@ -68,12 +71,21 @@ Cloud alone proven.
 
 ### Blocked — upstream or accounts
 
-1. **The scanner's github.com/blakesmith/ar** (unmaintained since 2021): syft requires it, and
-   grype through syft; GO-2026-6905 and GO-2026-7043 are in the scanner's grype (govulncheck finds
-   their code linked), with no fixed version, so no gate counts them. Unblocks when syft replaces
-   the dependency (an issue to file upstream); a fork forced over it is the stopgap if one gates.
+1. **The front's go-jose/v3 3.0.5**: Caddy 2.11.9 (the latest) links it beside v4,
+   GHSA-mgcc-cww5-fp2q (high), GHSA-4w3g-jfj2-cw2q, GHSA-vvm8-gf78-28g4 and GO-2026-6813, with no
+   fixed v3 release; v3 and v4 are distinct import paths, so no `--replace` can force v4 over it.
+   Caddy's master requires v4 alone (4.1.9, checked 2026-12-17): unblocks with Caddy's next
+   release — move the front's recipe to it.
 
-2. **Cloud images on AWS and Azure**: `ship` registers the `cloud_publish` images through
+2. **The scanner's github.com/blakesmith/ar** (unmaintained since 2021, GHSA-8r27-mm5g-38ww high,
+   GO-2026-6905 and GO-2026-7043, no fixed version): grype 0.122.1 links it through syft. grype
+   0.123.0 (syft 1.58.0) no longer requires it, and golang.org/x/crypto 0.59.0 with it, but its
+   image index `docker.io/anchore/grype:v0.123.0` is not published (its per-platform tags alone,
+   checked 2026-12-17), and the recipe's grype is the one `internal/sbom`'s Grype pins (the
+   publisher's own audit runs it). Unblocks when that index is out: move the recipe and Grype
+   to it together, and drop the recipe's go-jose `go get` (0.123.0 requires 4.1.7).
+
+3. **Cloud images on AWS and Azure**: `ship` registers the `cloud_publish` images through
    OpenTofu, run for real on Google Cloud only (`STOWAGE_CLOUD_ENV=<file> make e2e-kairos`). Run it
    with the AWS and Azure test accounts once they exist, and fix what they find. Azure, known:
    its probe takes an image of the name whatever its provisioning state (its resource list gives
@@ -81,30 +93,30 @@ Cloud alone proven.
    (`azurerm_storage_blob` refuses an existing blob): check both there, and that the service
    principal needs *Storage Blob Data Contributor* on the storage account (blobs are written with
    Entra ID).
-3. **Scaleway, run for real**: `cloud_publish: [scaleway]` is written against `scaleway/scaleway`
+4. **Scaleway, run for real**: `cloud_publish: [scaleway]` is written against `scaleway/scaleway`
    2.91.0 and checked against its schema, not yet run on Scaleway (`STOWAGE_CLOUD_ENV=<file> make
    e2e-kairos`, then a VM from the provider's Scaleway example). Check there: the import takes the
    compressed qcow2 (`qemu-img -c`), a tag holding the description's spaces and colon is accepted
    and filtered on, the 5 GB single PUT holds the disk, and the bundle's `scaleway` datasource reads
    the `cloud-init` user data at first boot (its source port below 1024).
-4. **OVHcloud**: the same for OVHcloud Public Cloud (OpenStack): a `vm seed` platform and
+5. **OVHcloud**: the same for OVHcloud Public Cloud (OpenStack): a `vm seed` platform and
    `cloud_publish` (the disk uploaded as a Glance image of the project, `ovh/ovh` and/or
    `terraform-provider-openstack/openstack`, whichever the latest official docs make canonical).
    Before writing the registration's module, read the latest provider's official docs and its
    schema, and pin that release.
-5. **The darwin installer, run on a real Mac**: needs Mac hardware (arm64, and amd64 if one is at
+6. **The darwin installer, run on a real Mac**: needs Mac hardware (arm64, and amd64 if one is at
    hand). The darwin images of the installer index are Go's ad-hoc linker-signed Mach-O with the
    payload appended after the code signature's range, checked by structure alone. Run `script`,
    `describe --json` and a `k8s` verb from each; if macOS refuses one (killed, `Code Signature
    Invalid`), re-sign it ad hoc after the payload is appended (the code directory's code limit
    covering it, as Go's `cmd/internal/codesign` writes one), and add that run to the proof.
-6. **`vm truenas import-image|seed` back to the TrueNAS provider**: the TrueNAS example's
+7. **`vm truenas import-image|seed` back to the TrueNAS provider**: the TrueNAS example's
    `local-exec` steps run them because `truenas/truenas` (1.9.3, checked 2026-11-25) cannot put a
    file on the host (its issue #55, `truenas_filesystem_file`, open: no API deletes a file, and an
    HTTP `/_upload/` transport is needed) or write a disk image into a zvol (`vm.device.convert`; no
    issue found). Each goes once the provider covers it: drop the verb and its step from the
    example, and `internal/truenas` with the last.
-7. **Post-quantum signatures (ML-DSA, FIPS 204) once Sigstore signs with them; checked at each
+8. **Post-quantum signatures (ML-DSA, FIPS 204) once Sigstore signs with them; checked at each
    release.** Every signature of the stack is classic today: the release checksums of Stowage and
    stowage-deploy (keyless, ECDSA P-384 with SHA-384), the module's package (keyless, P-256: `cosign
    sign` takes no algorithm) and a project's releases (`signing: cosign-key`, P-256 to P-521, checked
@@ -114,18 +126,18 @@ Cloud alone proven.
    they sign and verify it, add it beside today's signature, by the rule above: an ML-DSA (or hybrid)
    publisher key that `signing` accepts and the verifier checks, the release workflows signing with it
    too, every existing key and signature still accepted.
-8. **`vm vsphere power` removed once the provider's native power is proven on a live vCenter**:
+9. **`vm vsphere power` removed once the provider's native power is proven on a live vCenter**:
    `vmware/vsphere` (2.18.0, checked 2026-12-08) keeps a VM on — `power_state` is read alone, its
    update powers the VM on (its issue #2709, power operations, open) — so the OpenTofu provider's
    `stowage_vm_power` powers it natively from provider 0.17.0, with no installer. The verb, its
    capability `vsphere-power` and `internal/vsphere` go once a vCenter (7.0 Update 2 or later) is at
    hand: both are proven against a fake of the API's OpenAPI description alone, and a live run
    checks the privileges, a real guest's shutdown time, and DRS or HA powering on a VM powered off.
-9. **Hybrid ML-DSA SSH host keys.** `x/crypto/ssh` (v0.59) has the pure `ssh-mldsa-44/65/87`
+10. **Hybrid ML-DSA SSH host keys.** `x/crypto/ssh` (v0.59) has the pure `ssh-mldsa-44/65/87`
    (behind a go1.27 build tag) but not OpenSSH 10.6's hybrid `ssh-mldsa44-ed25519`. Pure ML-DSA
    is not enough where a hybrid is required. The VM's OpenSSH must also be 10.6 or later. At each
    release, check `x/crypto` for the hybrid names and Kairos for its OpenSSH version.
-10. **The front's NIST hybrid groups (`SecP256r1MLKEM768`, `SecP384r1MLKEM1024`).** Caddy's
+11. **The front's NIST hybrid groups (`SecP256r1MLKEM768`, `SecP384r1MLKEM1024`).** Caddy's
    `curves` refuses the names. At each release, check the latest Caddy, then add them beside
    `x25519mlkem768`, by the rule above.
 

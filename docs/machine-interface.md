@@ -652,7 +652,12 @@ never the text; the text it may still read (a script's `grep`) is the plain text
 - **Exit status** of every `<short>-stow` run: `0` done, or nothing to do; `3` refused — a rule
   said no before anything changed, the error on standard error naming what to do; `1` failed;
   `2` stays `kit check`'s "unknown"; an installer this one runs for it (`upgrade --version`, a
-  later revision's `upgrade`) passes its own status on. A check that says no once the run
+  later revision's `upgrade`) passes its own status on. Run from the bootstrap script, a verb fails
+  (`1`) when its channel's latest release comes after the one the script carries (under `--json`
+  or `--sarif`, a warning on standard error, the verb run and its output unchanged); a program that
+  runs a release it pinned sets `STOWAGE_PINNED` (any value) in the script's environment, so it
+  runs that release whatever the channel's pointer ([installer](installer.md), "A bootstrap script
+  older than its channel"). A check that says no once the run
   changed the install (a restore splitting the volumes as an upgrade starts the new release) is
   a failure (`1`), as is a rollback whose start fails after the files went back, and `tune
   --apply`'s start of the stack after its consent: the install changed. A kept installer that cannot be read, whose manifest this installer cannot decode, or whose

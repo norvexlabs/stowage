@@ -15,7 +15,8 @@ RUN go version | awk '$3 != "go1.27.5" { print "the Caddy builder has " $3 ", no
 # its tags are kept, checked below.
 RUN XCADDY_GO_BUILD_FLAGS="-ldflags '-w' -trimpath -tags nobadger,nomysql,nopgx" GOOS=$TARGETOS GOARCH=$TARGETARCH xcaddy build v2.11.9 --with github.com/caddy-dns/cloudflare@v0.2.4 --with github.com/mholt/caddy-l4@v0.1.2 \
       --replace golang.org/x/net=golang.org/x/net@v0.65.0 --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@v4.1.7 \
-      --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.2 --replace github.com/go-chi/chi/v5=github.com/go-chi/chi/v5@v5.5.0
+      --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.2 --replace github.com/go-chi/chi/v5=github.com/go-chi/chi/v5@v5.5.0 \
+      --replace go.opentelemetry.io/otel/sdk/log=go.opentelemetry.io/otel/sdk/log@v1.47.0
 RUN go tool nm /usr/bin/caddy > /dev/null || { echo "caddy has no symbol table: govulncheck cannot judge it" >&2; exit 1; }; \
     go version -m /usr/bin/caddy | grep -q -- '-tags=nobadger,nomysql,nopgx' || { echo "caddy is built without xcaddy's tags (nobadger,nomysql,nopgx)" >&2; exit 1; }
 # A --replace raises a module past what Caddy requires, never lowers it: one Caddy now requires at
@@ -31,7 +32,7 @@ RUN go version -m /usr/bin/caddy | awk 'function n(v, i) { sub(/^v/, "", v); spl
 # front runs as its own user with no capability, and binds 80 and 443 as its network namespace lets
 # any user), zlib past CVE-2026-4738, OpenSSL (libssl3, libcrypto3) past CVE-2026-107496, -88823,
 # -95691, -95692, -107493, -107494, -121482, -124709 and -84786, and BusyBox (busybox,
-# busybox-binsh, ssl_client) past CVE-2026-140044, which the pinned base does not carry. Its data and
+# busybox-binsh, ssl_client) past CVE-2026-140044, CVE-2026-38753 and CVE-2026-38754, which the pinned base does not carry. Its data and
 # configuration directories are that user's (65532, the installer's FrontUID), so a volume made
 # on them is too; the binary carries no file capability.
 FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS image
@@ -40,7 +41,7 @@ COPY --from=builder /usr/bin/caddy /usr/bin/caddy
 # front with every capability dropped cannot grant, so the kernel would refuse its exec): taken off
 # and checked with the base's own tools, before they go.
 RUN setcap -r /usr/bin/caddy 2>/dev/null || true; caps="$(getcap /usr/bin/caddy)" && [ -z "$caps" ] && \
-    apk del --no-cache curl libcap libcap-utils && apk add --no-cache 'zlib>=1.4' 'libssl3>=3.5.10-r0' 'libcrypto3>=3.5.10-r0' 'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32'
+    apk del --no-cache curl libcap libcap-utils && apk add --no-cache 'zlib>=1.4' 'libssl3>=3.5.10-r0' 'libcrypto3>=3.5.10-r0' 'busybox>=1.37.0-r34' 'busybox-binsh>=1.37.0-r34' 'ssl_client>=1.37.0-r34'
 RUN mkdir -p /data /config && chown -R 65532:65532 /data /config
 RUN caddy version | grep -q '^v2\.11\.9 ' && caddy list-modules | grep -qx 'dns.providers.cloudflare' && \
     caddy list-modules | grep -qx 'layer4.handlers.tls' && caddy list-modules | grep -qx 'layer4.matchers.remote_ip' && ! command -v curl

@@ -3,6 +3,26 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.73.0]
+
+### Added
+
+- A bootstrap script older than its channel's latest release refuses to run (exit 1): every verb
+  run from it first reads the channel's signed pointer (from `--registry` or `--image-registry`
+  when given, else the registry the install records, a mirror's included) and, when that names a later
+  release, prints the `docker run --rm --pull always <prefix>/<name>-installer:latest > <name>.sh`
+  line that fetches the current installer. A command given `--version` runs anyway, and so does
+  `--offline`; under `--json` or `--sarif` the refusal is a warning and the verb runs; a registry
+  that cannot be read is said in one warning and the run goes on. An install's kept installer, the VM's own and an
+  installer a verb fetches never check. A program that runs a release it pinned sets
+  `STOWAGE_PINNED` in the script's environment: the OpenTofu provider must do so to run a pinned
+  release that is not its channel's latest.
+
+### Security
+
+- The front and the VM's backup runner take BusyBox 1.37.0-r34 (CVE-2026-38753,
+  CVE-2026-38754), and the front OpenTelemetry 1.47.0 (GHSA-q7gw-24fr-5p69, GO-2026-6975).
+
 ## [0.72.0] - 2026-12-16
 
 ### Changed

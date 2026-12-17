@@ -1010,6 +1010,16 @@ versions; each row's probe was run on 2026-12-03.
    carries the operator docs (`docs`) and the release's payload — the manifest, the compose file,
    the spec's runtime view and the trusted keys, appended to the executable — so an offline install
    needs nothing else. First question: shape `docker | k8s | vm` (or `--shape`).
+   A script is kept and run again, and Docker keeps the image it printed it from unless told
+   `--pull always`: an operator would get an earlier release's behaviour with no sign that a later
+   one exists. So the extracted binary, and it alone, first reads its channel's signed pointer and
+   refuses (exit 1) when that names a later release, printing the one-liner that fetches it. The
+   script marks the binary it starts (`STOWAGE_BOOTSTRAP`, the file's own path, checked and removed
+   before anything runs), so the check never reaches an install's kept installer, the VM's own or
+   one a verb fetches: those run the release they carry, by the rule that a release is run by the
+   installer it carries. A verb given `--version` is the operator's choice of release and runs;
+   `STOWAGE_PINNED` is a tool's (the provider runs the release it pinned by digest); a registry
+   that cannot be read is a warning, never a refusal, so an air-gapped host still installs.
 2. **Inputs** — a terminal form (below) built from `inputs:`: each field pre-filled from the
    environment or the default, secrets masked and generated from the OS's CSPRNG, validation
    inline, a review screen before anything is written; then pre-flight, shape-specific (§ 7 row 6),

@@ -57,6 +57,10 @@ base64 -d > "$dir/%[2]s" <<'STOWAGE_INSTALLER_END'
 	_, err := fmt.Fprintf(w, `
 STOWAGE_INSTALLER_END
 chmod 700 "$dir/%[2]s"
+# The installer this script extracted: it checks the channel's latest release before it runs a
+# verb (the installer reads and removes the variable).
+STOWAGE_BOOTSTRAP=$dir/%[2]s
+export STOWAGE_BOOTSTRAP
 # Arriving on stdin (no file $0), stdin is this script: prompts read the terminal when there is one.
 # Run from its file, stdin is the operator's, for the flags and commands that read it.
 if [ ! -f "$0" ] && [ ! -t 0 ] && (exec < /dev/tty) 2>/dev/null; then

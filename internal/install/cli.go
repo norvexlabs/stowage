@@ -495,7 +495,7 @@ func newCommandOn(platform string, r *Release, self string, stdout, stderr io.Wr
 			return payload.Script(stdout, name, r.Ctl(), f)
 		},
 	})
-	onTargetOnly(root, r, platform, func(cmd *cobra.Command, err error) error {
+	finish := func(cmd *cobra.Command, err error) error {
 		if !resultJSON {
 			return err
 		}
@@ -503,7 +503,9 @@ func newCommandOn(platform string, r *Release, self string, stdout, stderr io.Wr
 			in.O = o
 		}
 		return in.printResult(cmd.Context(), stdout, verbKind{}, err)
-	})
+	}
+	onTargetOnly(root, r, platform, finish)
+	guardStale(root, r, &o)
 	return root
 }
 

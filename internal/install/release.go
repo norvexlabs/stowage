@@ -37,6 +37,9 @@ type Release struct {
 	NftByInput map[string]map[string][]byte
 	// Pull is the project's pull account, baked in at ship time; nil when the project has none.
 	Pull *payload.Account
+	// Bootstrap: the run was started by the bootstrap script (FromBootstrap), so every verb
+	// first checks the channel's latest release (guardStale).
+	Bootstrap bool
 }
 
 // Ctl is the name of the release's installer, <short_name>-stow.

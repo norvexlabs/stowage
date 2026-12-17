@@ -54,6 +54,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	r.Bootstrap = install.FromBootstrap(exe)
 	// A closed terminal (SIGHUP) stops the run like Ctrl-C, so the private pull config is removed.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	defer stop()

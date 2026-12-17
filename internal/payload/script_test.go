@@ -13,7 +13,9 @@ var padding = strings.Repeat("# padding\n", 500)
 
 // The script must run its binary the same whether saved and run, or piped into sh.
 func TestScriptRunsItsBinarySavedOrPiped(t *testing.T) {
-	bin := "#!/bin/sh\ncase \"$0\" in ./.notes-stow.*) ;; *) echo \"extracted to $0\"; exit 1;; esac\necho \"ran $(basename \"$0\") with $*\"\n" + padding
+	// The installer is told it is the one the script extracted: STOWAGE_BOOTSTRAP names it.
+	bin := "#!/bin/sh\ncase \"$0\" in ./.notes-stow.*) ;; *) echo \"extracted to $0\"; exit 1;; esac\n" +
+		"[ \"$STOWAGE_BOOTSTRAP\" = \"$0\" ] || { echo \"marked $STOWAGE_BOOTSTRAP\"; exit 1; }\necho \"ran $(basename \"$0\") with $*\"\n" + padding
 	var script bytes.Buffer
 	if err := Script(&script, "notes", "notes-stow", strings.NewReader(bin)); err != nil {
 		t.Fatal(err)

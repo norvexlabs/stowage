@@ -19,6 +19,40 @@ hosts alone (its images are built for it); …`, naming the fix: on a linux/amd6
 --rm --platform linux/amd64 <prefix>/<name>-installer:<tag> > <name>.sh`. Under `--json` the
 refusal is the verb's Result.
 
+**A bootstrap script older than its channel refuses to run.** Run from the bootstrap script, every
+verb first reads the latest release of the channel its release came from: the channel's pointer,
+signed by a key the release carries, in the registry `--registry` (or `--image-registry`, on
+Kubernetes) names, else the one the install records — the Docker install in `--dir`
+(`STOWAGE_REGISTRY`), the Kubernetes release's values for a `k8s` verb but `install`; a mirror's
+when it was made from one — else the release's own; read with the release's pull account, else the Docker client's
+login (a registry that needs another login, `--registry-login-file`'s or a pull Secret's, is a
+check that cannot be made, below). When that release comes after the one the script carries
+(a later version, or a later revision of the same one, by the release's version scheme) and was
+published with an installer, the verb fails (exit 1) with `this installer carries <name> <version>
+(revision N), and the channel <channel>'s latest release is <version> (revision M): fetch its
+installer, ``docker run --rm --pull always <prefix>/<name>-installer:latest > <name>.sh``, and run
+that one; ``[sudo] env STOWAGE_PINNED=1 sh <name>.sh <arguments>`` runs this one anyway` — the image is `:latest` when that
+tag holds the release's installer, else `:<the release's tag>` when that one does (a channel that
+does not set `latest`), else `@<the installer's digest>` (a mirror may hold it by digest alone). A script saved from an earlier run, or an installer image Docker kept without `--pull
+always`, is caught so. Under `--json` or `--sarif` the same text is a warning on standard error
+(`warning: this installer carries …`) and the verb runs: its output stays the machine
+interface's. It runs anyway:
+
+- a verb given `--version` (`upgrade --version`, `audit --version`, `updates --version`, …);
+- `--offline`, which reads no registry;
+- when the check cannot be made (the registry unreachable, the pointer unread, yanked or not
+  signed by a key the release carries, or two versions of a `command` scheme, which the installer
+  does not run to order them): one line, `warning: could not check <prefix> for a later
+  installer of <name> than this one (<version>, revision N): <reason>; ``[sudo] env STOWAGE_PINNED=1
+  sh <name>.sh <arguments>`` skips the check`, on standard error, at most 20 s after it starts;
+- when the environment sets `STOWAGE_PINNED` to any value: the caller chose this release on
+  purpose (a tool that runs a release it pinned by digest, as the OpenTofu provider does).
+
+The script tells the installer it extracted that it was started so: it sets `STOWAGE_BOOTSTRAP` to
+that file's path, which the installer checks is its own, then removes from its environment. An
+install's kept `<dir>/<short>-stow`, the VM's own installer and the installer a verb fetches never
+check: each runs the release it carries by design.
+
 ```bash
 <short>-stow --version   # (-v) `<short>-stow version <version> (revision N), stowage <Stowage version>`: the release it carries and the Stowage that built it (`, stowage …` left out when its manifest records none)
 <short>-stow [--dir D] [--registry PREFIX] [--registry-ca FILE] [--offline] [--dry-run] # install / finish setup

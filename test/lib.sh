@@ -557,11 +557,14 @@ login_pull() {
 
 # An operator's environment: none of the publisher's or the test's credentials (an allowlist), so
 # an installer's pulls and fetches read the pull account baked into it. The engine selection
-# passes, so the installer reaches the engine the test's own docker calls do.
-OPERATOR=(env -i "PATH=$PATH" "HOME=$HOME")
+# passes, so the installer reaches the engine the test's own docker calls do. STOWAGE_PINNED: the
+# suites run each release's bootstrap script on purpose, an earlier one after a later ship
+# included; BOOTSTRAP is an operator's run that checks the channel's latest release first.
+OPERATOR=(env -i "PATH=$PATH" "HOME=$HOME" STOWAGE_PINNED=1)
 for v in DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH; do
 	if [[ -n ${!v:-} ]]; then OPERATOR+=("$v=${!v}"); fi
 done
+BOOTSTRAP=("${OPERATOR[@]}" env -u STOWAGE_PINNED)
 
 # The stack of an install in $D, reached on $APP_PORT and $API_PORT (e2e-docker, e2e-kairos).
 # project: the install's compose project, empty before its .env exists.
@@ -656,7 +659,7 @@ k8s_tools() {
 	[[ $(helm version --template '{{.Version}}') == v4.0.4 ]] || fail "helm is not the pinned one"
 	OP=$WORK/operator
 	mkdir -p "$OP/home"
-	OPERATOR=(env -i "PATH=$PATH" "HOME=$OP/home" "KUBECONFIG=$KUBECONFIG")
+	OPERATOR=(env -i "PATH=$PATH" "HOME=$OP/home" "KUBECONFIG=$KUBECONFIG" STOWAGE_PINNED=1)
 }
 
 # POD_SYSCTLS: what `k8s install --unsafe-sysctls` gives the pods, which the kind node's kubelet

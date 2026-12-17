@@ -27,8 +27,9 @@ PG=postgres:18-alpine@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a956702
 . "$(dirname "$0")/lib.sh"
 
 D=$WORK/stowage-e2e-install
-# The installer runs as an operator's would (OPERATOR).
-CTL=("${OPERATOR[@]}" "$D/notes-stow")
+# The kept installer runs as an operator's would, unpinned (BOOTSTRAP's environment): it never
+# checks the channel's latest release, even when it carries an earlier one (a rollback's).
+CTL=("${BOOTSTRAP[@]}" "$D/notes-stow")
 CLEANUP+=('remove_install')
 
 # release <version> <schema.json>: bump the example, ship it on stable.
@@ -97,7 +98,7 @@ unset DOCKER_CONFIG # for the next ships; the installer's environment never has 
 # The machine interface before any install: describe reads the release the installer carries;
 # status refuses a directory that holds no install (exit 3), its refusal one object on standard
 # output, absent (no install there).
-(cd "$WORK" && "${OPERATOR[@]}" sh notes.sh describe --json) >"$WORK/describe.json" 2>"$WORK/describe.log" || { cat "$WORK/describe.log"; fail "describe --json"; }
+(cd "$WORK" && "${BOOTSTRAP[@]}" sh notes.sh describe --json) >"$WORK/describe.json" 2>"$WORK/describe.log" || { cat "$WORK/describe.log"; fail "describe --json"; }
 jq -se 'length == 1 and (.[0] | .format == 2 and .name == "notes" and .short_name == "notes" and .release == {version: "1.0.0", revision: 1} and
 	.channel == "stable" and .first_install_only == ["address", "registry", "registry_ca", "channel"] and
 	(.inputs | map(.key) | index("ADMIN_EMAIL") != null and index("E2E_TOKEN") != null) and
@@ -106,12 +107,12 @@ jq -se 'length == 1 and (.[0] | .format == 2 and .name == "notes" and .short_nam
 	all(.inputs[]; if .secret then has("default") | not else has("default") end) and
 	.handoffs == [{name: "second-site", for: "notes", instance: "", ask: [{key: "SITE_ADMIN", prompt: "The second site'"'"'s administrator", secret: false}], gives: ["ADMIN_EMAIL"], check: true}])' "$WORK/describe.json" >/dev/null ||
 	{ cat "$WORK/describe.json"; fail "describe --json does not describe 1.0.0, its inputs (no secret's default), the first-install-only settings and the handoff"; }
-rc=0; (cd "$WORK" && "${OPERATOR[@]}" sh notes.sh status --dir "$D" --json) >"$WORK/status0.json" 2>"$WORK/status0.log" || rc=$?
+rc=0; (cd "$WORK" && "${BOOTSTRAP[@]}" sh notes.sh status --dir "$D" --json) >"$WORK/status0.json" 2>"$WORK/status0.log" || rc=$?
 [[ $rc == 3 ]] && grep -q 'holds no install' "$WORK/status0.log" && jq -se 'length == 1 and .[0].format == 2 and .[0].refused.absent == true and ((.[0].refused.reason + " " + (.[0].refused.fix // "")) | contains("holds no install"))' "$WORK/status0.json" >/dev/null ||
 	{ cat "$WORK/status0.log" "$WORK/status0.json"; fail "status --json before the install exited $rc, not 3 with its refusal ('holds no install', absent) one object on standard output"; }
 # The first install, under --json: its Result alone on standard output, its text on standard error.
 TOKEN=$(token)
-(cd "$WORK" && "${OPERATOR[@]}" sh notes.sh --no-input --dir "$D" --ports "app=$APP_PORT,api=$API_PORT" --set ADMIN_EMAIL=admin@notes.test --set "E2E_TOKEN=$TOKEN" --json) \
+(cd "$WORK" && "${BOOTSTRAP[@]}" sh notes.sh --no-input --dir "$D" --ports "app=$APP_PORT,api=$API_PORT" --set ADMIN_EMAIL=admin@notes.test --set "E2E_TOKEN=$TOKEN" --json) \
 	>"$WORK/install.json" 2>"$WORK/install.log" || { cat "$WORK/install.log" "$WORK/install.json"; fail "install --json"; }
 result "$WORK/install.json" "done" 1.0.0
 grep -q 'notes 1.0.0' "$WORK/install.log" || { cat "$WORK/install.log"; fail "the install's text did not go to standard error"; }
@@ -395,6 +396,16 @@ assert n == len(re.findall(r'^  [a-z][a-z0-9-]*:$', s.split('\nvolumes:')[0], fl
 open(path, "w").write(s)
 PY
 release 2.0.0 '{"version": 2, "barriers": {}, "reads_newer": true}'
+# The 1.0.0 bootstrap script, run again once 2.0.0 is the channel's latest, refuses (exit 1),
+# naming the one-liner that fetches the current installer; a command given --version runs it,
+# and so does a caller's STOWAGE_PINNED.
+rc=0; (cd "$WORK" && "${BOOTSTRAP[@]}" sh notes.sh describe) >/dev/null 2>"$WORK/stale.log" || rc=$?
+((rc == 1)) || { cat "$WORK/stale.log"; fail "the 1.0.0 bootstrap script ran with 2.0.0 the latest: exit $rc"; }
+cat "$WORK/stale.log" | drained -F "the channel stable's latest release is 2.0.0 (revision 1): fetch its installer, \`docker run --rm --pull always $REG/notes/notes-installer:latest > notes.sh\`" >/dev/null ||
+	{ cat "$WORK/stale.log"; fail "the stale installer's refusal names no one-liner"; }
+(cd "$WORK" && "${BOOTSTRAP[@]}" sh notes.sh updates --version 2.0.0 --dir "$D" --json) >"$WORK/stale-version.json" 2>"$WORK/stale-version.log" ||
+	{ cat "$WORK/stale-version.log"; fail "updates --version from the 1.0.0 bootstrap script"; }
+(cd "$WORK" && "${OPERATOR[@]}" sh notes.sh describe) >/dev/null 2>"$WORK/pinned.log" || { cat "$WORK/pinned.log"; fail "STOWAGE_PINNED did not run the 1.0.0 script"; }
 "${CTL[@]}" upgrade --version 2.0.0 --dir "$D" --no-input --json >"$WORK/up2.json" 2>"$WORK/up2.log" || { cat "$WORK/up2.log" "$WORK/up2.json"; fail "upgrade --json to 2.0.0"; }
 result "$WORK/up2.json" "done" 2.0.0
 running 2.0.0 2
