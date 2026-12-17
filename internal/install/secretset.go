@@ -175,8 +175,8 @@ func (in *Installer) k8sRecordedHere(ctx context.Context, verb string) (map[stri
 		return nil, err
 	}
 	if r, m := cur.Release, in.R.Manifest; r.Version != m.ProjectVersion || r.Revision != m.Revision {
-		return nil, refuse(fmt.Sprintf("the installer of %s", r.Version), "release %s in %s runs %s %s (revision %d), and this installer carries %s (revision %d): %s with the installer of %s",
-			k.Release, k.Namespace, m.Name, r.Version, r.Revision, m.ProjectVersion, m.Revision, verb, r.Version)
+		return nil, refuse(in.runningInstaller(cur), "release %s in %s runs %s %s (revision %d), and this installer carries %s (revision %d): %s with %s",
+			k.Release, k.Namespace, m.Name, r.Version, r.Revision, m.ProjectVersion, m.Revision, verb, in.runningInstaller(cur))
 	}
 	rec, err := in.k8sRecorded(ctx)
 	if err != nil {

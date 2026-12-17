@@ -326,7 +326,7 @@ func TestASecretRotatesInThreePassesOnKubernetes(t *testing.T) {
 		t.Fatalf("--finish while staged: %v", err)
 	}
 	e.runs("0.9.0", 1)
-	if err := e.installer(nil).K8sRotateSecret(context.Background(), "SESSION_SECRET", RotateSwap); err == nil || !strings.Contains(err.Error(), "rotate with the installer of 0.9.0") {
+	if err := e.installer(nil).K8sRotateSecret(context.Background(), "SESSION_SECRET", RotateSwap); !isRefused(err) || !strings.Contains(err.Error(), "rotate with the installer of 0.9.0") {
 		t.Fatalf("another release: %v", err)
 	}
 }

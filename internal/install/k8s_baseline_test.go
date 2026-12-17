@@ -120,7 +120,7 @@ func TestK8sResetCrossesASchemaBaselineOnlyWhenAsked(t *testing.T) {
 	t.Parallel()
 	yes := func(o *Options) { o.Yes = true }
 	e := baselineKube(t, 1, 2)
-	if err := e.reset(yes); err == nil || !strings.Contains(err.Error(), "at schema baseline 1, and this installer carries 2.0.0 (revision 1), at baseline 2: `notes-stow k8s reset-db --namespace notes --release notes --new-baseline` wipes it and installs 2.0.0") {
+	if err := e.reset(yes); !isRefused(err) || !strings.Contains(err.Error(), "at schema baseline 1, and this installer carries 2.0.0 (revision 1), at baseline 2: `notes-stow k8s reset-db --namespace notes --release notes --new-baseline` wipes it and installs 2.0.0") {
 		t.Fatalf("without the flag: %v", err)
 	}
 	if n := len(e.f.ran("helm uninstall")); n != 0 {

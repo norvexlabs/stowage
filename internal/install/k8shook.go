@@ -328,8 +328,8 @@ func (in *Installer) K8sProvision(ctx context.Context) error {
 		return err
 	}
 	if r := cur.Release; r.Version != m.ProjectVersion || r.Revision != m.Revision {
-		return fmt.Errorf("release %s in %s runs %s %s (revision %d), and this installer carries %s (revision %d): provision it with the installer of %s",
-			k.Release, k.Namespace, m.Name, r.Version, r.Revision, m.ProjectVersion, m.Revision, r.Version)
+		return refuse(in.runningInstaller(cur), "release %s in %s runs %s %s (revision %d), and this installer carries %s (revision %d): provision it with %s",
+			k.Release, k.Namespace, m.Name, r.Version, r.Revision, m.ProjectVersion, m.Revision, in.runningInstaller(cur))
 	}
 	in.O.NoProvision = false // the verb runs the hook
 	// The registry is read with the pull Secret's login (k8sLogins).

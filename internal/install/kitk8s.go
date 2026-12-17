@@ -54,8 +54,8 @@ func (in *Installer) k8sKitInstaller(ctx context.Context, h *spec.Handoff, step 
 		return nil, nil, err
 	}
 	if r := cur.Release; r.Version != m.ProjectVersion || r.Revision != m.Revision {
-		return nil, nil, fmt.Errorf("release %s in %s runs %s %s (revision %d), and this installer carries %s (revision %d): issue it with the installer of %s",
-			k.Release, k.Namespace, m.Name, r.Version, r.Revision, m.ProjectVersion, m.Revision, r.Version)
+		return nil, nil, refuse(in.runningInstaller(cur), "release %s in %s runs %s %s (revision %d), and this installer carries %s (revision %d): issue it with %s",
+			k.Release, k.Namespace, m.Name, r.Version, r.Revision, m.ProjectVersion, m.Revision, in.runningInstaller(cur))
 	}
 	// The registry is read with the pull Secret's login (k8sLogins): a handoff writes no pull
 	// Secret.

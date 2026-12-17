@@ -474,11 +474,11 @@ func (in *Installer) K8sReset(ctx context.Context) error {
 		crosses := ok && from != to
 		switch {
 		case !in.O.NewBaseline && crosses:
-			return fmt.Errorf("release %s in %s runs %s %s (revision %d), at schema baseline %d, and this installer carries %s (revision %d), at baseline %d: `%s --new-baseline` wipes it and installs %s; the installer of %s resets it as it is",
-				k.Release, k.Namespace, m.Name, r.Version, r.Revision, from, m.ProjectVersion, m.Revision, to, in.k8sCtl("reset-db"), m.ProjectVersion, r.Version)
+			return refuse(in.k8sCtl("reset-db")+" --new-baseline, or "+in.runningInstaller(cur), "release %s in %s runs %s %s (revision %d), at schema baseline %d, and this installer carries %s (revision %d), at baseline %d: `%s --new-baseline` wipes it and installs %s; %s resets it as it is",
+				k.Release, k.Namespace, m.Name, r.Version, r.Revision, from, m.ProjectVersion, m.Revision, to, in.k8sCtl("reset-db"), m.ProjectVersion, in.runningInstaller(cur))
 		case !in.O.NewBaseline:
-			return fmt.Errorf("release %s in %s runs %s %s (revision %d), and this installer carries %s (revision %d): reset it with the installer of %s",
-				k.Release, k.Namespace, m.Name, r.Version, r.Revision, m.ProjectVersion, m.Revision, r.Version)
+			return refuse(in.runningInstaller(cur), "release %s in %s runs %s %s (revision %d), and this installer carries %s (revision %d): reset it with %s",
+				k.Release, k.Namespace, m.Name, r.Version, r.Revision, m.ProjectVersion, m.Revision, in.runningInstaller(cur))
 		case !ok:
 			return fmt.Errorf("the schema baseline of %s %s, which release %s in %s runs, cannot be told (the log says why): --new-baseline never wipes on a guess",
 				m.Name, r.Version, k.Release, k.Namespace)

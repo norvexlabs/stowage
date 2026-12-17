@@ -247,6 +247,29 @@ the current directory. A release with no chart (published without the shape) is 
   release's as written is refused unless `--unordered`, as on Docker ([installer](installer.md)),
   its fix ending `or a plain k8s upgrade (the channel's release)`), then fetches V's
   installer into `./.stowage-next-<random>/` and runs its `k8s upgrade` with the other flags given.
+- From the bootstrap script, whose release the operator did not choose, `k8s upgrade` without
+  `--version`, given a change to the release that runs (`--values`, `--given`, `--kit`,
+  `--unsafe-sysctls`, `--registry-login-file`, `--image-pull-login`, `--image-registry`), refuses
+  (exit 3) when the
+  cluster runs another release than the script's, rather than move it there with the change:
+  `release R in NS runs <name> <version> (revision N), and this installer carries <version>
+  (revision M): an upgrade with <flags> would move it to <version> as well. To change the release
+  that runs, run the installer of <version> (revision N), ``docker run --rm
+  <prefix>/<name>-installer@sha256:… > <name>.sh``, with the same arguments; to move it to
+  <version> with the change, add --version <version>` (the command left out when the release
+  records no installer; with `--given` or `--kit`, which `--version` does not pass on, the move
+  ends ``run `<short>-stow k8s upgrade … --version <version>` with this command's
+  --image-registry, --registry-ca first, then this command again with the installer of the release
+  it then runs (`<short>-stow k8s status … --json` names it by digest)``, naming those of
+  `--image-registry`, `--registry-ca`, `--registry-login-file` and `--image-pull-login` the run
+  was given). A flag given its default value (`--image-pull-login=false`, `--image-registry=`),
+  `--image-registry` naming the registry the release records, and `--unsafe-sysctls` giving the
+  settings the release has are no change: such an upgrade chooses the script's release, checked
+  against its channel as any.
+  This holds for the channel's latest script too. An installer run otherwise (fetched by
+  `--version`, or saved), or a script run with `STOWAGE_PINNED` set (a tool that chose the
+  release, as the OpenTofu provider), moves it with the change. The other verbs acting on the release that runs (`provision`, `reset-db`,
+  `secrets`, `kit`) refuse another installer than its own, naming it so.
 - `updates` says which release `upgrade --version` would move the release to, as the Docker
   shape's `updates` does ([installer](installer.md)): the latest revision of the version the
   channel's pointer names (the channel the release's values record, or `--channel C`), or with

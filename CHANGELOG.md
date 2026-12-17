@@ -3,6 +3,33 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.73.1]
+
+### Fixed
+
+- A bootstrap script older than its channel refuses only the verbs that choose a release: the
+  install (`k8s install`, `vm create`, `vm seed`), `upgrade` and `k8s upgrade`, `reset-db
+  --new-baseline` (which installs the script's release), `describe`,
+  `schema`, `tune`, `audit`, `sbom export` and `mirror export`. A verb acting on the release an
+  install runs — `status`, `provision`, `rollback`, `reset-db`, `secrets`, kits, the other `k8s`
+  and `vm` verbs, and `k8s upgrade` given `--values`, `--given`, `--kit`, `--unsafe-sysctls`,
+  `--registry-login-file`, `--image-pull-login` or `--image-registry` — runs from the script of that release, however
+  old: with 0.73.0, a Kubernetes release could not be changed once its channel had moved on.
+- The refusal names the current release's installer by its own tag (its revision in it), never
+  `:latest`, which a later release moves.
+- A Kubernetes verb refused for another installer than the running release's (`provision`,
+  `reset-db`, `secrets`, kits) exits 3, as a refusal, and names its revision and the `docker run`
+  line that fetches it by the digest the release records.
+
+### Changed
+
+- From the bootstrap script, the channel's latest one included, `k8s upgrade` without
+  `--version` that is given one of those changes refuses (exit 3) when the cluster runs another
+  release, rather than move it to the script's release as well: it names the running release's
+  installer, and how to move with the change (`--version`). A tool that runs the script of a
+  release it chose sets `STOWAGE_PINNED`, which lifts it: the OpenTofu provider does from 0.21.0,
+  and an earlier provider's Kubernetes upgrade given values or a login is refused.
+
 ## [0.73.0] - 2026-12-17
 
 ### Added

@@ -998,6 +998,9 @@ func (in *Installer) k8sDeploy(ctx context.Context, upgrade bool) (err error) {
 		if err := in.k8sNewer(cur); err != nil {
 			return err
 		}
+		if err := in.k8sMoving(cur); err != nil {
+			return err
+		}
 		prefix = cmp.Or(k.Registry, cur.Registry)
 		sysctls = cur.givesSysctls()
 		runningPull = cur.pullSecretName()
@@ -1384,6 +1387,56 @@ func (in *Installer) k8sNewer(cur *deployed) error {
 			in.O.K8s.Release, in.O.K8s.Namespace, m.Name, cur.Release.Version, cur.Release.Revision, m.ProjectVersion, m.Revision, in.k8sCtl("rollback"))
 	}
 	return nil
+}
+
+// k8sMoving refuses, on a bootstrap run (Release.Bootstrap: a script fetched as the channel's
+// latest, whose release the operator did not choose), an upgrade without --version that is given a
+// change to the release that runs (runningChange: its values, given material, pods' settings or
+// pull Secret) while it would also move it to this installer's release. The running release's own
+// installer applies the change alone; --version moves it with the change, chosen. The same release
+// applied again passes, as does an installer run otherwise (a kept or fetched one, which was
+// chosen).
+func (in *Installer) k8sMoving(cur *deployed) error {
+	m, r, k := in.R.Manifest, cur.Release, in.O.K8s
+	if !in.R.Bootstrap || r.Version == m.ProjectVersion && r.Revision == m.Revision {
+		return nil
+	}
+	set := map[string]bool{"values": len(k.Values) > 0, "given": in.O.Given != nil, "unsafe-sysctls": k.UnsafeSysctls != nil,
+		"registry-login-file": in.O.RegistryLogin != nil, "image-pull-login": k.PullLogin, "image-registry": k.Registry != ""}
+	var flags []string
+	for _, f := range k8sChanges(&in.O, cur, func(f string) bool { return set[f] }) {
+		if f == "given" {
+			f += " (or --kit)" // one value, Given, holds what either gave
+		}
+		flags = append(flags, "--"+f)
+	}
+	if len(flags) == 0 {
+		return nil
+	}
+	given, running := strings.Join(flags, ", "), in.runningInstaller(cur)
+	// --version passes every change on to the installer it fetches but the given material, which
+	// that installer takes once it runs the release (K8sUpgradeTo's caller refuses the two): the
+	// move first, with the flags this run reads the registry with.
+	move := "add --version " + m.ProjectVersion
+	if in.O.Given != nil {
+		var reads []string
+		for _, f := range []struct {
+			name string
+			set  bool
+		}{{"--image-registry", k.Registry != ""}, {"--registry-ca", in.O.RegistryCA != ""}, {"--registry-login-file", in.O.RegistryLogin != nil}, {"--image-pull-login", k.PullLogin}} {
+			if f.set {
+				reads = append(reads, f.name)
+			}
+		}
+		with := ""
+		if len(reads) > 0 {
+			with = " with this command's " + strings.Join(reads, ", ")
+		}
+		move = fmt.Sprintf("run `%s --version %s`%s first, then this command again with the installer of the release it then runs (`%s --json` names it by digest)", in.k8sCtl("upgrade"), m.ProjectVersion, with, in.k8sCtl("status"))
+	}
+	return refuse(fmt.Sprintf("run %s with the same arguments, or %s", running, move),
+		"release %s in %s runs %s %s (revision %d), and this installer carries %s (revision %d): an upgrade with %s would move it to %s as well. To change the release that runs, run %s with the same arguments; to move it to %s with the change, %s",
+		k.Release, k.Namespace, m.Name, r.Version, r.Revision, m.ProjectVersion, m.Revision, given, m.ProjectVersion, running, m.ProjectVersion, move)
 }
 
 // k8sEnv is the Secret of the release's secrets and inputs: what it holds, with every input it does

@@ -1017,7 +1017,14 @@ versions; each row's probe was run on 2026-12-03.
    script marks the binary it starts (`STOWAGE_BOOTSTRAP`, the file's own path, checked and removed
    before anything runs), so the check never reaches an install's kept installer, the VM's own or
    one a verb fetches: those run the release they carry, by the rule that a release is run by the
-   installer it carries. A verb given `--version` is the operator's choice of release and runs;
+   installer it carries. Only a verb that chooses a release checks (an install, an upgrade to the
+   script's, what the release offers, its audit and exports): a verb acting on the release an
+   install runs is run by that release's installer by the same rule, so the script of a release
+   its channel has moved past must keep running it — on Kubernetes the operator's machine holds
+   no other. For the same reason a script's `k8s upgrade` given a change to the running release
+   (values, given material, pod settings, pull login) never moves it to the script's release on
+   the way: the operator fetched the script, not a choice of release. The refusal names the
+   release's own tag, which a later release never moves. A verb given `--version` is the operator's choice of release and runs;
    `STOWAGE_PINNED` is a tool's (the provider runs the release it pinned by digest); a registry
    that cannot be read is a warning, never a refusal, so an air-gapped host still installs.
 2. **Inputs** — a terminal form (below) built from `inputs:`: each field pre-filled from the

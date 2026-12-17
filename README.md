@@ -161,8 +161,8 @@ stowage -C notes verify        # the published release and its signatures
 ```
 
 **Install on Docker.** The installer image prints a bootstrap script that carries the installer,
-`<short>-stow`, and the release. A script older than its channel's latest release refuses to run
-(exit 1) and prints the `docker run --rm --pull always …` line that fetches the current one
+`<short>-stow`, and the release. A script older than its channel's latest release refuses to
+install or upgrade (exit 1), while it still runs the verbs acting on the install of its release, and prints the `docker run --rm --pull always …` line that fetches the current one
 ([installer](docs/installer.md)):
 
 ```bash

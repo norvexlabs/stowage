@@ -640,7 +640,7 @@ func TestIssueKitOnKubernetesRefusals(t *testing.T) {
 	// Another release runs.
 	e = k8sIssuing(t)
 	e.runs("0.9.0", 1)
-	if _, err := e.installer(kitFast).K8sIssueKit(context.Background(), kitReq, kitNow); err == nil || !strings.Contains(err.Error(), "issue it with the installer of 0.9.0") {
+	if _, err := e.installer(kitFast).K8sIssueKit(context.Background(), kitReq, kitNow); !isRefused(err) || !strings.Contains(err.Error(), "issue it with the installer of 0.9.0") {
 		t.Errorf("%v", err)
 	}
 	// A Job's name no pod can carry; just short enough, it runs.

@@ -1,6 +1,7 @@
 package install
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -43,9 +44,11 @@ func FromBootstrap(exe string) bool {
 	return err == nil && os.SameFile(a, b)
 }
 
-// guardStale makes every verb of root check first, on a bootstrap run (Release.Bootstrap), that
-// no later release than this installer's is the latest of its channel (staleRefusal): a verb
-// given --version runs whatever it finds, and --offline reads no registry. Under --json or
+// guardStale makes each verb of root that chooses a release (choosesRelease) check first, on a
+// bootstrap run (Release.Bootstrap), that no later release than this installer's is the latest of
+// its channel (staleRefusal): a verb given --version runs whatever it finds, and --offline reads no
+// registry. A verb acting on the release an install runs never checks: its installer is the one
+// of that release, whatever the channel has since. Under --json or
 // --sarif the refusal is a warning on standard error and the verb runs: its output stays the
 // machine interface's. The registry read is the one --registry or --image-registry names (a
 // mirror), else the one the install records (staleRegistry), else the release's.
@@ -72,6 +75,13 @@ func guardStale(root *cobra.Command, r *Release, o *Options) {
 			g.O.RegistryCA = expandHome(g.O.RegistryCA)
 			ctx, cancel := context.WithTimeout(cmd.Context(), staleTimeout)
 			defer cancel()
+			var cur *deployed // the release `k8s upgrade` changes, which k8sChanges compares with
+			if verbPath(cmd) == "k8s upgrade" {
+				cur, _ = g.k8sCurrent(ctx)
+			}
+			if !choosesRelease(cmd, &g.O, cur) {
+				return run(cmd, args)
+			}
 			err := g.staleRefusal(ctx, g.staleRegistry(ctx, cmd), o.Log)
 			if err != nil && flagValue(cmd, "json") != "true" && flagValue(cmd, "sarif") != "true" {
 				return err
@@ -83,6 +93,73 @@ func guardStale(root *cobra.Command, r *Release, o *Options) {
 		}
 	}
 	walk(root)
+}
+
+// choosing are the verbs, by their path under the root, whose subject is the release this installer
+// carries or the one its channel names: a first install (the root, `k8s install`, `vm create`,
+// `vm seed`), an upgrade to it, what it offers (`describe`, `schema`, `tune`), its audit and its
+// export. Every other verb acts on the release an install runs, but `reset-db --new-baseline`
+// (choosesRelease), which wipes the install and installs this installer's release.
+var choosing = map[string]bool{
+	"": true, "upgrade": true, "describe": true, "schema": true, "tune": true, "audit": true,
+	"sbom export": true, "mirror export": true,
+	"k8s install": true, "k8s upgrade": true, "k8s tune": true,
+	"vm create": true, "vm seed": true,
+}
+
+// runningChange are `k8s upgrade`'s flags that change the release the cluster runs (its values,
+// its given material, its pods' settings, its pull Secret, the registry it pulls from) rather
+// than choose another one: given
+// one that changes something (k8sChanges), the verb acts on the running release (k8sMoving, which
+// reads the same changes, refuses moving it on the way).
+var runningChange = []string{"values", "given", "kit", "unsafe-sysctls", "registry-login-file", "image-pull-login", "image-registry"}
+
+// k8sChanges are the runningChange flags given (given reports each) that change the release cur
+// as o sets them: --image-registry naming another registry than the one cur records, and
+// --unsafe-sysctls other settings than cur's (either, when cur is nil: unread), each other one
+// given at all.
+func k8sChanges(o *Options, cur *deployed, given func(flag string) bool) []string {
+	var out []string
+	for _, f := range runningChange {
+		switch {
+		case !given(f):
+		case f == "image-registry" && cur != nil && strings.TrimSuffix(o.K8s.Registry, "/") == strings.TrimSuffix(cur.Registry, "/"):
+		case f == "unsafe-sysctls" && cur != nil && o.K8s.UnsafeSysctls != nil && *o.K8s.UnsafeSysctls == cur.givesSysctls():
+		default:
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// verbPath is cmd's path under its root, its names joined by spaces: "" for the root.
+func verbPath(cmd *cobra.Command) string {
+	var path []string
+	for c := cmd; c.HasParent(); c = c.Parent() {
+		path = append([]string{c.Name()}, path...)
+	}
+	return strings.Join(path, " ")
+}
+
+// choosesRelease reports whether cmd chooses a release (choosing): `k8s upgrade` but when it is
+// given a change to the release cur (k8sChanges, read with o's values and the flags given with
+// another value than their default), and `reset-db` or `k8s reset-db` given --new-baseline too.
+func choosesRelease(cmd *cobra.Command, o *Options, cur *deployed) bool {
+	switch p := verbPath(cmd); {
+	case p == "k8s upgrade" && len(k8sChanges(o, cur, func(f string) bool { return givenValue(cmd, f) })) > 0:
+		return false
+	case p == "reset-db" || p == "k8s reset-db":
+		return flagValue(cmd, "new-baseline") == "true"
+	default:
+		return choosing[p]
+	}
+}
+
+// givenValue reports whether cmd was given its flag name with another value than its default: a
+// flag given its default (--image-pull-login=false, --image-registry=) changes nothing.
+func givenValue(cmd *cobra.Command, name string) bool {
+	f := cmd.Flags().Lookup(name)
+	return f != nil && f.Changed && f.Value.String() != f.DefValue
 }
 
 // staleRegistry is the registry the stale check reads for cmd: the one --registry or
@@ -165,19 +242,31 @@ func (in *Installer) staleRefusal(ctx context.Context, prefix string, warn io.Wr
 		return nil
 	}
 	repo := prefix + "/" + own.Name + installerSuffix
-	// The floating tag when it holds that release's installer (the channel sets latest), else the
-	// release's own tag when it does, else its digest (a mirror may hold it by digest alone).
+	// The release's own tag, which names its revision, when it holds that release's installer, else
+	// its digest (a mirror may hold it by digest alone); never a floating tag, which a later release
+	// moves.
 	image := repo + "@" + latest.Artifacts.Installer
-	for _, tag := range []string{latest.Tag, latestInstallerTag} {
-		if t, err := c.Tag(repo, tag); err == nil {
-			if d, err := c.Head(ctx, t); err == nil && d != nil && d.Digest.String() == latest.Artifacts.Installer {
-				image = repo + ":" + tag
-			}
+	if t, err := c.Tag(repo, latest.Tag); err == nil {
+		if d, err := c.Head(ctx, t); err == nil && d != nil && d.Digest.String() == latest.Artifacts.Installer {
+			image = repo + ":" + latest.Tag
 		}
 	}
 	return fmt.Errorf("this installer carries %s %s (revision %d), and the channel %s's latest release is %s (revision %d): fetch its installer, `docker run --rm --pull always %s > %s.sh`, and run that one; %s runs this one anyway",
 		own.Name, own.ProjectVersion, own.Revision, own.Channel, latest.ProjectVersion, latest.Revision, image, own.Name, anyway)
 }
 
-// latestInstallerTag is the installer tag the bootstrap one-liner pulls (publish.LatestTag).
-const latestInstallerTag = "latest"
+// runningInstaller names the installer of the release cur records, for a verb only that installer
+// runs: "the installer of V (revision N)", and the command that fetches it by the digest the
+// release records, from the registry this run reads (--image-registry, else the release's), when
+// it records one.
+func (in *Installer) runningInstaller(cur *deployed) string {
+	r := cur.Release
+	s := fmt.Sprintf("the installer of %s (revision %d)", r.Version, r.Revision)
+	ref := installerFor(r.Installer, r.InstallerRelease, r.Version, r.Revision)
+	_, d, ok := strings.Cut(ref, "@")
+	prefix := cmp.Or(in.O.K8s.Registry, cur.Registry)
+	if !ok || prefix == "" {
+		return s
+	}
+	return fmt.Sprintf("%s, `docker run --rm %s/%s%s@%s > %s.sh`", s, strings.TrimSuffix(prefix, "/"), r.Name, installerSuffix, d, r.Name)
+}

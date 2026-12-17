@@ -19,25 +19,41 @@ hosts alone (its images are built for it); …`, naming the fix: on a linux/amd6
 --rm --platform linux/amd64 <prefix>/<name>-installer:<tag> > <name>.sh`. Under `--json` the
 refusal is the verb's Result.
 
-**A bootstrap script older than its channel refuses to run.** Run from the bootstrap script, every
-verb first reads the latest release of the channel its release came from: the channel's pointer,
+**A bootstrap script older than its channel refuses to choose a release.** Run from the bootstrap
+script, each verb that chooses a release — the install (the root command, `k8s install`, `vm
+create`, `vm seed`), `upgrade` and `k8s upgrade`, `reset-db --new-baseline` and `k8s reset-db
+--new-baseline` (which install the script's release), `describe`, `schema`, `tune` and `k8s
+tune`, `audit`, `sbom export`, `mirror export` — first reads the latest release of the channel its release
+came from: the channel's pointer,
 signed by a key the release carries, in the registry `--registry` (or `--image-registry`, on
 Kubernetes) names, else the one the install records — the Docker install in `--dir`
-(`STOWAGE_REGISTRY`), the Kubernetes release's values for a `k8s` verb but `install`; a mirror's
+(`STOWAGE_REGISTRY`), the Kubernetes release's values for `k8s upgrade` and `k8s tune`; a mirror's
 when it was made from one — else the release's own; read with the release's pull account, else the Docker client's
 login (a registry that needs another login, `--registry-login-file`'s or a pull Secret's, is a
 check that cannot be made, below). When that release comes after the one the script carries
 (a later version, or a later revision of the same one, by the release's version scheme) and was
 published with an installer, the verb fails (exit 1) with `this installer carries <name> <version>
 (revision N), and the channel <channel>'s latest release is <version> (revision M): fetch its
-installer, ``docker run --rm --pull always <prefix>/<name>-installer:latest > <name>.sh``, and run
-that one; ``[sudo] env STOWAGE_PINNED=1 sh <name>.sh <arguments>`` runs this one anyway` — the image is `:latest` when that
-tag holds the release's installer, else `:<the release's tag>` when that one does (a channel that
-does not set `latest`), else `@<the installer's digest>` (a mirror may hold it by digest alone). A script saved from an earlier run, or an installer image Docker kept without `--pull
+installer, ``docker run --rm --pull always <prefix>/<name>-installer:<tag> > <name>.sh``, and run
+that one; ``[sudo] env STOWAGE_PINNED=1 sh <name>.sh <arguments>`` runs this one anyway` — the image
+is `:<the release's tag>` (its revision in it past the first: `{v}-r2` in the channel's tag
+template) when that tag holds the release's installer, else `@<the installer's digest>` (a mirror
+may hold it by digest alone); never `:latest`, which a later release moves. A script saved from an earlier run, or an installer image Docker kept without `--pull
 always`, is caught so. Under `--json` or `--sarif` the same text is a warning on standard error
 (`warning: this installer carries …`) and the verb runs: its output stays the machine
 interface's. It runs anyway:
 
+- a verb that acts on the release an install runs, rather than choose one: `status`, `provision`,
+  `rollback`, `reset-db`, `secrets`, `kit`, `updates`, `uninstall`, the other `k8s` and `vm` verbs,
+  and `k8s upgrade` given `--values`, `--given`, `--kit`, `--unsafe-sysctls`,
+  `--registry-login-file`, `--image-pull-login` or `--image-registry` with another value than
+  its default and, for the last and `--unsafe-sysctls`, than the release has (a change to the
+  running release; see [Kubernetes](kubernetes.md) for its refusal to move the release too). On Kubernetes
+  such a verb takes the installer of the release the cluster runs, revision included; given
+  another, it refuses (exit 3) naming it, and the command that fetches it by the digest the release
+  records: `the installer of <version> (revision N), ``docker run --rm
+  <prefix>/<name>-installer@sha256:… > <name>.sh`` ` (from `--image-registry` when given, else the
+  release's registry);
 - a verb given `--version` (`upgrade --version`, `audit --version`, `updates --version`, …);
 - `--offline`, which reads no registry;
 - when the check cannot be made (the registry unreachable, the pointer unread, yanked or not

@@ -518,7 +518,7 @@ func TestK8sResetRefusals(t *testing.T) {
 		t.Errorf("no release: %v", err)
 	}
 	e.runs("1.0.1", 1)
-	if err := e.reset(yes); err == nil || !strings.Contains(err.Error(), "reset it with the installer of 1.0.1") {
+	if err := e.reset(yes); !isRefused(err) || !strings.Contains(err.Error(), "reset it with the installer of 1.0.1") {
 		t.Errorf("another release: %v", err)
 	}
 	e.runs("1.0.0", 1)

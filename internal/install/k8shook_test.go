@@ -386,7 +386,7 @@ func TestK8sProvisionRefusals(t *testing.T) {
 		t.Errorf("no release: %v", err)
 	}
 	e.runs("0.9.0", 1)
-	if err := e.installer(nil).K8sProvision(context.Background()); err == nil || !strings.Contains(err.Error(), "provision it with the installer of 0.9.0") {
+	if err := e.installer(nil).K8sProvision(context.Background()); !isRefused(err) || !strings.Contains(err.Error(), "provision it with the installer of 0.9.0") {
 		t.Errorf("another release: %v", err)
 	}
 	e.runs("1.0.0", 1)

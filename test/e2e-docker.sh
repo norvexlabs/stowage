@@ -397,14 +397,17 @@ open(path, "w").write(s)
 PY
 release 2.0.0 '{"version": 2, "barriers": {}, "reads_newer": true}'
 # The 1.0.0 bootstrap script, run again once 2.0.0 is the channel's latest, refuses (exit 1),
-# naming the one-liner that fetches the current installer; a command given --version runs it,
-# and so does a caller's STOWAGE_PINNED.
+# naming the one-liner that fetches the current installer by the release's own tag; a command
+# given --version runs it, as does one acting on the install (status), and a caller's
+# STOWAGE_PINNED.
 rc=0; (cd "$WORK" && "${BOOTSTRAP[@]}" sh notes.sh describe) >/dev/null 2>"$WORK/stale.log" || rc=$?
 ((rc == 1)) || { cat "$WORK/stale.log"; fail "the 1.0.0 bootstrap script ran with 2.0.0 the latest: exit $rc"; }
-cat "$WORK/stale.log" | drained -F "the channel stable's latest release is 2.0.0 (revision 1): fetch its installer, \`docker run --rm --pull always $REG/notes/notes-installer:latest > notes.sh\`" >/dev/null ||
+cat "$WORK/stale.log" | drained -F "the channel stable's latest release is 2.0.0 (revision 1): fetch its installer, \`docker run --rm --pull always $REG/notes/notes-installer:2.0.0 > notes.sh\`" >/dev/null ||
 	{ cat "$WORK/stale.log"; fail "the stale installer's refusal names no one-liner"; }
 (cd "$WORK" && "${BOOTSTRAP[@]}" sh notes.sh updates --version 2.0.0 --dir "$D" --json) >"$WORK/stale-version.json" 2>"$WORK/stale-version.log" ||
 	{ cat "$WORK/stale-version.log"; fail "updates --version from the 1.0.0 bootstrap script"; }
+(cd "$WORK" && "${BOOTSTRAP[@]}" sh notes.sh status --dir "$D") >/dev/null 2>"$WORK/stale-status.log" ||
+	{ cat "$WORK/stale-status.log"; fail "status from the 1.0.0 bootstrap script, on the install it runs"; }
 (cd "$WORK" && "${OPERATOR[@]}" sh notes.sh describe) >/dev/null 2>"$WORK/pinned.log" || { cat "$WORK/pinned.log"; fail "STOWAGE_PINNED did not run the 1.0.0 script"; }
 "${CTL[@]}" upgrade --version 2.0.0 --dir "$D" --no-input --json >"$WORK/up2.json" 2>"$WORK/up2.log" || { cat "$WORK/up2.log" "$WORK/up2.json"; fail "upgrade --json to 2.0.0"; }
 result "$WORK/up2.json" "done" 2.0.0
