@@ -812,8 +812,12 @@ func (l *linter) stack() {
 				}
 			}
 		}
-		if MountsDockerSocket(svc.Volumes) {
+		// A directory holding both sockets is warned once, as the engine's: it holds the host already.
+		switch {
+		case MountsDockerSocket(svc.Volumes):
 			l.warnf(w+".volumes", "the Docker socket is mounted, or a directory holding it: the service drives the host's engine, so holds the host")
+		case MountsSystemBus(svc.Volumes):
+			l.warnf(w+".volumes", "the host's system bus socket is mounted, or a directory holding it: as root the service drives systemd and every service on the bus, so holds the host; under another user, polkit and the bus policy decide what it may do")
 		}
 		for _, p := range svc.Profiles {
 			if !slices.Contains(l.s.Profiles(), p) {
@@ -2709,6 +2713,12 @@ func (l *linter) host() {
 		at := "host.packages." + name
 		if p, owned := kairos.OwnedPackage(name); owned {
 			l.errf(at, "is the OS bundle's own (%s): the kernel, boot, init system, container runtime and Kairos are not the project's", p)
+		} else if instead, takes := kairos.TakesLinks(name); takes {
+			hint := "leave it out"
+			if instead != "" {
+				hint = "declare " + instead
+			}
+			l.errf(at, "its service configures every network interface, which are networkd's on the OS bundle: %s", hint)
 		} else if !spec.PackageName.MatchString(name) {
 			l.errf(at, "not a package's name: lower-case letters, digits and + - ., starting with a letter or digit, 2 to 64")
 		}
@@ -2823,8 +2833,8 @@ func (l *linter) interfaces(ifs map[string]spec.HostInterface) {
 		switch {
 		case !spec.InterfaceName.MatchString(role):
 			l.errf(at, "not an interface's name: a lower-case letter, then lower-case letters and digits, at most 15")
-		case slices.ContainsFunc(spec.ReservedInterfacePrefixes, func(p string) bool { return strings.HasPrefix(role, p) }):
-			l.errf(at, "a name the kernel, udev or Docker gives (%s…): name the role, such as client, upstream or vpn0", strings.Join(spec.ReservedInterfacePrefixes, "…, "))
+		case func() bool { _, r := spec.ReservedInterface(role); return r }():
+			l.errf(at, "a name the kernel, udev or Docker gives (%s): name the role, such as client, upstream or vpn0", spec.ReservedInterfaceForms())
 		}
 		switch i.Kind {
 		case "", spec.InterfaceNIC:
@@ -3015,8 +3025,8 @@ func (l *linter) tunDevice(at, role, dev string, ifs map[string]spec.HostInterfa
 		return
 	}
 	// The host's own devices are never a service's tun: a tun or tap name is one (tun0, tap0).
-	if p := slices.IndexFunc(spec.ReservedInterfacePrefixes, func(p string) bool { return p != "tun" && p != "tap" && strings.HasPrefix(dev, p) }); p >= 0 {
-		l.errf(at, "%q is a name the kernel, udev or Docker gives (%s…): the name the service gives its tun device", dev, spec.ReservedInterfacePrefixes[p])
+	if form, reserved := spec.ReservedInterface(dev, "tun", "tap"); reserved {
+		l.errf(at, "%q is a name the kernel, udev or Docker gives (%s): the name the service gives its tun device", dev, form)
 		return
 	}
 	for _, r := range slices.Sorted(maps.Keys(ifs)) {

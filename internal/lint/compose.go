@@ -300,9 +300,20 @@ func mountsVolume(vols any, key string) bool {
 // engine, so holds the host.
 var dockerSockets = []string{"/var/run/docker.sock", "/run/docker.sock"}
 
+// systemBusSockets are where the host's D-Bus system bus listens: a container mounting one talks
+// to systemd, NetworkManager and every service on the bus, as root with root's power.
+var systemBusSockets = []string{"/var/run/dbus/system_bus_socket", "/run/dbus/system_bus_socket"}
+
 // MountsDockerSocket is whether vols bind-mounts the host's Docker socket, or a directory
 // holding it (/var/run, /run, /).
-func MountsDockerSocket(vols any) bool {
+func MountsDockerSocket(vols any) bool { return mountsHostPath(vols, dockerSockets) }
+
+// MountsSystemBus is whether vols bind-mounts the host's system bus socket, or a directory
+// holding it (/run/dbus, /var/run/dbus, /run, /var/run, /).
+func MountsSystemBus(vols any) bool { return mountsHostPath(vols, systemBusSockets) }
+
+// mountsHostPath is whether vols bind-mounts one of paths, or a directory holding it.
+func mountsHostPath(vols any, paths []string) bool {
 	list, _ := vols.([]any)
 	for _, m := range list {
 		var src string
@@ -319,8 +330,8 @@ func MountsDockerSocket(vols any) bool {
 			continue // a named volume, or a path lint cannot read
 		}
 		src = path.Clean(src)
-		// The socket, or a directory holding it.
-		if slices.ContainsFunc(dockerSockets, func(s string) bool { return s == src || strings.HasPrefix(s, strings.TrimSuffix(src, "/")+"/") }) {
+		// The path, or a directory holding it.
+		if slices.ContainsFunc(paths, func(s string) bool { return s == src || strings.HasPrefix(s, strings.TrimSuffix(src, "/")+"/") }) {
 			return true
 		}
 	}

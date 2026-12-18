@@ -1127,12 +1127,45 @@ const (
 	InterfaceTUN = "tun"
 )
 
+// ReservedInterface reports the reserved form name has, if any: a prefix of
+// ReservedInterfacePrefixes ("en…"), or a template of ReservedInterfaceTemplates followed by a digit
+// or a _, as its driver or service goes on (usb0, mbimmux0.1, rmnet_data0), reported "usb<n>"; a
+// word the template starts (canary, pppoe) is none. Except are the prefixes not to match.
+func ReservedInterface(name string, except ...string) (string, bool) {
+	for _, p := range ReservedInterfacePrefixes {
+		if !slices.Contains(except, p) && strings.HasPrefix(name, p) {
+			return p + "…", true
+		}
+	}
+	for _, t := range ReservedInterfaceTemplates {
+		if n, ok := strings.CutPrefix(name, t); ok && n != "" && (n[0] == '_' || n[0] >= '0' && n[0] <= '9') {
+			return t + "<n>", true
+		}
+	}
+	return "", false
+}
+
+// ReservedInterfaceForms are the reserved forms, as ReservedInterface reports them.
+func ReservedInterfaceForms() string {
+	var forms []string
+	for _, p := range ReservedInterfacePrefixes {
+		forms = append(forms, p+"…")
+	}
+	for _, t := range ReservedInterfaceTemplates {
+		forms = append(forms, t+"<n>")
+	}
+	return strings.Join(forms, ", ")
+}
+
 // InterfaceName is a role's name, the interface's: a kernel's interface name of lower-case letters
-// and digits; ReservedInterfacePrefixes are the names the kernel, udev and Docker give, which a
-// role never takes.
+// and digits; ReservedInterfacePrefixes start the names the kernel, udev and Docker give, and
+// ReservedInterfaceTemplates are the names a driver or a service making links on its own (pppd,
+// ModemManager) gives followed by a number (usb0, can1): a role takes neither. A name only an
+// administrator chooses (wg0, vlan10) is not one: a tun role's device may be wg0.
 var (
-	InterfaceName             = regexp.MustCompile(`^[a-z][a-z0-9]{0,14}$`)
-	ReservedInterfacePrefixes = []string{"lo", "en", "eth", "wl", "ww", "ib", "docker", "br", "veth", "virbr", "tun", "tap", "sit", "gre", "ip6", "dummy", "bond"}
+	InterfaceName              = regexp.MustCompile(`^[a-z][a-z0-9]{0,14}$`)
+	ReservedInterfacePrefixes  = []string{"lo", "en", "eth", "wl", "ww", "ib", "docker", "br", "veth", "virbr", "tun", "tap", "sit", "gre", "ip6", "dummy", "bond"}
+	ReservedInterfaceTemplates = []string{"usb", "ppp", "rmnet", "qmimux", "qmapmux", "mbimmux", "ifb", "can", "slcan", "wpan", "bnep", "ccmni", "erspan", "ip_vti"}
 	// RoutingPolicyRuleKeys and RouteKeys are the networkd settings a routing entry may give.
 	RoutingPolicyRuleKeys = []string{"DestinationPort", "Family", "FirewallMark", "From", "IPProtocol", "IncomingInterface", "Invert", "OutgoingInterface", "Priority", "SourcePort", "SuppressPrefixLength", "Table", "To", "Type"}
 	RouteKeys             = []string{"Destination", "Gateway", "GatewayOnLink", "MTUBytes", "Metric", "PreferredSource", "Protocol", "Scope", "Source", "Table", "Type"}

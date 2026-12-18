@@ -1234,6 +1234,7 @@ func TestThePurgeKeepsTheProjectsPackages(t *testing.T) {
 		"for p in containerd.io docker-ce docker-compose-plugin dracut linux-image-generic nftables openssh-server systemd systemd-resolved systemd-sysv; do",
 		"dpkg-query -W -f='${db:Status-Abbrev}' tcpdump 2>/dev/null | grep -q '^ii' || { echo \"host.packages.tcpdump: not installed\"",
 		" nbd-client open-iscsi ", "for u in apt-daily.timer apt-daily-upgrade.timer motd-news.timer; do ln -sf /dev/null",
+		"for p in connman dhcpcd; do \\\n        if ! grep -qxF \"$p\" \"$t/installed\" && dpkg-query -W -f='${db:Status-Abbrev}' \"$p\" 2>/dev/null | grep -q '^i'; then echo \"host.packages bring $p, whose service configures every network interface",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("Dockerfile lacks %q", want)
@@ -1251,7 +1252,15 @@ func TestThePurgeKeepsTheProjectsPackages(t *testing.T) {
 	if got := p.Absent(); slices.Contains(got, "nfs-common") || !slices.Contains(got, "rpcbind") || !slices.IsSorted(got) {
 		t.Errorf("absent: %v", got)
 	}
-	for _, bad := range []string{"systemd-boot", "linux-image-generic", "docker-ce", "grub", "-y", "a b", "x"} {
+	// A package whose service takes every link is checked after the project's are installed, so one
+	// a declared package brings fails the build; a bundle without packages installs none.
+	if i, j := strings.Index(s, "install -y --no-install-recommends --no-remove $want"), strings.Index(s, "for p in connman dhcpcd; do"); i < 0 || j < i {
+		t.Errorf("the project's packages are installed at %d, the link takers checked at %d", i, j)
+	}
+	if strings.Contains(string(plain), "for p in connman") {
+		t.Error("a bundle without packages checks the link takers")
+	}
+	for _, bad := range []string{"systemd-boot", "linux-image-generic", "docker-ce", "grub", "-y", "a b", "x", "connman", "dhcpcd"} {
 		p.Packages = map[string]spec.HostPackage{bad: {Reason: "r"}}
 		if _, err := Dockerfile(p); err == nil {
 			t.Errorf("rendered %q", bad)
@@ -1260,6 +1269,11 @@ func TestThePurgeKeepsTheProjectsPackages(t *testing.T) {
 	for _, ok := range []string{"systemdx", "grubby2", "linux-tools-generic"} {
 		if _, owned := OwnedPackage(ok); owned {
 			t.Errorf("%s is refused", ok)
+		}
+	}
+	for _, ok := range []string{"dhcpcd-base", "connman-gtk", "network-manager"} {
+		if _, takes := TakesLinks(ok); takes {
+			t.Errorf("%s is refused as taking every link", ok)
 		}
 	}
 }

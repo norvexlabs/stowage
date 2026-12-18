@@ -3,6 +3,21 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.74.0]
+
+### Changed
+
+- `lint` warns of a service mounting the host's D-Bus system bus socket (or `/run/dbus`): as
+  root it drives systemd and every service on the bus.
+- `host.packages` refuses `connman` and `dhcpcd`, whose services configure every network
+  interface the OS bundle's network owns (`dhcpcd-base` gives the client alone); the bundle's
+  build fails when a declared package brings one in.
+- A `host.interfaces` role may no longer take a name a USB, PPP, modem, CAN, Bluetooth, 802.15.4
+  or fallback tunnel link is given on its own: `usb`, `ppp`, `rmnet`, `qmimux`, `qmapmux`,
+  `mbimmux`, `ifb`, `can`, `slcan`, `wpan`, `bnep`, `ccmni`, `erspan` or `ip_vti` followed by a
+  digit or `_`, such as `usb0` or `mbimmux0.1` (`stowage lint` names it); rename such
+  a role, or a tun role's `device` of that form.
+
 ## [0.73.1] - 2026-12-17
 
 ### Fixed

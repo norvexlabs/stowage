@@ -250,3 +250,29 @@ func TestParseRefusesEmptyKeysThroughAliases(t *testing.T) {
 		}
 	}
 }
+
+// A reserved prefix starts a name; a template is reserved only followed by a digit or a _, on both
+// sides of that boundary; a prefix excepted is not matched.
+func TestReservedInterface(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]string{
+		"eth1": "eth…", "entry": "en…", "wlan0": "wl…", "tun0": "tun…",
+		"can0": "can<n>", "usb12": "usb<n>", "ppp0": "ppp<n>", "qmimux0": "qmimux<n>", "rmnet3": "rmnet<n>", "lowpan0": "lo…",
+		"can0x": "can<n>", "mbimmux0.1": "mbimmux<n>", "qmapmux0.0": "qmapmux<n>", "rmnet_data0": "rmnet<n>", "bnep0": "bnep<n>", "slcan0": "slcan<n>", "ccmni1": "ccmni<n>", "erspan0": "erspan<n>", "ip_vti0": "ip_vti<n>", "tunl0": "tun…", "gretap0": "gre…", "ip6tnl0": "ip6…",
+		"canary": "", "can": "", "can-bus": "", "pppoe": "", "usbuplink": "", "wg0": "", "vlan10": "", "uplink": "", "vpn0": "",
+	} {
+		got, reserved := ReservedInterface(name)
+		if got != want || reserved != (want != "") {
+			t.Errorf("%s: %q %v, want %q", name, got, reserved, want)
+		}
+	}
+	if _, reserved := ReservedInterface("tun0", "tun", "tap"); reserved {
+		t.Error("an excepted prefix is matched")
+	}
+	if _, reserved := ReservedInterface("eth0", "tun", "tap"); !reserved {
+		t.Error("an exception drops another prefix")
+	}
+	if f := ReservedInterfaceForms(); !strings.HasPrefix(f, "lo…, en…") || !strings.HasSuffix(f, "erspan<n>, ip_vti<n>") {
+		t.Errorf("forms: %s", f)
+	}
+}

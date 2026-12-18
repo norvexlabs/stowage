@@ -95,6 +95,22 @@ var (
 // declaring one would change what boots or runs the stack.
 var ownedPackages = []string{"cloud-init", "containerd", "docker", "dracut", "grub", "immucore", "kairos", "linux-generic", "linux-image", "linux-modules", "shim", "systemd", "udev"}
 
+// linkTakers are the packages whose service, enabled by their install, configures every network
+// interface it finds (connman's every Ethernet link, dhcpcd's unit runs on every interface): the
+// bundle's links are networkd's, so host.packages names none, and the build fails when one comes
+// in as another's dependency. Each maps to what to declare instead, if anything.
+var linkTakers = map[string]string{"connman": "", "dhcpcd": "dhcpcd-base, which ships the client without its service"}
+
+// TakesLinks reports whether name is a package whose service takes every link from networkd, and
+// what to declare instead ("" when nothing does).
+func TakesLinks(name string) (instead string, takes bool) {
+	instead, takes = linkTakers[name]
+	return instead, takes
+}
+
+// LinkTakers are linkTakers' names, sorted: those the build refuses after the project's packages.
+func (Params) LinkTakers() []string { return slices.Sorted(maps.Keys(linkTakers)) }
+
 // OwnedPackage reports whether name is a package of the bundle's own boot, which host.packages
 // may not name, and the prefix it matched.
 func OwnedPackage(name string) (string, bool) { return owned(ownedPackages, name) }
@@ -393,8 +409,9 @@ func (p Params) check() error {
 		}
 	}
 	for name := range p.Packages {
-		if _, owned := OwnedPackage(name); owned || !spec.PackageName.MatchString(name) {
-			return fmt.Errorf("host.packages.%s: not a package's name, or one of the bundle's own (`stowage lint`)", name)
+		_, takes := TakesLinks(name)
+		if _, owned := OwnedPackage(name); owned || takes || !spec.PackageName.MatchString(name) {
+			return fmt.Errorf("host.packages.%s: not a package's name, one of the bundle's own, or one taking its links (`stowage lint`)", name)
 		}
 	}
 	for role, i := range p.Interfaces {
@@ -466,6 +483,7 @@ func rendered() []string {
 		"BackupSchedule", p.BackupSchedule(), "JournalLimit", p.JournalLimit(), "BackupRetry", p.BackupRetry(),
 		"BackupStartLimit", p.BackupStartLimit(), "Held", p.Held(), "PurgeBeforeInit", strings.Join(p.PurgeBeforeInit(), " "),
 		"PurgeAfterInit", strings.Join(p.PurgeAfterInit(), " "), "Own", strings.Join(p.Own(), " "),
+		"LinkTakers", strings.Join(p.LinkTakers(), " "),
 	}
 }
 

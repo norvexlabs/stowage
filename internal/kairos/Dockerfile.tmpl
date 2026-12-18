@@ -195,7 +195,8 @@ RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \
 # with what they depend on (a purged one included), over the image as the init stage built its
 # initrd: the packages the boot and the stack run on are held (those not held already), so apt
 # neither upgrades nor removes one for them (one that needs it fails the build), and the build
-# fails when they bring a package of that kind (a kernel, its modules, a service of the boot's);
+# fails when they bring a package of that kind (a kernel, its modules, a service of the boot's) or
+# one whose service configures every network interface (connman, dhcpcd), which are networkd's;
 # one declared that is installed already is left as it is.
 #
 # The clouds' fast NICs, gVNIC (gve) and Azure's MANA, ship in the kernel's extra modules: those two
@@ -216,6 +217,8 @@ RUN set -e; fetched={{with .PurgeAfterInit}}; {{template "purge" .}}{{end}}; \
     want="$(printf '%s\n'{{range $n, $_ := .}} {{$n}}{{end}} | grep -vxF -f "$t/installed" || true)"; \
     [ -z "$held" ] || printf '%s\n' "$held" | xargs apt-mark hold >/dev/null; \
     if [ -n "$want" ]; then apt-get update; fetched=1; apt-get install -y --no-install-recommends --no-remove $want; fi; \
+    for p in{{range $.LinkTakers}} {{.}}{{end}}; do \
+        if ! grep -qxF "$p" "$t/installed" && dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null | grep -q '^i'; then echo "host.packages bring $p, whose service configures every network interface, which are networkd's" >&2; exit 1; fi; done; \
     new="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | awk '$1 ~ /^i/ {print $2}' | grep -E '{{$.Held}}' | grep -vxF -f "$t/installed" || true)"; rm -rf "$t"; \
     [ -z "$new" ] || { echo "host.packages bring packages of the boot's own: $new" >&2; exit 1; }; \
     [ -z "$held" ] || printf '%s\n' "$held" | xargs apt-mark unhold >/dev/null{{end}}; \

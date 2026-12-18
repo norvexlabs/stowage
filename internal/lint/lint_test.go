@@ -734,11 +734,17 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"module option name", []edit{{sp, "redirect_always_follow: \"Y\"", "redirect-always-follow: \"Y\""}}, nil, `host.modules.overlay.options: "redirect-always-follow" is not a module parameter's name`},
 		{"module option value", []edit{{sp, "redirect_always_follow: \"Y\"", "redirect_always_follow: \"Y N\""}}, nil, `host.modules.overlay.options.redirect_always_follow: "Y N": letters`},
 		{"package of the bundle's own", []edit{{sp, "    tcpdump: {", "    linux-image-generic: {"}}, nil, "host.packages.linux-image-generic: is the OS bundle's own (linux-image)"},
+		{"package taking every link", []edit{{sp, "    tcpdump: {", "    connman: {"}}, nil, "host.packages.connman: its service configures every network interface, which are networkd's on the OS bundle: leave it out"},
+		{"package taking every link, with its client alone", []edit{{sp, "    tcpdump: {", "    dhcpcd: {"}}, nil, "host.packages.dhcpcd: its service configures every network interface, which are networkd's on the OS bundle: declare dhcpcd-base"},
 		{"package name", []edit{{sp, "    tcpdump: {", "    -tcpdump: {"}}, nil, "host.packages.-tcpdump: not a package's name"},
 		{"package without a reason", []edit{{sp, "reason: \"capture on the VM's interfaces\"", "reason: \"\""}}, nil, "host.packages.tcpdump.reason: is required"},
 		{"firmware path", []edit{{sp, "    intel/ice/ddp/ice.pkg: {", "    intel/../ice.pkg: {"}}, nil, "host.firmware.intel/../ice.pkg: not a firmware file's path under /lib/firmware"},
 		{"interface name", []edit{{sp, "    edge:   ", "    Edge:   "}, {sp, "interfaces: [edge] }", "interfaces: [Edge] }"}, {sp, "{ interface: edge, address_input", "{ interface: Edge, address_input"}}, nil, "host.interfaces.Edge: not an interface's name"},
 		{"interface named as the kernel names", []edit{{sp, "    vpn0: { kind: tun", "    eth1: { kind: tun"}}, nil, "host.interfaces.eth1: a name the kernel, udev or Docker gives"},
+		{"interface named as a modem's link", []edit{{sp, "    vpn0: { kind: tun", "    qmimux0: { kind: tun"}}, nil, "host.interfaces.qmimux0: a name the kernel, udev or Docker gives"},
+		{"interface named as a USB network link", []edit{{sp, "    vpn0: { kind: tun", "    usb0: { kind: tun"}}, nil, "host.interfaces.usb0: a name the kernel, udev or Docker gives"},
+		{"a tun device a modem's", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: tun, device: rmnet0,"}}, nil, `host.interfaces.vpn0.device: "rmnet0" is a name the kernel, udev or Docker gives (rmnet<n>)`},
+		{"a tun device a modem's multiplexed link", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: tun, device: mbimmux0.1,"}}, nil, `host.interfaces.vpn0.device: "mbimmux0.1" is a name the kernel, udev or Docker gives (mbimmux<n>)`},
 		{"interface kind", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: wifi,"}}, nil, `host.interfaces.vpn0.kind: "wifi": nic (the default) or tun`},
 		{"no primary interface", []edit{{sp, "    uplink: { primary: true, ", "    uplink: { "}}, nil, "host.interfaces: 0 NICs are primary"},
 		{"a primary tun", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: tun, primary: true,"}}, nil, "host.interfaces.vpn0.primary: a tun device a service opens is not the default route's"},
@@ -2199,6 +2205,17 @@ func TestHostNetworkOnDockerWarns(t *testing.T) {
 	}
 }
 
+// A tun device an administrator names (wg0, as wireguard-go's) is no name the kernel gives: the
+// role's service may give it.
+func TestTunDeviceAnAdministratorNames(t *testing.T) {
+	t.Parallel()
+	root := testutil.CopyExample(t, "full")
+	testutil.Edit(t, root, "stowage.yaml", "    vpn0: { kind: tun,", "    vpn0: { kind: tun, device: wg0,")
+	if res := run(t, root); len(res.Findings) != 0 {
+		t.Errorf("findings: %+v", res.Findings)
+	}
+}
+
 // A service given the host's powers is warned, each key on its own, never refused.
 func TestHostPrivilegesWarn(t *testing.T) {
 	t.Parallel()
@@ -2220,6 +2237,10 @@ func TestHostPrivilegesWarn(t *testing.T) {
 		{vol, "      - /var/run:/host/run:ro\n", "services.server.volumes: the Docker socket is mounted"},
 		{vol, "      - /:/host:ro\n", "services.server.volumes: the Docker socket is mounted"},
 		{vol, "      - ${SOCK:-/var/run/docker.sock}:/var/run/docker.sock\n", "services.server.volumes: the Docker socket is mounted"},
+		{vol, "      - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket\n", "services.server.volumes: the host's system bus socket is mounted"},
+		{vol, "      - /var/run/dbus:/var/run/dbus:ro\n", "services.server.volumes: the host's system bus socket is mounted"},
+		{vol, "      - { type: bind, source: /run/dbus/, target: /bus }\n", "services.server.volumes: the host's system bus socket is mounted"},
+		{vol, "      - /run:/host/run\n", "services.server.volumes: the Docker socket is mounted"},
 		{img, "    privileged: ${PRIVILEGED:-true}\n", "services.server.privileged: ${PRIVILEGED:-true}, which only a run knows"},
 		{img, "    privileged: \"1\"\n", "services.server.privileged: 1, which only a run knows or Compose does not read as a boolean"},
 		{img, "    privileged: \"Yes\"\n", "services.server.privileged: true"},
@@ -2260,7 +2281,7 @@ func TestHostPrivilegesWarn(t *testing.T) {
 	root = testutil.CopyExample(t, "stateless")
 	testutil.Edit(t, root, "deploy/compose.yaml", img, img+"    privileged: \"off\"\n")
 	testutil.Edit(t, root, "deploy/compose.yaml", "  server:\n", "  other:\n    image: ${STOWAGE_IMAGE_SERVER}\n    privileged: false\n    restart: \"no\"\n  server:\n")
-	testutil.Edit(t, root, "deploy/compose.yaml", vol, vol+"      - /run/other.sock:/run/other.sock\n      - /var/lib/data:/data\n      - /var/run/docker.sock\n      - ${DATA:-/srv/data}:/data2\n")
+	testutil.Edit(t, root, "deploy/compose.yaml", vol, vol+"      - /run/other.sock:/run/other.sock\n      - /run/dbus-other:/run/dbus-other\n      - /run/user/1000/bus:/run/user/1000/bus\n      - /var/lib/data:/data\n      - /var/run/docker.sock\n      - ${DATA:-/srv/data}:/data2\n")
 	if res := run(t, root); len(res.Findings) != 0 {
 		t.Errorf("findings %+v", res.Findings)
 	}

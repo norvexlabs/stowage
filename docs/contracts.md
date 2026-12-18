@@ -36,7 +36,12 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
     bind-mounting the Docker socket, `/var/run/docker.sock` or `/run/docker.sock`, or a directory
     holding it (`/var/run`, `/run`, `/`; a long-syntax entry without a `type` counts as a bind, a
     `${VAR:-default}` source reads as its default, and a bare container path is no bind) (`the service drives the host's engine, so holds the
-    host`); a service extending another takes its `privileged`, `pid` and `cap_add` too;
+    host`), and one bind-mounting the host's D-Bus system bus socket,
+    `/run/dbus/system_bus_socket` or `/var/run/dbus/system_bus_socket`, or a directory holding it
+    (`/run/dbus`, `/var/run/dbus`, `/run`, `/var/run`, `/`; a service mounting the Docker socket
+    too is warned once, as the engine's) (`as root the service drives systemd and every service on the
+    bus, so holds the host; under another user, polkit and the bus policy decide what it may do`);
+    a service extending another takes its `privileged`, `pid` and `cap_add` too;
   - where Stowage adds a front (the project has one, with a `docker` or `kairos` shape), services
     whose `logging:` differ, one at least setting it, are warned (`services log differently (api:
     journald; worker: the daemon's default): the front Stowage adds logs with the daemon's
