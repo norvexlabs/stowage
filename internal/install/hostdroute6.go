@@ -2,10 +2,8 @@ package install
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
-	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -50,53 +48,21 @@ func (h *Hostd) primaryIPv6() bool {
 	return c != nil && c.IPv6 && (c.Address6 == "" || c.Gateway6 != "")
 }
 
-// route6 reads the primary link — the IPv4 default route's (a secondary NIC's aside), else the one
-// netLive picks — and
-// whether it has an IPv6 default route; an error when `ip` does not answer, which tells nothing of
-// the route.
+// route6 reads the primary link (primaryLink) and whether it has an IPv6 default route; an error
+// when `ip` does not answer, which tells nothing of the route.
 func (h *Hostd) route6(ctx context.Context) (iface string, ok bool, err error) {
-	out, err := h.Host.Run(ctx, Cmd{Args: []string{"ip", "-j", "route", "show", "default"}})
+	rs, ls, err := h.routesAndLinks(ctx)
 	if err != nil {
-		return "", false, fmt.Errorf("ip route: %w", err)
+		return "", false, err
 	}
-	var rs []ipRoute
-	if err := json.Unmarshal(out, &rs); err != nil {
-		return "", false, fmt.Errorf("ip route: %w", err)
+	if iface = h.primaryLink(rs, ls); iface == "" {
+		return "", false, nil
 	}
-	// A secondary NIC (named by its role) may hold a default route of its own lease: not the
-	// primary's.
-	roles, _ := secondaryNICs(h.R.Spec)
-	for _, r := range rs {
-		if r.Dev != "" && (r.Dst == "default" || r.Dst == "") && !slices.Contains(roles, r.Dev) {
-			iface = r.Dev
-			break
-		}
-	}
-	if iface == "" {
-		live, err := h.netLive(ctx)
-		if err != nil {
-			return "", false, err
-		}
-		if iface = live.Interface; iface == "" {
-			return "", false, nil
-		}
-	}
-	out, err = h.Host.Run(ctx, Cmd{Args: []string{"ip", "-6", "-j", "route", "show", "default"}})
+	rs6, err := h.defaultRoutes(ctx, "-6")
 	if err != nil {
-		return iface, false, fmt.Errorf("ip -6 route: %w", err)
+		return iface, false, err
 	}
-	var rs6 []ipRoute
-	if err := json.Unmarshal(out, &rs6); err != nil {
-		return iface, false, fmt.Errorf("ip -6 route: %w", err)
-	}
-	for _, r := range rs6 {
-		for _, n := range append([]ipHop{r.ipHop}, r.Nexthops...) {
-			if n.Gateway != "" && n.Dev == iface {
-				return iface, true, nil
-			}
-		}
-	}
-	return iface, false, nil
+	return iface, len(gatewaysOn(rs6, iface)) > 0, nil
 }
 
 // solicit sends a router solicitation on iface (Solicit in tests).

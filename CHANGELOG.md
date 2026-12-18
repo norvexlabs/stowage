@@ -17,6 +17,17 @@ follow [SemVer](https://semver.org/).
   `mbimmux`, `ifb`, `can`, `slcan`, `wpan`, `bnep`, `ccmni`, `erspan` or `ip_vti` followed by a
   digit or `_`, such as `usb0` or `mbimmux0.1` (`stowage lint` names it); rename such
   a role, or a tun role's `device` of that form.
+- On the VM, the primary interface is the one named by its role, no longer the default route's:
+  `network`, `network set` and the IPv6 route watch act on it while another link holds the default
+  route, or none does. `network` shows the gateways of that interface alone, and `none` when it has
+  no default route.
+
+### Fixed
+
+- `network set` no longer undoes a static change because another link holds the preferred default
+  route.
+- The first boot names the primary NIC by the default route of a wired NIC alone, never a Wi-Fi
+  or cellular link's.
 
 ## [0.73.1] - 2026-12-17
 

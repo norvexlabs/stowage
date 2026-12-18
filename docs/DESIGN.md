@@ -1501,6 +1501,11 @@ Rules:
   An IPv6 address counts as applied only once duplicate address detection passed, so an address
   another host holds is undone like one networkd never applied; the IPv6 default routes are read
   from multipath routes too (the kernel merges a static and an advertised route of one metric).
+  The primary link is the one the seed named by the primary's role, never the default route's
+  holder: the main table may rank several defaults by metric, another link's first, or hold none
+  while a cable is out, and neither makes another link the one `network set` configures. The route
+  table decides only where the seed named no NIC, or none has the name, among the wired links first
+  and past the links of the release's other roles.
   The record carries a format version only when an older release would read it otherwise: IPv6 on
   without a static IPv6 address is written in the older format (no version, no `ipv6` key), which
   reads with IPv6 on — so a rollback keeps that override — and one of a later version does not read. Its keys are strictly

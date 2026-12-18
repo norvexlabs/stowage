@@ -851,11 +851,16 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   release it finds is under a `command` scheme and is not the release the install runs). A later OS
   boots as an upgrade like any. The plan resolves what that boot would wipe (both releases' `data.reset`) before the OS
   is written, and refuses one it cannot tell.
-- `network` shows the interface (that of the default route, else the primary role's NIC on a
-  VM naming its NICs by role, else the first `en*`/`eth*`), its
+- `network` shows the primary interface (the primary role's NIC on a VM naming its NICs by role,
+  whatever link holds the default route, or none does; else, or while no NIC has that name, the
+  wired link — an `en*`/`eth*`, or the bond or bridge of one — of the first default route on one,
+  else the first that is no port of another, else the default route's link; never one that plays another `host.interfaces`
+  role; a VLAN, or a bridge over a bond, made outside Stowage is not told from its lower link: name
+  the primary by its role there), its
   MAC, its global IPv4 and IPv6 addresses (static, leased or from router advertisements; an IPv6
-  one once duplicate address detection passed), the default gateways (IPv4's, then each IPv6
-  default route's on that interface, static or advertised) and the DNS servers in use
+  one once duplicate address detection passed), the gateways of its own default routes (IPv4's, then each IPv6
+  default route's on that interface, static or advertised; `none` without one, the field absent in
+  JSON) and the DNS servers in use
   (`resolvectl`), and what sets them: `network set`'s override (`set by     \`<short>-stow
   network set\`:` and its settings — `DHCP` or the address via its gateway, then the IPv6
   address via its gateway, `automatic IPv6` or `no IPv6`, then the DNS servers), the network
@@ -1032,7 +1037,8 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   takes it), then `networkctl reload` and `networkctl reconfigure` of the interface (the one `network`
   shows); with static
   addresses, each address (an IPv6 one past duplicate address detection: one another host has
-  never does) and the default routes via the gateways must reach the interface within 10 s. A change that fails is undone at once and reported (the settings before it rendered and
+  never does) and the default routes via the gateways must reach that interface within 10 s, whatever other link
+  holds a preferred default route. A change that fails is undone at once and reported (the settings before it rendered and
   applied again).
 - An addressing change (mode, `--ipv6`, an address or a gateway, IPv4 or IPv6; any change from no override) awaits
   confirmation: unless `network confirm` keeps it within `--revert-secs` (default 90, 30 to

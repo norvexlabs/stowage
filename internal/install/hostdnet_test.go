@@ -49,8 +49,12 @@ type fakeLink struct {
 	// addrGarbled has `ip -j address show` print what does not decode.
 	addrGarbled bool
 	run         string
-	// dev is the default route's interface; empty is ens3.
+	// dev is the default route's interface; empty is nic.
 	dev string
+	// nic is the link's name; empty is ens3. preferred is another link's default route, listed
+	// before its own. onReload runs at a reload, mu held.
+	nic, preferred string
+	onReload       func()
 }
 
 // nicLease is the address a secondary link's DHCP gives.
@@ -78,15 +82,22 @@ func (f *fakeLink) Run(ctx context.Context, c Cmd) ([]byte, error) {
 			f.reloadFails--
 			return nil, errors.New("networkd: busy")
 		}
+		if f.onReload != nil {
+			f.onReload()
+		}
 		if !f.stuck {
 			f.apply()
 		}
 		return nil, nil
 	case "ip -j route show default":
-		if f.gw == "" {
-			return []byte("[]"), nil
+		var rs []string
+		if f.preferred != "" {
+			rs = append(rs, f.preferred)
 		}
-		return fmt.Appendf(nil, `[{"dst":"default","gateway":%q,"dev":%q}]`, f.gw, cmp.Or(f.dev, "ens3")), nil
+		if f.gw != "" {
+			rs = append(rs, fmt.Sprintf(`{"dst":"default","gateway":%q,"dev":%q}`, f.gw, cmp.Or(f.dev, f.nic, "ens3")))
+		}
+		return []byte("[" + strings.Join(rs, ",") + "]"), nil
 	case "ip -6 -j route show default":
 		// The advertised route and a static one, of one metric, are one multipath route.
 		rs := []string{`{"dst":"default","gateway":"fe80::9","dev":"wg0"}`}
@@ -123,9 +134,9 @@ func (f *fakeLink) Run(ctx context.Context, c Cmd) ([]byte, error) {
 			nics += fmt.Sprintf(`,{"ifname":%q,"address":"02:00:00:00:00:0%d","addr_info":[%s]}`, n, len(n), info)
 		}
 		return fmt.Appendf(nil, `[{"ifname":"lo","addr_info":[{"family":"inet","local":"127.0.0.1","prefixlen":8,"scope":"host"}]},
-			{"ifname":"ens3","address":"52:54:00:12:34:56","addr_info":[{"family":"inet","local":%q,"prefixlen":%s,"scope":"global"},%s]}%s]`, local, prefix, v6, nics), nil
+			{"ifname":%q,"address":"52:54:00:12:34:56","addr_info":[{"family":"inet","local":%q,"prefixlen":%s,"scope":"global"},%s]}%s]`, cmp.Or(f.nic, "ens3"), local, prefix, v6, nics), nil
 	case "resolvectl dns":
-		return []byte("Global:\nLink 2 (ens3): " + strings.Join(f.dns, " ") + "\n"), nil
+		return []byte("Global:\nLink 2 (" + cmp.Or(f.nic, "ens3") + "): " + strings.Join(f.dns, " ") + "\n"), nil
 	}
 	return nil, nil
 }

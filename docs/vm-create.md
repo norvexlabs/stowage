@@ -461,7 +461,8 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   of the role's MAC (a NIC of a device, never a virtual function beside it nor a bridge, as the
   pin below counts them; of several, none is renamed, logged `<name>: the interface <role>: the
   NICs <nics> all have its MAC (<mac>): which one is its NIC is not known, so none is renamed`),
-  or, for a role named by its original name, the NIC of the default route, and
+  or, for a role named by its original name, the NIC of the default route (the first on an
+  `en*`/`eth*` link, whatever a Wi-Fi or cellular link's metric), and
   that one only while the role is neither pinned (below) nor a NIC's name already, as a NIC added
   later may get the first default route. A name another NIC holds is never taken, the NIC left
   up (logged `<name>: the interface <role>: another NIC holds its name: <nic> keeps its own`), and

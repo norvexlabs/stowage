@@ -1611,9 +1611,9 @@ func TestUntil(t *testing.T) {
 func TestSettleSlowConnect(t *testing.T) {
 	ref, st := refTimeout, settleTimeout
 	t.Cleanup(func() { refTimeout, settleTimeout = ref, st })
-	// settle's budget is 150+250+150 ms; its connection takes 310 of them, leaving less than its
-	// 250 ms watch; a read of the job takes 40.
-	refTimeout, settleTimeout = 150*time.Millisecond, 250*time.Millisecond
+	// settle's budget is 300+500+300 ms; its connection takes 620 of them, leaving less than its
+	// 500 ms watch; a read of the job takes 80. Shorter, a loaded machine runs past them.
+	refTimeout, settleTimeout = 300*time.Millisecond, 500*time.Millisecond
 	f, s := newFake(t)
 	z := f.zvols()
 	local, sum := image(t, "QFI\xfbdisk")
@@ -1629,14 +1629,14 @@ func TestSettleSlowConnect(t *testing.T) {
 		if slow {
 			slow = false
 			f.mu.Unlock()
-			time.Sleep(310 * time.Millisecond)
+			time.Sleep(620 * time.Millisecond)
 			f.mu.Lock()
 		}
 	}
 	f.polled = func(id int64) {
 		if id == job {
 			f.mu.Unlock()
-			time.Sleep(40 * time.Millisecond)
+			time.Sleep(80 * time.Millisecond)
 			f.mu.Lock()
 		}
 	}

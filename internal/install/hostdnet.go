@@ -951,64 +951,120 @@ func (f netFiles) boot(log io.Writer) error {
 	return f.render(st.Config)
 }
 
-// netLive reads the network the VM runs: the interface of the default route (else the primary
-// role's NIC on a VM naming its NICs by role, else the first wired one), its addresses, the
-// gateway, the DNS servers.
+// primaryLink is the primary link, of the VM's IPv4 default routes rs (by metric, as `ip` lists
+// them) and its links ls; "" when there is none. It is the link named by the primary's role, the
+// seed's, else the release's (a seed that does not tell its own), whatever link holds the default
+// route, or none does. Where no link is named so, it is a wired one — a NIC, or the bond or bridge
+// of one: the first default route's on one, else the first that is no port of another — and only
+// without one the first default route's link; never one that plays another role of the release.
+func (h *Hostd) primaryLink(rs []ipRoute, ls []ipLink) string {
+	_, release := secondaryNICs(h.R.Spec)
+	seed, _ := strings.CutPrefix(h.netFiles().primaryMatch, "Name=")
+	for _, role := range []string{seed, release} {
+		if role != "" && slices.ContainsFunc(ls, func(l ipLink) bool { return l.Name == role }) {
+			return role
+		}
+	}
+	other := map[string]bool{"": true}
+	if h.R.Spec.Host != nil {
+		for role, i := range h.R.Spec.Host.Interfaces {
+			if !i.Primary {
+				other[i.DeviceName(role)] = true
+			}
+		}
+	}
+	wired := func(n string) bool {
+		return !other[n] && (kernelNICName(n) || slices.ContainsFunc(ls, func(l ipLink) bool { return l.Master == n && kernelNICName(l.Name) }))
+	}
+	first := "" // the first default route's link, wired or not
+	for _, r := range rs {
+		for _, n := range r.hops() {
+			if wired(n.Dev) {
+				return n.Dev
+			}
+			if first == "" && !other[n.Dev] {
+				first = n.Dev
+			}
+		}
+	}
+	for _, l := range ls {
+		if wired(l.Name) && l.Master == "" {
+			return l.Name
+		}
+	}
+	return first
+}
+
+// defaultRoutes are the main table's default routes of family ("-4" or "-6"), by metric: none is
+// an answer, not an error.
+func (h *Hostd) defaultRoutes(ctx context.Context, family string) ([]ipRoute, error) {
+	args, what := []string{"ip", "-j", "route", "show", "default"}, "ip route"
+	if family == "-6" {
+		args, what = []string{"ip", "-6", "-j", "route", "show", "default"}, "ip -6 route"
+	}
+	out, err := h.Host.Run(ctx, Cmd{Args: args})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	var rs []ipRoute
+	if err := json.Unmarshal(out, &rs); err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	return rs, nil
+}
+
+// routesAndLinks are what primaryLink reads: the IPv4 default routes and the links (none when `ip`
+// prints links in a form that does not decode: the routes alone then tell the primary).
+func (h *Hostd) routesAndLinks(ctx context.Context) ([]ipRoute, []ipLink, error) {
+	rs, err := h.defaultRoutes(ctx, "-4")
+	if err != nil {
+		return nil, nil, err
+	}
+	out, err := h.Host.Run(ctx, Cmd{Args: []string{"ip", "-j", "address", "show"}})
+	if err != nil {
+		return nil, nil, fmt.Errorf("ip address: %w", err)
+	}
+	var ls []ipLink
+	_ = json.Unmarshal(out, &ls)
+	return rs, ls, nil
+}
+
+// gatewaysOn are the gateways of rs on the link dev, in order, each once.
+func gatewaysOn(rs []ipRoute, dev string) []string {
+	var out []string
+	for _, r := range rs {
+		for _, n := range r.hops() {
+			if n.Gateway != "" && n.Dev == dev && !slices.Contains(out, n.Gateway) {
+				out = append(out, n.Gateway)
+			}
+		}
+	}
+	return out
+}
+
+// netLive reads the network the VM runs: the primary link (primaryLink), its addresses, the
+// gateway of its own default route (none without one, whatever another link's), the DNS servers.
 func (h *Hostd) netLive(ctx context.Context) (NetLive, error) { return h.netLiveOn(ctx, "") }
 
-// netLiveOn is netLive on the interface iface (empty: the default route's), whose Interface is
+// netLiveOn is netLive on the interface iface (empty: the primary link), whose Interface is
 // empty when no link is named so.
 func (h *Hostd) netLiveOn(ctx context.Context, iface string) (NetLive, error) {
 	live := NetLive{Addresses: []string{}, DNS: []string{}}
-	routes, err := h.Host.Run(ctx, Cmd{Args: []string{"ip", "-j", "route", "show", "default"}})
+	rs, ls, err := h.routesAndLinks(ctx)
 	if err != nil {
-		return live, fmt.Errorf("ip route: %w", err)
+		return live, err
 	}
-	links, err := h.Host.Run(ctx, Cmd{Args: []string{"ip", "-j", "address", "show"}})
-	if err != nil {
-		return live, fmt.Errorf("ip address: %w", err)
-	}
-	var rs []ipRoute
-	_ = json.Unmarshal(routes, &rs)
-	var ls []ipLink
-	_ = json.Unmarshal(links, &ls)
-	for _, r := range rs {
-		if iface == "" && r.Dev != "" && (r.Dst == "default" || r.Dst == "") {
-			live.Interface, live.Gateway = r.Dev, r.Gateway
-			break
-		}
-	}
-	if iface != "" && slices.ContainsFunc(ls, func(l ipLink) bool { return l.Name == iface }) {
+	if iface == "" {
+		live.Interface = h.primaryLink(rs, ls)
+	} else if slices.ContainsFunc(ls, func(l ipLink) bool { return l.Name == iface }) {
 		live.Interface = iface
 	}
-	// Without a default route: the primary role's NIC, on a VM naming its NICs by role (the
-	// others of a kernel's name carry no address), else the first wired one.
-	if live.Interface == "" && iface == "" {
-		// A seed's file that does not read names no role here: networkd's view of it is the
-		// boot's (rendering refuses it, logged there).
-		if role, ok := strings.CutPrefix(h.netFiles().primaryMatch, "Name="); ok && slices.ContainsFunc(ls, func(l ipLink) bool { return l.Name == role }) {
-			live.Interface = role
-		}
-	}
-	if live.Interface == "" && iface == "" {
-		for _, l := range ls {
-			if kernelNICName(l.Name) {
-				live.Interface = l.Name
-				break
-			}
-		}
+	if gws := gatewaysOn(rs, live.Interface); len(gws) > 0 {
+		live.Gateway = gws[0]
 	}
 	// The IPv6 default routes on that interface, static or advertised: none where IPv6 is off.
-	if out, err := h.Host.Run(ctx, Cmd{Args: []string{"ip", "-6", "-j", "route", "show", "default"}}); err == nil {
-		var rs6 []ipRoute
-		_ = json.Unmarshal(out, &rs6)
-		for _, r := range rs6 {
-			for _, n := range append([]ipHop{r.ipHop}, r.Nexthops...) {
-				if n.Gateway != "" && n.Dev == live.Interface && !slices.Contains(live.Gateways6, n.Gateway) {
-					live.Gateways6 = append(live.Gateways6, n.Gateway)
-				}
-			}
-		}
+	if rs6, err := h.defaultRoutes(ctx, "-6"); err == nil {
+		live.Gateways6 = gatewaysOn(rs6, live.Interface)
 	}
 	for _, l := range ls {
 		if l.Name != live.Interface {
@@ -1045,6 +1101,9 @@ type ipRoute struct {
 	Nexthops []ipHop `json:"nexthops"`
 }
 
+// hops are r's next hops: its own, or a multipath route's.
+func (r ipRoute) hops() []ipHop { return append([]ipHop{r.ipHop}, r.Nexthops...) }
+
 // ipHop is a route's next hop.
 type ipHop struct {
 	Gateway string `json:"gateway"`
@@ -1052,9 +1111,11 @@ type ipHop struct {
 }
 
 type ipLink struct {
-	Name  string `json:"ifname"`
-	MAC   string `json:"address"`
-	Addrs []struct {
+	Name string `json:"ifname"`
+	MAC  string `json:"address"`
+	// Master is the bond or bridge the link is a port of; empty: none.
+	Master string `json:"master"`
+	Addrs  []struct {
 		Family string `json:"family"`
 		Local  string `json:"local"`
 		Prefix int    `json:"prefixlen"`
@@ -1102,7 +1163,8 @@ func parseResolvectl(out, iface string) []string {
 // netApply renders f's c (nil: the cloud-config's settings) and the banner, has networkd reload
 // and reconfigure iface, then, for static addresses (IPv4, IPv6 or both), waits for them and their
 // default routes to reach iface: a change networkd took but did not apply is an error, as is an
-// IPv6 address another host has. A secondary's address is read on its own link.
+// IPv6 address another host has. They are read on iface (a secondary's on its own link), whatever
+// link holds the VM's preferred default route.
 func (h *Hostd) netApply(ctx context.Context, f netFiles, c *NetConfig, iface string) error {
 	if err := f.render(c); err != nil {
 		return err
@@ -1128,7 +1190,7 @@ func (h *Hostd) netApply(ctx context.Context, f netFiles, c *NetConfig, iface st
 	}
 	deadline := time.Now().Add(netVerifySecs * h.unit())
 	for {
-		live, err := h.netLiveOn(ctx, f.role)
+		live, err := h.netLiveOn(ctx, cmp.Or(f.role, iface))
 		if err == nil {
 			// missing is the first static setting the link does not run: an address (an IPv6
 			// one only once duplicate address detection passed), then a default route.
@@ -1142,9 +1204,6 @@ func (h *Hostd) netApply(ctx context.Context, f netFiles, c *NetConfig, iface st
 					missing = "the address " + a
 					break
 				}
-			}
-			if missing == "" && live.Interface != "" && iface != "" && live.Interface != iface {
-				missing = "the default route on " + iface // another link took it
 			}
 			switch {
 			case missing != "":
@@ -1333,8 +1392,7 @@ func (h *Hostd) revertWindow(f netFiles, id, iface string) func(context.Context)
 	}
 }
 
-// netIface is the interface f's override applies on: a secondary's role, the primary's default
-// route's.
+// netIface is the interface f's override applies on: a secondary's role, or the primary link.
 func (h *Hostd) netIface(ctx context.Context, f netFiles) string {
 	if f.role != "" {
 		return f.role

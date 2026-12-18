@@ -580,7 +580,8 @@ func TestTheBootsRenameLeavesANameHeld(t *testing.T) {
 	t.Parallel()
 	const mac = "02:00:00:00:00:0a"
 	// run runs script on a VM of nics, uplink pinned to mac when pinned, and ip a fake recording
-	// its calls, whose default route is on eth1 and whose rename fails with failName.
+	// its calls, whose default routes are on wwan0, preferred, and on eth1 when nics has it, and
+	// whose rename fails with failName.
 	run := func(t *testing.T, script string, nics map[string]fakeNIC, pinned, failName bool) (stderr string, ok bool, ip string) {
 		t.Helper()
 		sys, udev, oem, networkd, bin := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
@@ -591,7 +592,11 @@ func TestTheBootsRenameLeavesANameHeld(t *testing.T) {
 			}
 		}
 		calls := filepath.Join(bin, "calls")
-		fake := "#!/bin/sh\necho \"$*\" >> " + calls + "\ncase \"$*\" in *'route show default'*) echo 'default via 10.0.0.1 dev eth1 proto dhcp';; esac\n"
+		routes := "echo 'default via 100.64.0.1 dev wwan0 metric 50'"
+		if _, ok := nics["eth1"]; ok {
+			routes += "; echo 'default via 10.0.0.1 dev eth1 proto dhcp metric 1024'"
+		}
+		fake := "#!/bin/sh\necho \"$*\" >> " + calls + "\ncase \"$*\" in *'route show default'*) " + routes + ";; esac\n"
 		if failName {
 			fake += "case \"$*\" in *' name '*) exit 1;; esac\n"
 		}
@@ -642,6 +647,8 @@ func TestTheBootsRenameLeavesANameHeld(t *testing.T) {
 		{"pinned", map[string]fakeNIC{"eth1": eth1}, true, ""},
 		{"named", map[string]fakeNIC{"uplink": {mac, "virtio_net", ""}, "eth1": eth1}, false, ""},
 		{"neither, the first boot", map[string]fakeNIC{"eth1": eth1}, false, "-o route show default\nlink set dev eth1 down\nlink set dev eth1 name uplink\nlink set dev uplink up\n"},
+		// The only default route is a cellular link's: it never takes the role's name.
+		{"none wired", map[string]fakeNIC{"wwan0": {"02:00:00:00:00:03", "cdc_mbim", ""}}, false, "-o route show default\n"},
 	} {
 		t.Run("the default route's NIC, "+c.name, func(t *testing.T) {
 			t.Parallel()

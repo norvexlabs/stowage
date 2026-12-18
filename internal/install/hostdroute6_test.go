@@ -29,6 +29,8 @@ type routeLink struct {
 	// unread: `ip -6 route` fails; garbled: it answers what is not JSON; edgeFirst: the secondary
 	// NIC edge's default route is listed before the primary's.
 	unread, garbled, edgeFirst bool
+	// v4 is the IPv4 default routes' answer; empty is one on ens3.
+	v4 string
 }
 
 func (l *routeLink) Run(_ context.Context, c Cmd) ([]byte, error) {
@@ -36,6 +38,9 @@ func (l *routeLink) Run(_ context.Context, c Cmd) ([]byte, error) {
 	defer l.mu.Unlock()
 	switch strings.Join(c.Args, " ") {
 	case "ip -j route show default":
+		if l.v4 != "" {
+			return []byte(l.v4), nil
+		}
 		if l.edgeFirst {
 			return []byte(`[{"dst":"default","gateway":"192.0.2.1","dev":"edge"},{"dst":"default","gateway":"10.0.0.1","dev":"ens3"}]`), nil
 		}

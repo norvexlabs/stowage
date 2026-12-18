@@ -167,13 +167,13 @@ func networkCommand(c *hostClient, name string, stdout io.Writer) *cobra.Command
 
 func printNetwork(w io.Writer, ctl string, n Network) {
 	l := n.Live
-	fmt.Fprintf(w, "interface  %s %s\n", l.Interface, l.MAC)
+	fmt.Fprintf(w, "interface  %s\n", cmp.Or(strings.TrimSpace(l.Interface+" "+l.MAC), "none"))
 	fmt.Fprintf(w, "address    %s\n", strings.Join(l.Addresses, ", "))
 	gws := l.Gateways6
 	if l.Gateway != "" {
 		gws = append([]string{l.Gateway}, gws...)
 	}
-	fmt.Fprintf(w, "gateway    %s\n", strings.Join(gws, ", "))
+	fmt.Fprintf(w, "gateway    %s\n", cmp.Or(strings.Join(gws, ", "), "none"))
 	fmt.Fprintf(w, "dns        %s\n", strings.Join(l.DNS, ", "))
 	if len(n.Hosts) > 0 {
 		fmt.Fprintf(w, "hosts      %s (vm create --add-host)\n", strings.Join(n.Hosts, ", "))

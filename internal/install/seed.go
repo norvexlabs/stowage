@@ -488,8 +488,9 @@ func nicFuncsScript() string {
 // renameScript names i's NIC its role now, when the boot named it before its .link file was
 // written (the first boot): renameNIC. A NIC named by its MAC is the VM's NIC of that MAC
 // (deviceNICsScript) that is not a virtual function beside it (nicFuncsScript's twin); of several,
-// none is renamed, said. One named by its original name alone is the NIC of the default route,
-// and only while the role is neither pinned (pinnedCheck: the pin, pinScript, names it from then
+// none is renamed, said. One named by its original name alone is the NIC of the default route —
+// the first on a NIC its .link file matches (en*, eth*), never a Wi-Fi or cellular link's of a
+// lower metric — and only while the role is neither pinned (pinnedCheck: the pin, pinScript, names it from then
 // on) nor a NIC's name already: a NIC added later may get the first default route, and is never
 // taken for the role.
 func renameScript(name string, i MachineInterface) (string, error) {
@@ -504,7 +505,7 @@ func renameScript(name string, i MachineInterface) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(`if %s || [ -e /sys/class/net/%s ]; then :; else i=$(ip -o route show default | awk '{for (n = 1; n < NF; n++) if ($n == "dev") {print $(n+1); exit}}'); [ -z "$i" ] || %s; fi`,
+	return fmt.Sprintf(`if %s || [ -e /sys/class/net/%s ]; then :; else i=$(ip -o route show default | awk '{for (n = 1; n < NF; n++) if ($n == "dev" && $(n+1) ~ /^(en|eth)/) {print $(n+1); exit}}'); [ -z "$i" ] || %s; fi`,
 		pinned, i.Role, rename), nil
 }
 

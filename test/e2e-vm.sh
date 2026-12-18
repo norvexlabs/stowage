@@ -1267,7 +1267,32 @@ step_network() {
 	lease=${lease%%,*} gw=${gw%%,*} dns=${dns// /}
 	# A unique local address: no router needed, and duplicate address detection runs on the LAN.
 	ula=fd5f:7465:7374::10/64
-	[[ $lease == */* && -n $gw ]] || { cat "$WORK/net.txt"; fail "no address and gateway on the VM"; }
+	[[ $lease == */* && -n $gw && $gw != none ]] || { cat "$WORK/net.txt"; fail "no address and gateway on the VM"; }
+	# Another link holds the preferred default route (a dummy one, of a lower metric than the lease's):
+	# the primary interface stays the same, with its own gateway, and a change of it is applied, not
+	# undone. Then no IPv4 default route at all: the same interface, without an IPv4 gateway.
+	primary=$(net_field interface)
+	on_vm 'sudo ip link add e2ewwan0 type dummy && sudo ip addr add 100.64.0.2/30 dev e2ewwan0 && sudo ip link set e2ewwan0 up && sudo ip route add default via 100.64.0.1 dev e2ewwan0 metric 50' ||
+		fail "the link of a preferred default route"
+	[[ $(on_vm ip route show default | sed -n 1p) == *"dev e2ewwan0 metric 50"* ]] || { on_vm ip route show default; fail "the dummy link's default route is not the preferred one: the checks below would prove nothing"; }
+	net "beside a preferred default route"
+	[[ -n $primary && $(net_field interface) == "$primary" && $(net_field gateway) == "$gw"* ]] || { cat "$WORK/net.txt"; fail "the primary interface is not $primary via $gw while another link is preferred"; }
+	on_vm notes-stow network set --mode dhcp --ipv6 --address6 "$ula" --revert-secs 600 >"$WORK/net-set.txt" 2>&1 || [[ $? == 255 ]] || { cat "$WORK/net-set.txt"; fail "network set beside a preferred default route"; }
+	# The lease, which the VM is reached at, is asked again at each change: no answer for a moment.
+	deadline=$((SECONDS + 120))
+	until on_vm notes-stow network >"$WORK/net.txt" 2>&1 && grep -q '^pending    not confirmed' "$WORK/net.txt" && [[ $(net_field address) == "$lease"*"$ula"* ]]; do
+		((SECONDS < deadline)) || { cat "$WORK/net-set.txt" "$WORK/net.txt"; fail "the change beside a preferred default route is not in force"; }
+		sleep 3
+	done
+	on_vm notes-stow network revert >"$WORK/net-set.txt" 2>&1 || [[ $? == 255 ]] || { cat "$WORK/net-set.txt"; fail "network revert"; }
+	deadline=$((SECONDS + 120))
+	until on_vm notes-stow network >"$WORK/net.txt" 2>&1 && ! grep -q '^pending' "$WORK/net.txt" && [[ $(net_field address) == "$lease"* && $(net_field gateway) == "$gw"* ]]; do
+		((SECONDS < deadline)) || { cat "$WORK/net.txt"; fail "the lease did not come back after the revert"; }
+		sleep 3
+	done
+	on_vm 'sudo ip link del e2ewwan0; while sudo ip route del default 2>/dev/null; do :; done; [ -z "$(ip route show default)" ]' || fail "drop the VM's default routes"
+	net "without a default route"
+	[[ $(net_field interface) == "$primary" && $(net_field gateway) != "$gw"* && -n $(net_field gateway) ]] || { cat "$WORK/net.txt"; fail "without a default route, network does not show $primary without an IPv4 gateway"; }
 	# Kept static, the VM may lose the DHCP lease its name was registered with: it is reached at its
 	# address from here on.
 	VM_IP=${lease%/*}
