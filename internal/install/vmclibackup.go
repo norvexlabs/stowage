@@ -215,6 +215,7 @@ func backupCommand(c *hostClient, name string, stdout, stderr io.Writer) *cobra.
 	rf := runCmd.Flags()
 	rf.StringVar(&run.Profile, "profile", "", "the profile to take (default: the settings', else the release's default)")
 	rf.BoolVar(&run.IfConfigured, "if-configured", false, "without backup settings, do nothing rather than fail (the timer's run)")
+	rf.BoolVar(&run.Metered, "metered", false, "back up though the uplink in use is metered (host.uplinks), which a backup to a destination otherwise waits out")
 	rf.StringVar(&output, "output", "", "stream the backup out as one archive, to this file or - for standard output, rather than to the destination or the host's directory; no settings needed, and none kept")
 	rf.StringArrayVar(&run.Recipients, "recipient", nil, "with --output: an age public key (age1…, or post-quantum age1pq1…) to encrypt the backup to (repeatable, never both kinds; default: the settings' recipients)")
 	rf.BoolVar(&asJSON, "json", false, "with --output: print, on standard error, one JSON line naming the backup: its object, the archive's sha256 and bytes, and its release")

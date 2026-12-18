@@ -2865,7 +2865,7 @@ func TestEveryRenderedConstantIsInTheRecipe(t *testing.T) {
 	ty := reflect.TypeOf(Params{})
 	for i := range ty.NumMethod() {
 		m := ty.Method(i)
-		if slices.Contains([]string{"Units", "Enabled", "Absent"}, m.Name) {
+		if slices.Contains([]string{"Units", "Enabled", "Absent", "ManagedUplinks"}, m.Name) {
 			continue // the project's: its node's inputs
 		}
 		if m.Type.NumIn() != 1 || m.Type.NumOut() != 1 {

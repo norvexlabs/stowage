@@ -2786,6 +2786,52 @@ func (l *linter) host() {
 		l.errf("host.power", "%q: %s or %s (the default)", p, tune.Performance, tune.Platform)
 	}
 	l.interfaces(h.Interfaces)
+	l.uplinks(h)
+}
+
+// uplinks checks host.uplinks: each is a NIC role, one beside the primary at least, and each but the
+// primary (which stays networkd's) has none of the settings networkd's files alone give a NIC.
+func (l *linter) uplinks(h *spec.Host) {
+	u := h.Uplinks
+	if u == nil {
+		return
+	}
+	const at = "host.uplinks"
+	l.roleList(at+".order", u.Order, "give the roles the VM reaches the outside through, the preferred first, or leave host.uplinks out", func(w, role string) bool {
+		i := h.Interfaces[role]
+		switch {
+		case i.Kind != "" && i.Kind != spec.InterfaceNIC:
+			l.errf(w, "%s is a tun device, its service's: an uplink is a NIC", role)
+		default:
+			return false
+		}
+		return true
+	})
+	for _, role := range slices.Sorted(maps.Keys(h.Interfaces)) {
+		i := h.Interfaces[role]
+		if !h.IsUplink(role) || i.Primary || i.Kind == spec.InterfaceTUN {
+			continue
+		}
+		for _, k := range []struct {
+			key string
+			set bool
+		}{{"mtu", i.MTU != 0}, {"routing_policy_rules", len(i.RoutingPolicyRules) > 0}, {"routes", len(i.Routes) > 0}} {
+			if k.set {
+				l.errf("host.interfaces."+role+"."+k.key, "networkd's, and %s is an uplink (host.uplinks), which NetworkManager configures: it would not apply", role)
+			}
+		}
+	}
+	if len(u.Order) == 1 && h.PrimaryUplink() != "" {
+		l.errf(at+".order", "%s is the primary NIC, the VM's way out as it is: leave host.uplinks out, or add another NIC's role", u.Order[0])
+	}
+	if u.Check != "" {
+		if err := spec.ValidUplinkCheck(u.Check); err != nil {
+			l.errf(at+".check", "%q: %v", u.Check, err)
+		}
+	}
+	if l.s.Shapes.Kairos == nil {
+		l.warnf(at, "only the VM's uplinks are Stowage's (a kairos shape): another host's are its operator's")
+	}
 }
 
 // arpSetting refuses an ARP setting out of its spec.ARPRange on any device and shape, and, on a VM

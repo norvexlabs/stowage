@@ -764,6 +764,16 @@ func TestEachRuleFiresOnFull(t *testing.T) {
       routes`, `Table: "100; x" }]
       routes`}}, nil, `host.interfaces.edge.routing_policy_rules[0].Table: "100; x": letters, digits`},
 		{"route of a policy rule's key", []edit{{sp, "routes: [{ Type: local,", "routes: [{ FirewallMark: local,"}}, nil, `host.interfaces.edge.routes[0]: "FirewallMark" is not one of networkd's settings here`},
+		{"uplinks empty", []edit{{sp, "  kernel_args:                                                 # the OS", "  uplinks: { order: [] }\n  kernel_args:                                                 # the OS"}}, nil, `host.uplinks.order: is empty: give the roles`},
+		{"an undeclared uplink", []edit{{sp, "  kernel_args:                                                 # the OS", "  uplinks: { order: [wan] }\n  kernel_args:                                                 # the OS"}}, nil, `host.uplinks.order[0]: "wan" is not one of host.interfaces`},
+		{"an uplink twice", []edit{{sp, "    edge:                                                      # the probes'", "    wan: { reason: r }\n    edge:                                                      # the probes'"}, {sp, "  kernel_args:                                                 # the OS", "  uplinks: { order: [wan, wan] }\n  kernel_args:                                                 # the OS"}}, nil, `host.uplinks.order[1]: wan is given twice`},
+		{"the primary an uplink", []edit{{sp, "  kernel_args:                                                 # the OS", "  uplinks: { order: [uplink] }\n  kernel_args:                                                 # the OS"}}, nil, `host.uplinks.order: uplink is the primary NIC, the VM's way out as it is`},
+		{"a tun uplink", []edit{{sp, "  kernel_args:                                                 # the OS", "  uplinks: { order: [vpn0] }\n  kernel_args:                                                 # the OS"}}, nil, `host.uplinks.order[0]: vpn0 is a tun device`},
+		{"an uplink's MTU", []edit{{sp, "    edge:                                                      # the probes'", "    wan: { mtu: 1400, reason: r }\n    edge:                                                      # the probes'"}, {sp, "  kernel_args:                                                 # the OS", "  uplinks: { order: [wan] }\n  kernel_args:                                                 # the OS"}}, nil, `host.interfaces.wan.mtu: networkd's, and wan is an uplink`},
+		{"an uplink's routes", []edit{{sp, "    edge:                                                      # the probes'", "    wan: { routes: [{ Destination: 10.1.0.0/16 }], reason: r }\n    edge:                                                      # the probes'"}, {sp, "  kernel_args:                                                 # the OS", "  uplinks: { order: [wan] }\n  kernel_args:                                                 # the OS"}}, nil, `host.interfaces.wan.routes: networkd's, and wan is an uplink`},
+		{"an uplink's routing rules", []edit{{sp, "    edge:                                                      # the probes'", "    wan: { routing_policy_rules: [{ Table: \"7\" }], reason: r }\n    edge:                                                      # the probes'"}, {sp, "  kernel_args:                                                 # the OS", "  uplinks: { order: [wan] }\n  kernel_args:                                                 # the OS"}}, nil, `host.interfaces.wan.routing_policy_rules: networkd's, and wan is an uplink`},
+		{"a service's address on an uplink", []edit{{sp, "  kernel_args:                                                 # the OS", "  uplinks: { order: [edge] }\n  kernel_args:                                                 # the OS"}}, nil, `services.relay.interface: edge is an uplink (host.uplinks)`},
+		{"an uplink check over https", []edit{{sp, "    edge:                                                      # the probes'", "    wan: { reason: r }\n    edge:                                                      # the probes'"}, {sp, "  kernel_args:                                                 # the OS", "  uplinks: { order: [wan], check: \"https://example.org/\" }\n  kernel_args:                                                 # the OS"}}, nil, `host.uplinks.check: "https://example.org/": an http:// URL`},
 		{"front on an undeclared interface", []edit{{sp, "  interfaces: [uplink] ", "  interfaces: [wan] "}}, nil, `front.interfaces[0]: "wan" is not one of host.interfaces`},
 		{"front on an interface twice", []edit{{sp, "  interfaces: [uplink] ", "  interfaces: [uplink, uplink] "}}, nil, `front.interfaces[1]: uplink is given twice`},
 		{"held port on a renamed bridge", []edit{{cp, "volumes:\n  postgres: {}\n", "networks:\n  default: { driver_opts: { com.docker.network.bridge.name: atlas0 } }\nvolumes:\n  postgres: {}\n"}}, nil, `networks.default sets com.docker.network.bridge.name atlas0, and the front is on it while front.interfaces holds its ports to interfaces`},
@@ -3705,5 +3715,28 @@ func TestMergeLogging(t *testing.T) {
 	}
 	if got := mergeLogging(map[string]any{"driver": "local"}, nil); loggingText(got) != "local" {
 		t.Errorf("no base: %v", got)
+	}
+}
+
+// The primary may be an uplink beside another; uplinks without a kairos shape are warned of.
+func TestUplinksDeclared(t *testing.T) {
+	const host = "\nhost:\n  interfaces:\n    wan: { primary: true, reason: r }\n    lte: { reason: r }\n  uplinks: { order: [wan, lte] }\n"
+	for name, warned := range map[string]bool{"minimal": false, "stateless": true} {
+		root := testutil.CopyExample(t, name)
+		sp := filepath.Join(root, "stowage.yaml")
+		raw, err := os.ReadFile(sp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sp, append(raw, host...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := run(t, root)
+		got := slices.ContainsFunc(res.Findings, func(f Finding) bool {
+			return strings.Contains(f.String(), "warning: host.uplinks: only the VM's uplinks are Stowage's")
+		})
+		if errs := errorsOf(res); len(errs) > 0 || got != warned {
+			t.Errorf("%s: warned %t, want %t; %v", name, got, warned, errs)
+		}
 	}
 }

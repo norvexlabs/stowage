@@ -152,6 +152,8 @@ type BackupRequest struct {
 	Profile string `json:"profile,omitempty"` // default: the settings'
 	// IfConfigured: without settings, do nothing rather than refuse (the timer's run).
 	IfConfigured bool `json:"if_configured,omitempty"`
+	// Metered runs the backup though the uplink in use is metered: the operator's alone.
+	Metered bool `json:"metered,omitempty"`
 	// Output takes the backup into the host's directory a single `GET /v1/backup/export?output=1`
 	// then streams out (the operator's alone), settings or none: encrypted to Recipients, else
 	// to the settings'.
@@ -1043,6 +1045,9 @@ func (h *Hostd) startBackup(w http.ResponseWriter, r *http.Request) {
 	case req.Output && fromApp(r):
 		replyErr(w, refuseAs(http.StatusForbidden, "", "a backup streamed out is the operator's: backup run --output over SSH"))
 		return
+	case req.Metered && fromApp(r):
+		replyErr(w, meteredOperators("backup run"))
+		return
 	case req.Output && req.IfConfigured:
 		replyErr(w, refuseAs(http.StatusBadRequest, "", "output and if_configured: a backup streamed out is asked for, never the timer's"))
 		return
@@ -1076,6 +1081,9 @@ func (h *Hostd) startBackup(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		replyErr(w, err)
 		return
+	}
+	if !req.Output {
+		h.backupWaitOver()
 	}
 	h.backups.Add(1)
 	go func() {
@@ -1186,6 +1194,14 @@ func (h *Hostd) planBackup(ctx context.Context, req BackupRequest) (*backupPlan,
 	}
 	if err := h.booting(ctx); err != nil {
 		return nil, err
+	}
+	if !req.Metered && !req.Output && c.Destination != "" {
+		if err := h.notMetered(ctx, "backup", "backup run"); err != nil {
+			if !req.IfConfigured {
+				return nil, err
+			}
+			return nil, h.backupWaits(err)
+		}
 	}
 	m := h.R.Manifest
 	obj := backupObject(h.R.Spec.Name, profile, time.Now(), Version{m.ProjectVersion, m.Revision}, pg)

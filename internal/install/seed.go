@@ -78,6 +78,9 @@ type MachineInterface struct {
 	// no address: the stack's own rules use it).
 	Primary       bool
 	Mode, Address string
+	// Uplink: an uplink of the release (host.uplinks) but the primary, which the image has
+	// NetworkManager address, whatever Mode says.
+	Uplink bool
 }
 
 // The modes of a secondary interface.

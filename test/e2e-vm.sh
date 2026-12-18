@@ -25,7 +25,10 @@
 # `ssh-allow set` adds an SSH source, confirmed over a new connection, and a list leaving this host
 # out shuts it out until its window ends, the confirmed list kept through the upgrade's reboot;
 # `network set` keeps the lease as a static address, a unique local IPv6 address beside it, and a
-# change not confirmed comes undone at its window's end and at a reboot; then `tofu destroy`, the
+# change not confirmed comes undone at its window's end and at a reboot; a release makes the two NICs
+# its uplinks and forwards a tunnel out of them: the VM leaves the one that stops reaching the
+# check and comes back to it, a mode moves the traffic, a metered uplink makes an upgrade wait, and
+# the rules a VPN adds outlive networkd's reloads; then `tofu destroy`, the
 # VM's zvol holding a snapshot (force_destroy), leaves nothing on TrueNAS. Along
 # the way, the machine interface: the VM's `describe --json` and `status --json`, `--json` on its
 # upgrade and rollback, a refusal exiting 3; `vm seed --json` against the mirror, and
@@ -64,8 +67,8 @@ fi
 # those, the steps they need (NEEDS, the state they leave) and the ones every run needs (the
 # project, its ship and its mirror, the VM, its install, and its destroy unless E2E_KEEP_VM keeps
 # it); a step checks what an earlier one left only when that one ran (ran <id>). Unset, every step.
-STEPS=(docker-k8s kit-vm vm install firewall listen tune retune l4 app-socket mirror-login disk seed audit front kits reset-db backups restore allow sshallow upgrade nic rollback fallback barrier cross network recovery destroy)
-declare -A NEEDS=([kit-vm]=docker-k8s [kits]=docker-k8s [restore]=backups [upgrade]="retune backups allow" [nic]=upgrade [rollback]=upgrade [fallback]=rollback [barrier]=fallback [cross]=barrier)
+STEPS=(docker-k8s kit-vm vm install firewall listen tune retune l4 app-socket mirror-login disk seed audit front kits reset-db backups restore allow sshallow upgrade nic rollback fallback barrier cross network uplinks recovery destroy)
+declare -A NEEDS=([kit-vm]=docker-k8s [kits]=docker-k8s [restore]=backups [upgrade]="retune backups allow" [nic]=upgrade [rollback]=upgrade [fallback]=rollback [barrier]=fallback [cross]=barrier [uplinks]=nic)
 declare -A WANT=() RAN=()
 # want <id>: the step is asked for, with the steps it needs.
 want() {
@@ -1335,6 +1338,216 @@ step_network() {
 	grep -q "^set by     \`notes-stow network set\`: $lease" "$WORK/net.txt" && ! grep -q '^pending' "$WORK/net.txt" ||
 		{ cat "$WORK/net.txt"; fail "the boot did not undo the change not confirmed"; }
 	on_vm sudo journalctl -b -u notes-network.service --no-pager | drained -q 'not confirmed before the reboot' || fail "the boot does not say it undid the change"
+}
+
+step_uplinks() {
+	step "a release whose uplinks are the primary NIC and edge, and which forwards a tunnel out of them: NetworkManager takes edge over; the VM leaves the uplink that stops reaching the check, and comes back; prefer and force move the traffic; a metered uplink makes the upgrade wait; a VPN's rules outlive a reload"
+	# The check's page, NetworkManager's header on a 204, on the address the VM reaches this host at,
+	# and any other path as a page: what the tunnel's client fetches. It logs each client.
+	local port boot rc=0 pid
+	port=$(free_port)
+	cat >"$WORK/check.py" <<'PY'
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        page = b"" if self.path == "/check" else b"reached as %s\n" % self.client_address[0].encode()
+        self.send_response(200 if page else 204)
+        self.send_header("X-NetworkManager-Status", "online")
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+http.server.ThreadingHTTPServer((sys.argv[1], int(sys.argv[2])), H).serve_forever()
+PY
+	python3 "$WORK/check.py" "$MIRROR_IP" "$port" 2>"$WORK/check.log" &
+	pid=$!
+	CLEANUP+=("kill $pid 2>/dev/null")
+	python3 - "$P/stowage.yaml" "http://$MIRROR_IP:$port/check" <<'PY'
+import re, sys
+path, check = sys.argv[1:]
+s = open(path).read()
+s, n = re.subn(r"    edge: \{ mtu: 1400, reason: .*\}\n", "    edge: { reason: \"the second uplink\" }\n    ts: { kind: tun, device: tailscale0, forward: [uplink, edge], reason: \"a VPN's clients go out by the uplinks\" }\n", s)
+assert n == 1, "edge"
+assert s.count("  kernel_args:\n") == 1
+s = s.replace("  kernel_args:\n", "  uplinks: { order: [uplink, edge], check: \"%s\" }\n  kernel_args:\n" % check)
+open(path, "w").write(s)
+PY
+	release 1.0.5
+	boot=$(boot_id)
+	on_vm sudo notes-stow upgrade --yes --skip-backup >"$WORK/uplinks-upgrade.txt" 2>&1 || rc=$?
+	[[ $rc == 0 || $rc == 255 ]] || { cat "$WORK/uplinks-upgrade.txt"; fail "the upgrade to the release with uplinks exited $rc"; }
+	back_on 1.0.5 active "with uplinks" "$boot"
+	healthy_postgres "with uplinks"
+	# uplinks_are <jq test> <what>: `uplinks --json` passes the test within 3 minutes.
+	uplinks_are() {
+		local deadline=$((SECONDS + 180))
+		until on_vm notes-stow uplinks --json >"$WORK/uplinks.json" 2>"$WORK/uplinks.err" && jq -e "$1" "$WORK/uplinks.json" >/dev/null; do
+			((SECONDS < deadline)) || {
+				cat "$WORK/uplinks.err" "$WORK/uplinks.json"
+				on_vm 'ip route show default; nmcli device; nmcli connection show; sudo journalctl -b -u NetworkManager -u notes-hostd --no-pager | tail -40' || true
+				fail "$2"
+			}
+			sleep 3
+		done
+	}
+	# way_out: the link the VM sends to an address off its LAN by.
+	way_out() { on_vm ip -4 route get 198.51.100.1 | sed -n 's/.* dev \([^ ]*\).*/\1/p'; }
+	local both='.mode == "auto" and .active == "uplink" and ([.uplinks[] | .role + " " + .state] == ["uplink online", "edge online"]) and all(.uplinks[]; .addresses | length > 0)'
+	uplinks_are "$both" "the two uplinks are not online, the first in use"
+	[[ $(way_out) == uplink ]] || { on_vm ip route; fail "the traffic does not leave by the first uplink"; }
+	on_vm nmcli -t -f DEVICE,STATE device >"$WORK/nm.txt" && grep -qx 'edge:connected' "$WORK/nm.txt" && grep -qx 'uplink:unmanaged' "$WORK/nm.txt" ||
+		{ cat "$WORK/nm.txt"; fail "NetworkManager does not have edge alone"; }
+	# The primary unplugged, the boot's wait for the network ends by edge, which networkd's own does not
+	# count: run on the VM by itself, as this host reaches it by the link taken down, which comes back.
+	on_vm sudo tee /run/online.sh >/dev/null <<'SH'
+ip link set uplink down
+sleep 2
+/usr/lib/systemd/systemd-networkd-wait-online --timeout=3; own=$?
+from=$(cut -d. -f1 /proc/uptime)
+systemctl restart systemd-networkd-wait-online.service; rc=$?
+to=$(cut -d. -f1 /proc/uptime)
+ip link set uplink up
+echo "$own $rc $((to - from))" >/run/online.part && mv /run/online.part /run/online.txt
+SH
+	on_vm sudo systemd-run --quiet --collect sh /run/online.sh || fail "running the wait for the network"
+	local own= online= secs= until=$((SECONDS + 240))
+	until on_vm cat /run/online.txt >"$WORK/online.txt" 2>/dev/null; do
+		((SECONDS < until)) || fail "the wait for the network with the primary unplugged tells nothing in 4 minutes"
+		sleep 3
+	done
+	read -r own online secs <"$WORK/online.txt" || true
+	[[ $own == 1 ]] || { cat "$WORK/online.txt"; fail "networkd's own wait ended with the primary unplugged: the check proves nothing"; }
+	[[ $online == 0 && $secs -ge 14 && $secs -le 40 ]] || { cat "$WORK/online.txt"; fail "with the primary unplugged, the boot's wait for the network does not end by edge within 40 s"; }
+	uplinks_are "$both" "the primary plugged in again is not the uplink in use"
+	# Its address is its DHCP's: the override and the attach's static one, of the releases before, set nothing.
+	on_vm ip -4 -o addr show dev edge | lacks -q ' 192\.0\.2\.' || fail "edge keeps the address networkd gave it before it was an uplink"
+	# The containers ask names at the VM's own resolver: one on the stack's bridge reaches it through
+	# the VM's firewall (postgres runs on the host's network: its image alone is used).
+	local img net
+	img=$(on_vm sudo docker inspect --format "'{{.Config.Image}}'" "$(on_vm sudo docker ps -q --filter label=com.docker.compose.service=postgres)")
+	net=$(on_vm sudo docker inspect --format "'{{range \$n, \$_ := .NetworkSettings.Networks}}{{\$n}} {{end}}'" "$(on_vm sudo docker ps -q --filter label=com.docker.compose.service=api)")
+	net=${net%% *}
+	[[ -n $img && -n $net && $net != host ]] || fail "the postgres image '$img' and the api's network '$net'"
+	# lookup <server>: what a container of the stack's network is answered for the VM's name, by the
+	# server given or (empty) by its own, in one order.
+	lookup() {
+		on_vm "sudo docker run --rm --network $net --entrypoint sh $img -c 'cat /etc/resolv.conf; echo ==; nslookup $ADDR $1 2>&1; true'" >"$WORK/named.txt" 2>&1 || { cat "$WORK/named.txt"; fail "a lookup in a container"; }
+		sed '1,/^==$/d' "$WORK/named.txt" | sed '1,/^$/d' | grep -E '^(Name|Address)|find' | sort -u || true
+	}
+	named() { # <when> <the uplink in use>
+		local deadline=$((SECONDS + 60)) server own direct
+		# resolved asks the servers of the uplink in use alone.
+		until on_vm resolvectl domain >"$WORK/domains.txt" && grep -qE "\\($2\\):.* ~\\.\$" "$WORK/domains.txt" && [[ $(grep -c '~\.' "$WORK/domains.txt") == 1 ]]; do
+			((SECONDS < deadline)) || { on_vm resolvectl domain || true; fail "resolved does not ask $2's servers alone $1"; }
+			sleep 2
+		done
+		# The VM's name is the network's to answer, whatever it answers (the network step made the
+		# address static: the LAN's DNS may have dropped the lease's): never an address resolved makes up.
+		deadline=$((SECONDS + 60))
+		until own=$(lookup "") && grep -q '169\.254\.53\.53' "$WORK/named.txt" &&
+			server=$(on_vm resolvectl status "$2" | sed -n 's/^ *Current DNS Server: *//p') && [[ -n $server ]] &&
+			direct=$(lookup "$server") && [[ -n $own && $own == "$direct" ]] && ! grep -qE 'SERVFAIL|REFUSED' <<<"$own"; do
+			((SECONDS < deadline)) || {
+				printf 'the VM'"'"'s resolver:\n%s\n%s, asked directly:\n%s\n' "$own" "${server:-no server}" "${direct:-}"
+				cat "$WORK/named.txt"; on_vm "cat /etc/docker/daemon.json; resolvectl status; ip addr show lo; sudo ss -lunp; sudo nft list chain inet notes input" || true
+				fail "a container asking the VM's own resolver is not told of the VM's name what the network's DNS answers $1"
+			}
+			sleep 3
+		done
+	}
+	named "with both uplinks" uplink
+	[[ $(on_vm readlink /etc/resolv.conf) == ../run/systemd/resolve/stub-resolv.conf ]] || fail "the VM's own lookups do not go through resolved's stub"
+	# A VPN's shape on the VM: its device, a client behind it in a namespace of its own, the rules and
+	# the table it adds itself, and its masquerade.
+	on_vm "cat >/tmp/vpn.sh" <<'SH'
+set -e
+ip netns add vpnclient
+ip link add tailscale0 type veth peer name c0 netns vpnclient
+ip addr add 100.64.0.1/24 dev tailscale0
+ip link set tailscale0 up
+ip -n vpnclient addr add 100.64.0.2/24 dev c0
+ip -n vpnclient link set c0 up
+ip -n vpnclient link set lo up
+ip -n vpnclient route add default via 100.64.0.1
+ip rule add pref 5210 fwmark 0x80000/0xff0000 lookup main
+ip rule add pref 5230 fwmark 0x80000/0xff0000 lookup default
+ip rule add pref 5250 fwmark 0x80000/0xff0000 unreachable
+ip rule add pref 5270 lookup 52
+ip route add 100.64.9.0/24 dev tailscale0 table 52
+SH
+	on_vm sudo sh /tmp/vpn.sh || fail "the VPN's device and its client on the VM"
+	vpn_kept() {
+		[[ $(on_vm ip rule show | grep -cE '^52[1357]0:') == 4 && $(on_vm ip route show table 52) == "100.64.9.0/24 dev tailscale0"* ]] ||
+			{ on_vm 'ip rule show; ip route show table 52' || true; fail "the VPN's rules or routes are gone $1"; }
+	}
+	# client_out <address> <what>: the tunnel's client reaches this host, masqueraded to that address.
+	client_out() {
+		[[ $(on_vm sudo ip netns exec vpnclient curl -s -m 10 "http://$MIRROR_IP:$port/page") == "reached as $1" ]] ||
+			{ on_vm 'sudo nft list table inet notes; ip route; ip rule' || true; tail -5 "$WORK/check.log"; fail "the tunnel's client does not get out $2"; }
+	}
+	vpn_kept "before anything"
+	on_vm sudo networkctl reload
+	vpn_kept "after networkd's reload"
+	on_vm sudo systemctl restart systemd-networkd
+	uplinks_are "$both" "the uplinks after networkd's restart"
+	vpn_kept "after networkd's restart"
+	# Both uplinks are on this host's link, each with a route to it ranked as its default one: what the
+	# tunnel's client sends here leaves by the uplink in use too.
+	local ip_uplink ip_edge gw
+	ip_uplink=$(on_vm ip -4 -o addr show dev uplink | sed -n 's/.* inet \([0-9.]*\)\/.*/\1/p' | sed -n 1p)
+	ip_edge=$(on_vm ip -4 -o addr show dev edge | sed -n 's/.* inet \([0-9.]*\)\/.*/\1/p' | sed -n 1p)
+	[[ -n $ip_uplink && -n $ip_edge && $ip_uplink != "$ip_edge" ]] || fail "the uplinks' addresses: '$ip_uplink', '$ip_edge'"
+	client_out "$ip_uplink" "by the first uplink"
+	# The resolver is the containers' alone: the tunnel's client gets no answer of it.
+	! on_vm sudo ip netns exec vpnclient timeout 5 bash -c "'echo >/dev/tcp/169.254.53.53/53'" 2>/dev/null || fail "the tunnel's client reaches the VM's resolver"
+	# The primary reaches nothing on the check's port: the VM goes by edge, its address and this SSH
+	# session's kept; and comes back.
+	on_vm sudo nft "'add table inet cut; add chain inet cut out { type filter hook output priority -300; }; add rule inet cut out oifname uplink tcp dport $port drop'" || fail "cutting the first uplink"
+	uplinks_are '.active == "edge" and .uplinks[0].state == "no-internet" and .uplinks[1].state == "online"' "the VM does not leave the uplink that stopped reaching the check"
+	[[ $(way_out) == edge ]] || { on_vm ip route; fail "the traffic does not leave by edge"; }
+	on_vm ip -4 -o addr show dev uplink | drained -qF " $ip_uplink/" || fail "the primary lost its address with its rank"
+	vpn_kept "after the primary's change of rank"
+	client_out "$ip_edge" "by the second uplink"
+	named "by the second uplink" edge
+	on_vm sudo nft delete table inet cut || fail "giving the first uplink back"
+	uplinks_are "$both" "the VM does not come back to the first uplink"
+	# prefer, then force: edge alone, the primary's default route behind one to nowhere.
+	on_vm notes-stow uplinks prefer edge >"$WORK/uplinks.txt" 2>&1 || { cat "$WORK/uplinks.txt"; fail "uplinks prefer"; }
+	uplinks_are '.mode == "prefer" and .active == "edge" and .uplinks[0].state == "online"' "edge preferred is not in use"
+	on_vm notes-stow uplinks force edge >"$WORK/uplinks.txt" 2>&1 || { cat "$WORK/uplinks.txt"; fail "uplinks force"; }
+	uplinks_are '.mode == "force" and .active == "edge" and .uplinks[0].state == "off"' "edge forced is not in use"
+	on_vm sudo ip link set edge down
+	uplinks_are '(has("active") | not) and .uplinks[1].state == "down"' "with the forced uplink down, another is in use"
+	! on_vm ip -4 route get 198.51.100.1 >"$WORK/route.txt" 2>&1 || { cat "$WORK/route.txt"; fail "the traffic takes another way than the uplink forced"; }
+	on_vm sudo ip link set edge up
+	uplinks_are '.active == "edge"' "the forced uplink does not come back"
+	# The other way: the primary forced, edge disconnected; then metered, whatever uplink is in use.
+	on_vm notes-stow uplinks force uplink >"$WORK/uplinks.txt" 2>&1 || { cat "$WORK/uplinks.txt"; fail "uplinks force uplink"; }
+	uplinks_are '.active == "uplink" and .uplinks[1].state == "off"' "the primary forced is not in use"
+	[[ $(on_vm nmcli -t -f DEVICE,STATE device | sed -n 's/^edge://p') != connected ]] || fail "edge is connected with the primary forced"
+	# A mode outlives a reboot, and the boot renders it before the network starts.
+	on_vm notes-stow uplinks force edge >"$WORK/uplinks.txt" 2>&1 || { cat "$WORK/uplinks.txt"; fail "uplinks force edge"; }
+	uplinks_are '.active == "edge"' "edge forced again"
+	boot=$(boot_id)
+	rc=0; on_vm sudo notes-stow reboot --drain-secs 0 >"$WORK/uplinks-reboot.txt" 2>&1 || rc=$?
+	[[ $rc == 0 || $rc == 255 ]] || { cat "$WORK/uplinks-reboot.txt"; fail "the reboot with an uplink forced exited $rc"; }
+	back_on 1.0.5 active "with an uplink forced" "$boot"
+	uplinks_are '.mode == "force" and .active == "edge" and .uplinks[0].state == "off"' "the mode did not outlive the reboot"
+	# Metered: an upgrade is refused before it looks for anything (asked of the daemon, as the verb finds
+	# no later release to ask it for); --metered goes on to its checks, which find that same release.
+	# ssh prints the VM's banner on stderr: the answer is stdout alone.
+	upgrade_asked() { on_vm "curl -s --unix-socket /run/notes/host.sock -d '$1' http://host/v1/upgrade" >"$WORK/metered.txt" 2>"$WORK/metered.err" || { cat "$WORK/metered.txt" "$WORK/metered.err"; fail "asking the daemon for an upgrade"; }; }
+	on_vm sudo nmcli connection modify --temporary notes-edge connection.metered yes && on_vm sudo nmcli device reapply edge >/dev/null || fail "marking edge metered"
+	uplinks_are '.metered and .active == "edge"' "edge is not told metered"
+	upgrade_asked '{"dry_run": true, "version": "1.0.5"}'
+	jq -e '.refused and (.error | contains("the uplink in use, edge, is metered: the upgrade waits")) and (.fix | contains("notes-stow upgrade --metered"))' "$WORK/metered.txt" >/dev/null ||
+		{ cat "$WORK/metered.txt"; fail "an upgrade on a metered uplink is not refused, naming --metered"; }
+	upgrade_asked '{"dry_run": true, "version": "1.0.5", "metered": true}'
+	jq -e '.error | contains("does not come after")' "$WORK/metered.txt" >/dev/null || { cat "$WORK/metered.txt"; fail "--metered does not go on to the upgrade's checks"; }
+	on_vm notes-stow status >"$WORK/status.txt" 2>&1 && grep -q '^uplink     edge (metered: .*; mode force edge$' "$WORK/status.txt" || { cat "$WORK/status.txt"; fail "status does not tell the metered uplink"; }
+	on_vm notes-stow uplinks auto >"$WORK/uplinks.txt" 2>&1 || { cat "$WORK/uplinks.txt"; fail "uplinks auto"; }
+	uplinks_are "$both" "auto does not bring the first uplink back"
+	[[ -z $(on_vm sudo ls /run/NetworkManager/system-connections) ]] && ! on_vm sudo test -e /usr/local/notes/uplinks.yaml || fail "auto leaves a mode's files"
+	kill "$pid" 2>/dev/null || true
 }
 
 step_recovery() {

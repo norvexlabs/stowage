@@ -1,0 +1,12 @@
+mode       prefer lte
+in use     lte (metered: upgrades, and backups to a destination, wait)
+backup     the scheduled one waits for an uplink that is not metered
+UPLINK             STATE        METERED  ADDRESSES
+wan                no-internet  -        192.0.2.10/24
+lte                online       metered  198.51.100.7/24
+lan (last resort)  up           -        -
+--
+os         notes 1.0.0 (revision 1)
+installed  no (`sudo notes-stow install` installs it)
+uplink     lte (metered: upgrades, and backups to a destination, wait); mode prefer lte
+           the scheduled backup waits for an uplink that is not metered

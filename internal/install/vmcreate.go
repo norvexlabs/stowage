@@ -1108,7 +1108,8 @@ func unicastMAC(mac string) bool {
 }
 
 // machineInterfaces are the release's host.interfaces NICs on the machine p creates, from
-// --interface: each secondary's addressing (none by default: the link up, no address), each NIC's
+// --interface: each secondary's addressing (none by default: the link up, no address; an uplink's is
+// NetworkManager's), each NIC's
 // MAC and the network it attaches to. A VM of one such NIC needs no MAC: it is named from the NIC
 // it has, and its first boot pins that name to the NIC's MAC (pinScript). Of more, each is named
 // by its MAC: given, else generated on a hypervisor (which creates the NICs with them). A server's are its own, given for each NIC (it may have more ports). A
@@ -1140,7 +1141,7 @@ func machineInterfaces(s *spec.Spec, given []string, p Platform) ([]MachineInter
 	}
 	byRole := map[string]MachineInterface{}
 	for _, r := range roles {
-		byRole[r] = MachineInterface{Role: r, Primary: r == primary, Mode: IfaceNone}
+		byRole[r] = MachineInterface{Role: r, Primary: r == primary, Mode: IfaceNone, Uplink: r != primary && s.Host.IsUplink(r)}
 	}
 	set := map[string]bool{}
 	for _, g := range given {
@@ -1156,6 +1157,8 @@ func machineInterfaces(s *spec.Spec, given []string, p Platform) ([]MachineInter
 		for n, f := range strings.Split(rest, ",") {
 			k, val, kv := strings.Cut(f, "=")
 			switch {
+			case i.Uplink && (n == 0 && !kv && f != "" || k == "address"):
+				return nil, fmt.Errorf("--interface %s: %s is an uplink (host.uplinks), which NetworkManager addresses by DHCP: mac= and attach= alone", g, role)
 			case n == 0 && !kv && (f == IfaceDHCP || f == IfaceStatic || f == IfaceNone):
 				if i.Primary {
 					return nil, fmt.Errorf("--interface %s: the primary NIC's addressing is --network's", g)
@@ -1728,6 +1731,9 @@ func (in *Installer) confirmVM(ctx context.Context, p Platform, format string, m
 		how := "the network above"
 		if !i.Primary {
 			how = cmp.Or(i.Address, i.Mode)
+		}
+		if i.Uplink {
+			how = "an uplink: DHCP"
 		}
 		fmt.Fprintf(&b, "  interface %s: %s, %s\n", i.Role, cmp.Or(i.MAC, "the machine's NIC"), how)
 	}

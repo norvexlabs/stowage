@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -46,6 +47,9 @@ type Params struct {
 	Firmware map[string]spec.HostPackage
 	// Interfaces are host.interfaces: the image's networkd files of each role (interfaceFiles).
 	Interfaces map[string]spec.HostInterface
+	// Uplinks are host.uplinks: NetworkManager, its configuration and each role's profile
+	// (uplinkFiles).
+	Uplinks *spec.Uplinks
 	// KernelArgs are host.kernel_args: the image's boot script adds them to the command line.
 	KernelArgs map[string]spec.HostValue
 }
@@ -284,7 +288,9 @@ func WriteContext(dir string, p Params) error {
 	if err != nil {
 		return err
 	}
-	for f, body := range interfaceFiles(p) {
+	own := interfaceFiles(p)
+	maps.Copy(own, uplinkFiles(p))
+	for f, body := range own {
 		dst := filepath.Join(dir, "files", filepath.FromSlash(f))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
@@ -343,7 +349,11 @@ func interfaceFiles(p Params) map[string][]byte {
 		case i.Kind == spec.InterfaceTUN:
 			out[networkDir+"/"+InterfaceUnit(p.Name, role)] = content
 		case i.Primary:
-			for _, u := range PrimaryUnits(p.Name) {
+			units := PrimaryUnits(p.Name)
+			if p.Uplinks != nil {
+				units = append(units, LastResortUnit(p.Name))
+			}
+			for _, u := range units {
 				out[networkDir+"/"+u+".d/50-"+p.Name+".conf"] = content
 			}
 		default:
@@ -427,6 +437,19 @@ func (p Params) check() error {
 			return fmt.Errorf("host.interfaces.%s: not an interface's name, a reason of one line, or networkd's settings (`stowage lint`)", role)
 		}
 	}
+	if u := p.Uplinks; u != nil {
+		for _, role := range u.Order {
+			if i, ok := p.Interfaces[role]; !ok || i.Kind != "" && i.Kind != spec.InterfaceNIC {
+				return fmt.Errorf("host.uplinks.order: %q: not a NIC role (`stowage lint`)", role)
+			}
+		}
+		if len(p.ManagedUplinks()) == 0 {
+			return errors.New("host.uplinks.order: no NIC beside the primary (`stowage lint`)")
+		}
+		if err := spec.ValidUplinkCheck(u.CheckURL()); err != nil {
+			return fmt.Errorf("host.uplinks.check: %q: %w (`stowage lint`)", u.Check, err)
+		}
+	}
 	for path, f := range p.Firmware {
 		if len(path) > 200 || !spec.FirmwarePath.MatchString(path) || strings.ContainsFunc(f.Reason, unicode.IsControl) {
 			return fmt.Errorf("host.firmware.%s: not a firmware file's path, or a reason of more than one line (`stowage lint`)", path)
@@ -475,16 +498,26 @@ func BundleRecipe() string {
 
 // rendered are the values of Params' constant methods, which the Dockerfile and the files render:
 // a change to one changes the bundle, as a change to a template does. Every such method is here
-// (TestEveryRenderedConstantIsInTheRecipe); those reading the project (Units, Enabled, Absent)
+// (TestEveryRenderedConstantIsInTheRecipe); those reading the project (Units, Enabled, Absent, ManagedUplinks)
 // follow the files and the project, which their node's inputs hold.
 func rendered() []string {
 	var p Params
-	return []string{
+	out := []string{
 		"BackupSchedule", p.BackupSchedule(), "JournalLimit", p.JournalLimit(), "BackupRetry", p.BackupRetry(),
 		"BackupStartLimit", p.BackupStartLimit(), "Held", p.Held(), "PurgeBeforeInit", strings.Join(p.PurgeBeforeInit(), " "),
 		"PurgeAfterInit", strings.Join(p.PurgeAfterInit(), " "), "Own", strings.Join(p.Own(), " "),
-		"LinkTakers", strings.Join(p.LinkTakers(), " "),
+		"LinkTakers", strings.Join(p.LinkTakers(), " "), "Resolver", p.Resolver(),
 	}
+	// The files rendered from host.interfaces and host.uplinks, for a project of each kind of role.
+	p = Params{Name: "name", Uplinks: &spec.Uplinks{Order: []string{"lan", "wan"}}, Interfaces: map[string]spec.HostInterface{
+		"lan": {Primary: true, MTU: 1500}, "wan": {}, "tun0": {Kind: spec.InterfaceTUN, MTU: 1500},
+		"edge": {RoutingPolicyRules: []map[string]string{{"Table": "1"}}, Routes: []map[string]string{{"Table": "1"}}}}}
+	own := interfaceFiles(p)
+	maps.Copy(own, uplinkFiles(p))
+	for _, f := range slices.Sorted(maps.Keys(own)) {
+		out = append(out, f, string(own[f]))
+	}
+	return out
 }
 
 // DiskRecipe is a digest of what the disk images are made with: the pinned auroraboot, the

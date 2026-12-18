@@ -182,6 +182,20 @@ func TestANICAttachedIsNamedFromTheNextBoot(t *testing.T) {
 	if err := AttachNIC(r, dir, NetAttach{Role: "lan", MAC: "02:00:00:00:00:03", Mode: IfaceStatic, Address: "10.0.0.1/1"}, &out); err != nil {
 		t.Errorf("a /1: %v", err)
 	}
+	// An uplink takes its MAC alone: NetworkManager addresses it.
+	wired := *r
+	rs := *r.Spec
+	host := *rs.Host
+	host.Uplinks = &spec.Uplinks{Order: []string{"lan"}}
+	rs.Host, wired.Spec = &host, &rs
+	for _, a := range []NetAttach{{Role: "lan", MAC: "02:00:00:00:00:03", Mode: IfaceDHCP}, {Role: "lan", MAC: "02:00:00:00:00:03", Address: "10.0.0.1/8"}} {
+		if err := AttachNIC(&wired, dir, a, &out); err == nil || !strings.Contains(err.Error(), "--role lan: an uplink") {
+			t.Errorf("an uplink, %+v: %v", a, err)
+		}
+	}
+	if err := AttachNIC(&wired, dir, NetAttach{Role: "lan", MAC: "02:00:00:00:00:03"}, &out); err != nil {
+		t.Errorf("an uplink: %v", err)
+	}
 	// A MAC the seed names another NIC by, or a NIC there now named as another role, has.
 	if err := os.WriteFile(filepath.Join(networkd, "10-notes-wan.link"), []byte("[Match]\nMACAddress=02:00:00:00:00:66\n\n[Link]\nName=wan\n"), 0o644); err != nil {
 		t.Fatal(err)

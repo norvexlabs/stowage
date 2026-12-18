@@ -50,7 +50,7 @@ RUN install -m 0755 -d /etc/apt/keyrings \
 # Docker keeps its data on the persistent partition (/usr/local), so images and containers survive
 # an A/B upgrade, and starts after nftables, whose ruleset flush would drop Docker's chains.
 RUN mkdir -p /etc/docker /usr/lib/systemd/system/docker.service.d \
-    && printf '{\n  "data-root": "/usr/local/docker",\n  "features": {"containerd-snapshotter": true}\n}\n' > /etc/docker/daemon.json \
+    && printf '{\n  "data-root": "/usr/local/docker",\n  "features": {"containerd-snapshotter": true}{{with .Resolver}},\n  "dns": ["{{.}}"]{{end}}\n}\n' > /etc/docker/daemon.json \
     && printf '[Unit]\nAfter=nftables.service\nWants=nftables.service\n' > /usr/lib/systemd/system/docker.service.d/10-{{.Name}}-after-nftables.conf
 
 # Everything the image adds lives outside /usr/local, /var, /oem, /opt and /home: Kairos mounts
@@ -210,7 +210,7 @@ RUN set -e; fail() { echo "os bundle: $*" >&2; exit 1; }; \
 RUN set -e; fetched={{with .PurgeAfterInit}}; {{template "purge" .}}{{end}}; \
     for u in apt-daily.timer apt-daily-upgrade.timer motd-news.timer; do ln -sf /dev/null /etc/systemd/system/$u; done; \
     for p in{{range .Absent}} {{.}}{{end}}; do \
-        if dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null | grep -q '^i'; then echo "the OS bundle has $p, which it purges: host.packages keeps one" >&2; exit 1; fi; done{{with .Packages}}; \
+        if dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null | grep -q '^i'; then echo "the OS bundle has $p, which it purges: host.packages keeps one" >&2; exit 1; fi; done{{with .Installed}}; \
     t="$(mktemp -d)"; dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | awk '$1 ~ /^i/ {print $2}' > "$t/installed"; \
     apt-mark showhold > "$t/held"; \
     held="$(grep -E '{{$.Held}}' "$t/installed" | grep -vxF -f "$t/held" || true)"; \
@@ -237,7 +237,23 @@ RUN set -e; fetched={{with .PurgeAfterInit}}; {{template "purge" .}}{{end}}; \
             modinfo -k "$v" "$m" >/dev/null || { echo "kernel $v lacks $m" >&2; exit 1; }; done; done; \
     rm -rf /var/lib/apt/lists/*
 
-{{with .Firmware}}# The firmware files the project's drivers load (host.firmware). The build fails when one is not
+{{with .Uplinks}}# The uplinks' service (host.uplinks). Its package enables it in /etc/systemd, Kairos's persistent
+# state: the links move to /usr, which leaves with the image. The boot's wait for the network is
+# networkd's alone, which any uplink ends (a drop-in of its wait-online); NetworkManager's own, beside it,
+# would hold the boot for an uplink that is down. It ignores a profile others can read, without a word: theirs
+# are root's alone. The build fails when a file after the bundle's changes what it manages.
+RUN set -e; fail() { echo "host.uplinks: $*" >&2; exit 1; }; \
+    systemctl disable NetworkManager.service NetworkManager-wait-online.service NetworkManager-dispatcher.service; \
+    ln -sfn /dev/null /usr/lib/systemd/system/NetworkManager-wait-online.service; \
+    ln -sf /usr/lib/systemd/system/NetworkManager.service /usr/lib/systemd/system/multi-user.target.wants/NetworkManager.service; \
+    ln -sf NetworkManager-dispatcher.service /usr/lib/systemd/system/dbus-org.freedesktop.nm-dispatcher.service; \
+    left="$(find /etc/systemd/system -lname '*NetworkManager*')"; [ -z "$left" ] || fail "left in the persistent /etc: $left"; \
+    chown root:root /usr/lib/NetworkManager/system-connections/*; chmod 0600 /usr/lib/NetworkManager/system-connections/*; \
+    c="$(NetworkManager --print-config)"; \
+    for s in{{range $.ManagedUplinks}} 'except:interface-name:{{.}}'{{end}} 'uri={{.CheckURL}}' 'firewall-backend=nftables'; do \
+        printf '%s\n' "$c" | grep -qF "$s" || fail "NetworkManager does not read $s"; done
+
+{{end}}{{with .Firmware}}# The firmware files the project's drivers load (host.firmware). The build fails when one is not
 # under /lib/firmware, as it is or compressed.
 RUN set -e; for f in{{range $p, $_ := .}} {{$p}}{{end}}; do \
         [ -f "/lib/firmware/$f" ] || [ -f "/lib/firmware/$f.zst" ] || [ -f "/lib/firmware/$f.xz" ] || \
@@ -358,12 +374,12 @@ RUN set -e; if [ ! -e /etc/default/locale ]; then \
         printf 'LANG=C.UTF-8\n' > "$t"; fi; \
     grep -q '^LANG=' /etc/default/locale
 
-# The host's resolver file is resolved's list of servers, linked at every boot by the bundle's
+# The host's resolver file is resolved's list of servers (with uplinks, its stub), linked at every boot by the bundle's
 # tmpfiles rule (files/etc/tmpfiles.d), which replaces resolved's own. The build fails when
 # systemd-tmpfiles does not read it in place of resolved's, or resolved is not enabled to write that
 # list.
 RUN set -e; c="$(systemd-tmpfiles --cat-config | grep -E '^[^#]*[[:space:]]/etc/resolv\.conf([[:space:]]|$)' || true)"; \
-    [ "$c" = 'L+ /etc/resolv.conf - - - - ../run/systemd/resolve/resolv.conf' ] || { printf 'the tmpfiles rules of /etc/resolv.conf are not the bundle'"'"'s alone:\n%s\n' "$c" >&2; exit 1; }; \
+    [ "$c" = 'L+ /etc/resolv.conf - - - - ../run/systemd/resolve/{{if .Resolver}}stub-{{end}}resolv.conf' ] || { printf 'the tmpfiles rules of /etc/resolv.conf are not the bundle'"'"'s alone:\n%s\n' "$c" >&2; exit 1; }; \
     [ "$(systemctl is-enabled systemd-resolved.service)" = enabled ] || { echo "systemd-resolved is not enabled: /etc/resolv.conf would link to nothing" >&2; exit 1; }
 
 # Kairos's boot assessment, with the health gate as its judge: the bundle's copy of 08_grub.yaml
@@ -380,7 +396,7 @@ RUN set -e; f=/system/oem/08_grub.yaml; \
 RUN set -e; command -v grub2-editenv >/dev/null || { echo "the OS bundle has no grub2-editenv, which the health gate writes the boot assessment with: use kairos-init v4.9.3" >&2; exit 1; }; \
     for p in{{range .Own}} {{.}}{{end}}; do \
         dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null | grep -q '^ii' || { echo "the OS bundle lacks $p, a package of its own" >&2; exit 1; }; done; \
-{{- range $n, $_ := .Packages}}
+{{- range $n, $_ := .Installed}}
     dpkg-query -W -f='${db:Status-Abbrev}' {{$n}} 2>/dev/null | grep -q '^ii' || { echo "host.packages.{{$n}}: not installed" >&2; exit 1; }; \
 {{- end}}
     for u in apt-daily.timer apt-daily-upgrade.timer motd-news.timer; do [ "$(readlink /etc/systemd/system/$u)" = /dev/null ] || { echo "$u is not masked" >&2; exit 1; }; done

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -881,6 +882,8 @@ type Host struct {
 	// Interfaces are the host's network interfaces by role, the role their name: the NICs on each
 	// side of the stack and the devices its services open.
 	Interfaces map[string]HostInterface `yaml:"interfaces"`
+	// Uplinks are the NIC roles the VM reaches the outside through, one at a time.
+	Uplinks *Uplinks `yaml:"uplinks"`
 	// KernelArgs are the kernel's command-line parameters the host boots with, by name.
 	KernelArgs map[string]HostValue `yaml:"kernel_args"`
 	// Sysctls are kernel settings beyond those a tune profile sets, by key.
@@ -888,6 +891,64 @@ type Host struct {
 	// Power is the CPUs' posture: performance (their full speed) or platform (the host's own, the
 	// default).
 	Power string `yaml:"power"`
+}
+
+// Uplinks are the VM's ways out, the first of Order that reaches Check carrying the traffic: NIC
+// roles NetworkManager configures, but the primary, which stays networkd's wherever it is listed.
+type Uplinks struct {
+	// Order are the roles, the preferred first.
+	Order []string `yaml:"order"`
+	// Check is the http URL each uplink is judged by; empty, UplinkCheck.
+	Check string `yaml:"check"`
+}
+
+// UplinkCheck is the URL an uplink is judged by when the project declares none: Canonical's, the
+// one Ubuntu's own NetworkManager check asks.
+const UplinkCheck = "http://connectivity-check.ubuntu.com/"
+
+// CheckURL is the URL the uplinks are judged by.
+func (u Uplinks) CheckURL() string { return cmp.Or(u.Check, UplinkCheck) }
+
+// ValidUplinkCheck refuses a check that is not a plain http URL: a captive portal answers in the
+// page's place, which https would show as an unreachable one. It goes into NetworkManager's
+// configuration and the OS bundle's build as it is, so it holds printable ASCII alone, without a
+// space, a quote or a backslash, and no user.
+func ValidUplinkCheck(raw string) error {
+	for _, c := range []byte(raw) {
+		if c <= ' ' || c > '~' || strings.IndexByte("'\"`\\", c) >= 0 {
+			return errors.New("a space, a quote, a backslash or a character beyond printable ASCII")
+		}
+	}
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil:
+		return errors.New("not a URL")
+	case u.Scheme != "http" || u.Hostname() == "":
+		return errors.New("an http:// URL with a host (over https, a captive portal looks like no network)")
+	case strings.Contains(u.Host, "["):
+		return errors.New("an uplink carries IPv4 alone: a name, or an IPv4 address")
+	case u.User != nil || u.Fragment != "":
+		return errors.New("a URL without a user or a fragment")
+	}
+	return nil
+}
+
+// PrimaryUplink is the primary NIC's role when it is one of host.uplinks; "" when it is not.
+func (h *Host) PrimaryUplink() string {
+	if h == nil || h.Uplinks == nil {
+		return ""
+	}
+	for _, role := range h.Uplinks.Order {
+		if h.Interfaces[role].Primary {
+			return role
+		}
+	}
+	return ""
+}
+
+// IsUplink reports whether role is one of host.uplinks.
+func (h *Host) IsUplink(role string) bool {
+	return h != nil && h.Uplinks != nil && slices.Contains(h.Uplinks.Order, role)
 }
 
 // HostInterface is one of host.interfaces: a NIC the host has (kind nic, the default), named by its

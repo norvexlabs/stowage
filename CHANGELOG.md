@@ -5,6 +5,20 @@ follow [SemVer](https://semver.org/).
 
 ## [0.74.0]
 
+### Added
+
+- `host.uplinks`: a VM with several ways out (`order`, NIC roles by preference; `check`, the page
+  that tells one works, Canonical's unless declared: the VM calls it through every uplink). The OS
+  bundle installs NetworkManager, which configures them by DHCP and moves the traffic to the first
+  that works; the primary NIC is ranked where the order lists it, or is the last resort, and a VM
+  with it unplugged boots by another uplink, 15 s later. What
+  leaves by an uplink is masqueraded, IPv4 alone.
+- `<short>-stow uplinks`: each uplink's state and the one in use, also in `status` (`uplinks` in
+  JSON, additive); `uplinks auto`, `uplinks prefer ROLE` and `uplinks force ROLE` change which comes
+  first, kept across reboots.
+- While the uplink in use is metered, `upgrade` and `backup run` to a destination are refused, unless
+  `--metered`, and the scheduled backup waits for another uplink.
+
 ### Changed
 
 - `lint` warns of a service mounting the host's D-Bus system bus socket (or `/run/dbus`): as
@@ -24,6 +38,11 @@ follow [SemVer](https://semver.org/).
 
 ### Fixed
 
+- `network set`, and any reload of the VM's network, no longer removes the routing rules
+  a service added itself: a VPN such as Tailscale lost its own until its restart. The fix comes
+  with the upgrade to a release built with this Stowage.
+- An OS bundle is built again when a Stowage upgrade changes the network files it writes for
+  `host.interfaces`; the image of an earlier ship was taken as it was.
 - `network set` no longer undoes a static change because another link holds the preferred default
   route.
 - The first boot names the primary NIC by the default route of a wired NIC alone, never a Wi-Fi

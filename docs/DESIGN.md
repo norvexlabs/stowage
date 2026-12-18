@@ -1506,6 +1506,38 @@ Rules:
   while a cable is out, and neither makes another link the one `network set` configures. The route
   table decides only where the seed named no NIC, or none has the name, among the wired links first
   and past the links of the release's other roles.
+  On a VM with uplinks (`host.uplinks`) NetworkManager owns each but the primary, and networkd the
+  primary: one owner per NIC, told apart by files of the image (`Unmanaged=yes` there,
+  `unmanaged-devices` here). NetworkManager 1.54 checks and ranks several uplinks by itself,
+  Wi-Fi and modems included, which networkd (v259) does not; the primary stays networkd's so that
+  its addressing, and the revert that keeps an operator in reach, are the same code on every VM.
+  So a primary among the uplinks is ranked by the host daemon, judging the same page by
+  NetworkManager's own rule: it rewrites the metric of the default route and of the address's subnet
+  (a longer prefix than another uplink's default route, whatever that one's rank) in the files it
+  renders, which networkd replaces in place, the address and the connections through it kept. The rank is never kept in a
+  window's closure: every apply reads it, so a revert armed before a change of rank does not undo
+  it. A mode (`uplinks prefer|force`) is metrics and autoconnect alone: changed copies of the
+  image's profiles, of the same UUID, under `/run`, which outrank the image's and go with a reboot,
+  rendered again by the boot from one record, written once the mode applied (a daemon stopped
+  midway finds what its record does not give, and renders the record's). `force` adds a default
+  route to nowhere before the primary's, networkd's so that no reload drops it: forced means no
+  traffic elsewhere, dead uplink included. `network-online.target`, which the stack's start follows, is
+  reached with any uplink: networkd's wait-online counts the links it configures alone, unless one is
+  named to it, so a drop-in names them (`--any -i`), after 15 s of its own wait, which goes on beside it, as the stack takes
+  the primary's MTU and may take its address. NetworkManager's wait-online stays masked: the target waits for every
+  such service, so it would add a wait and end none. No connection tracking is flushed on a change: the kernel
+  drops a masqueraded flow whose route moved to another link. An upgrade on a metered uplink is
+  refused, not queued: queued, it would reboot the VM at an hour nobody chose; a scheduled backup,
+  which disturbs nothing, is. A container
+  gets its DNS servers from Docker as it starts, and an uplink's own server is of no use once the VM
+  left it: on these VMs resolved also listens on a link-local address of `lo`, which Docker's
+  `daemon.json` gives every container. Of itself resolved (v259) asks one link's servers or another's, a
+  captive portal's included, and NetworkManager does not correct it: the host daemon gives the domain
+  `~.` to the link in use alone, unless a VPN's link has it. The host's own resolver file is resolved's
+  stub there, for the same answers. networkd is told to leave foreign rules alone on every
+  VM (`ManageForeignRoutingPolicyRules=no`): by default each reload, so each `network set`, removed the
+  rules a VPN of the stack had added. Not foreign routes: those on a VPN's device stay without it, and
+  a restarted networkd would take its own earlier routes for foreign ones and leave them beside new.
   The record carries a format version only when an older release would read it otherwise: IPv6 on
   without a static IPv6 address is written in the older format (no version, no `ipv6` key), which
   reads with IPv6 on — so a rollback keeps that override — and one of a later version does not read. Its keys are strictly
@@ -2245,7 +2277,8 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
 - **A tun role's device** — a role's name is a device's on the VM (its NICs are renamed to their
   roles), so it takes no `-`; a daemon that names its own tun device cannot be renamed, so the
   role names it (`device`) and keeps its own name in the spec's references and messages.
-- **Host records on the VM** — the VM's `/etc/hosts` serves the host and resolved; a container
+- **Host records on the VM** — the VM's `/etc/hosts` serves the host and resolved
+  (not on a VM with uplinks, whose resolved answers the containers); a container
   resolves through Docker's DNS, which reads the upstream servers and never that file, so the
   start gives the stack's containers the same records as `extra_hosts`, read from the file the
   seed writes at every boot.

@@ -20,7 +20,7 @@ sudo <short>-stow install [--channel C] [--set KEY=VALUE]… [--set-file KEY=PAT
           [--json]   # the run's result as one object, for a program (see "Exit status and --json on the VM")
 <short>-stow --version               # (-v) the release this OS carries and the Stowage that built it, as the Docker installer's
 <short>-stow describe [--json]        # what the release this OS carries offers, read with no install: the Docker installer's describe
-<short>-stow status [--json [--values]]   # --values: the recorded values (machine-interface.md), the operator's alone; this OS's release, the install's (and `not finished` while a first install's stack comes up or its provision hook runs, or after one failed — with why, and the `sudo <short>-stow install` that runs it again; `"installing": true` and `"install_failed": "<why>"` in JSON; `awaiting its data: made again by --secrets: …` while an install given `--secrets` awaits its data, with the way on (`backup config` with the old install's destination, then `restore OBJECT --unrecorded`; on a release without backups, the data loaded by hand, then `provision`), `"restore_awaited": true`; with it, in the `acme` or `dns-cloudflare` mode, `the front waits for the restore, which brings its certificates back …`, `"front_waits": true`; `"made_again": true` for an install made by `--secrets`; `not running` while a restore left the volumes half restored, `"volumes_split": true`), the channel, the stack's tuning profile and whose it is (`tune       network (operator)`, `"tune"` in JSON), the system Kairos booted (active, passive — the fallback —, recovery, also while it resets the disk, or live), the last failed boot (until a later boot is judged healthy), the disk, a byo install's certificate (`cert`: its names, end and days left, with a warning from 30 days before it; `"cert"` in JSON), a warning for each CA with a P-256 key the install holds or its front serves (`ca         warning: the TLS chain holds "<CA>", a CA with a P-256 key: …`; `"ca_warnings"` in JSON, the chain the front serves read again at most every 10 minutes; [installer](installer.md), "P-256 CAs"), a network warning (`network    warning: …`, `"network_warning"` in JSON: IPv6 on and no IPv6 default route for a minute or more, but on a link whose static `address6` has no `gateway6`), the services
+<short>-stow status [--json [--values]]   # --values: the recorded values (machine-interface.md), the operator's alone; this OS's release, the install's (and `not finished` while a first install's stack comes up or its provision hook runs, or after one failed — with why, and the `sudo <short>-stow install` that runs it again; `"installing": true` and `"install_failed": "<why>"` in JSON; `awaiting its data: made again by --secrets: …` while an install given `--secrets` awaits its data, with the way on (`backup config` with the old install's destination, then `restore OBJECT --unrecorded`; on a release without backups, the data loaded by hand, then `provision`), `"restore_awaited": true`; with it, in the `acme` or `dns-cloudflare` mode, `the front waits for the restore, which brings its certificates back …`, `"front_waits": true`; `"made_again": true` for an install made by `--secrets`; `not running` while a restore left the volumes half restored, `"volumes_split": true`), the channel, the stack's tuning profile and whose it is (`tune       network (operator)`, `"tune"` in JSON), the system Kairos booted (active, passive — the fallback —, recovery, also while it resets the disk, or live), the last failed boot (until a later boot is judged healthy), the disk, a byo install's certificate (`cert`: its names, end and days left, with a warning from 30 days before it; `"cert"` in JSON), a warning for each CA with a P-256 key the install holds or its front serves (`ca         warning: the TLS chain holds "<CA>", a CA with a P-256 key: …`; `"ca_warnings"` in JSON, the chain the front serves read again at most every 10 minutes; [installer](installer.md), "P-256 CAs"), a network warning (`network    warning: …`, `"network_warning"` in JSON: IPv6 on and no IPv6 default route for a minute or more, but on a link whose static `address6` has no `gateway6`), on a release with `host.uplinks` the uplink in use and the mode (`uplink     lte (metered: upgrades, and backups to a destination, wait); mode auto`, `"uplinks"` in JSON, as `uplinks --json` gives it), the services
 <short>-stow health [--json]          # ready, or fails saying why: the health gate's check, once
 <short>-stow events [--after N] [--follow|-f] [--json]   # the event journal: jobs, reboots, boots and the health gate's verdicts, the first install; --follow waits for more until interrupted, through daemon restarts
 <short>-stow ps [--json]              # the stack's services, state and health, then `down: <service> <why>` for each service down (as on Docker's `status`; the VM's `status` ends with the same); `--json`: each with `exit_code`, and when set (each absent when false, 0 or empty) `id`, `oom_killed`, `mem_limit_bytes` and `restarts` (these three from docker inspect)
@@ -29,7 +29,7 @@ sudo <short>-stow install [--channel C] [--set KEY=VALUE]… [--set-file KEY=PAT
 <short>-stow restart|stop|start SERVICE
 <short>-stow provision [--set KEY=VALUE]…   # the provision hook again; --set as on Docker (an input only it reads, or a value it returned or declares it returns; empty forgets it); on a release without a hook, only the end of an install made again's wait for its data (no --set)
 <short>-stow updates [--channel C] [--version V] [--json]
-<short>-stow upgrade [--channel C] [--version V] [--set KEY=VALUE] [--set-file KEY=PATH] [--answers FILE] [--yes] [--no-reboot] [--skip-backup] [--dry-run] [--unordered] [--accessible] [--json]   # ends at the reboot it schedules: status and events after it tell how it went
+<short>-stow upgrade [--channel C] [--version V] [--set KEY=VALUE] [--set-file KEY=PATH] [--answers FILE] [--yes] [--no-reboot] [--skip-backup] [--metered] [--dry-run] [--unordered] [--accessible] [--json]   # ends at the reboot it schedules: status and events after it tell how it went
 <short>-stow rollback [--yes] [--dry-run] [--accessible] [--json]   # reboot into the passive system: back to the release the last upgrade replaced; ends at that reboot
 <short>-stow reset-db [--yes] [--no-provision] [--accessible]   # wipe the data, start again as first installed
           [--new-baseline [--channel C] [--version V [--unordered]] [--set KEY=VALUE] [--set-file KEY=PATH] [--answers FILE]]   # instead: a later release at another schema baseline, its OS written and booted, that boot wiping the data and given the inputs that release adds
@@ -51,12 +51,14 @@ sudo <short>-stow install [--channel C] [--set KEY=VALUE]… [--set-file KEY=PAT
 <short>-stow ssh-allow [--json]        # the sources SSH accepts, what set them, a change awaiting confirmation
 <short>-stow ssh-allow set CIDR[,CIDR…]… [--revert-secs N] [--json]   # replace them; the seed's are the first boot's alone from then on
 <short>-stow ssh-allow confirm|revert [--json]   # keep the change awaiting confirmation (over a new SSH connection: `ssh -S none`), or undo it now
+<short>-stow uplinks [--json]          # on a release with host.uplinks: each way out, its state, the one in use, and the mode
+<short>-stow uplinks auto | prefer ROLE | force ROLE [--json]   # the order declared; ROLE first while it works; ROLE alone, working or not
 sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none] [--address A/P]   # a NIC the release names, from the next boot
 <short>-stow backup config [--json] [--destination REMOTE:PATH] [--rclone-config FILE|-] [--recipient age1…]…
           [--retention-days N] [--schedule CALENDAR] [--profile P] [--remove]   # show, change or drop the backup settings
           [--keep-local N]   # instead of a destination: keep the profile's N latest backups on the host
           [--lock | --unlock]   # the app socket may (not) change the settings
-<short>-stow backup run [--profile P] [--if-configured]   # back up now, and wait for it
+<short>-stow backup run [--profile P] [--if-configured] [--metered]   # back up now, and wait for it
 <short>-stow backup run --output FILE|- [--recipient age1…]… [--profile P] [--json]   # back up now and stream it out as one archive, no settings needed
 <short>-stow backup export OBJECT -o FILE|- [--json]   # stream a backup kept on the host out as one archive
 <short>-stow backup status|list [--json]   # the settings, the next and the last backup; the destination's backups and those kept on the host
@@ -1157,6 +1159,63 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   another NIC's revert kept); `network` shows a secondary's on its role's line (`as its
   override's record does not read: <why>`; `error` in `--json`). A record of a role the
   release no longer names is kept and not read.
+- **Several uplinks** (`host.uplinks`, [spec](spec.md)): `uplinks` shows each way out, in the order
+  declared, the primary last when it is none of them (`(last resort)`), with its state — `online`
+  (it reaches the check), `no-internet` (up, but it does not), `up` (the last resort, which is not
+  checked), `connecting`, `down` (no cable or no address), `off` (another is forced), `absent` (no
+  NIC is named so) —, whether it is metered, and its addresses; then the one in use. The IPv4
+  default routes' metrics rank them: 100, 200, … by position, 20000 more for one that does not
+  reach the check, 30000 for the last resort; an uplink's own subnet ranks with it, so two on the
+  same network do not take each other's traffic. NetworkManager checks its uplinks every 30 s; the
+  host daemon checks a primary listed in the order itself, through its link alone, by the same
+  rule: two failed checks in a row, 5 s apart, put it after the uplinks that work, two good ones
+  give its place back, each logged, its address kept. A NIC that loses its cable is left at once. A
+  connection open through an uplink that is left is cut: the VM's own, and those it forwards,
+  which are masqueraded, start again by the next one.
+  - The primary may be unplugged: a boot waits 15 s for its network, then starts the stack as soon as
+    any uplink has an address (without one, after systemd's 2 minutes). With IPv6 on, which is the
+    primary's alone, the boot also waits a minute for its IPv6 route.
+  - DNS follows the uplink in use within seconds, the VM's and the containers', which ask the VM's own
+    resolver: the daemon has it ask that uplink's servers, unless a VPN's link takes every name, as
+    Tailscale's DNS does. The VM's own name is the network's servers' to answer.
+  - A VM made by an early release may not record its primary's network: that primary is not ranked
+    (the log says so, and it stays after the uplinks that work or, with a static address, before
+    them), and `prefer` and `force` are refused, until `network set` gives it one.
+  - `uplinks auto` (the default) follows the order; `uplinks prefer ROLE` puts ROLE first while it
+    reaches the check (metric 50), then the others; `uplinks force ROLE` uses ROLE alone, **even
+    while it reaches nothing**, until `uplinks auto` or `prefer`: every other uplink is
+    disconnected, and a default route to nowhere (metric 25000) keeps traffic off the primary, whose
+    address stays and answers on its own link. Force an uplink only with another way in: a client
+    beyond the primary's link no longer gets an answer through it. ROLE is one of the order (400
+    otherwise). The mode applies at once, with no window to confirm it in, and is kept across
+    reboots and upgrades in `/usr/local/<name>/uplinks.yaml` (no file: `auto`); one that cannot be
+    applied leaves the mode before it (500, `…: the uplinks run in <mode> again`), and
+    `prefer` and `force` are refused (409) while a network change of the primary awaits confirmation. A record that does
+    not read, or names a role the running release has no uplink for, is `auto`, said in the log, and
+    kept.
+  - **A metered uplink in use** (NetworkManager's word, which takes it from the network: a phone's
+    hotspot says so) makes the large transfers wait. `upgrade`, its dry run too, and `backup run` to
+    a destination are refused before anything is transferred (409, exit 3: `the uplink in use, lte,
+    is metered: the upgrade waits for one that is not`), and `--metered` (the operator's alone, the
+    app socket answers 403) runs them all the same. The scheduled backup waits instead: `status` and
+    `uplinks` say so (`"backup_waits": true`, the mark `/usr/local/<name>/backup-waits`), and it runs
+    once an uplink that is not metered is in use. Backups kept on the host (`keep_local`) and
+    `backup run --output` never wait, nor does a boot, which pulls the images its release needs. A
+    state that cannot be read makes nothing wait (logged).
+  - While an uplink is in use, what the VM answers to a client beyond the primary's link leaves by
+    the uplink: reach the VM from its own LAN, or over a VPN it runs. IPv6 is the primary's alone,
+    whatever the mode.
+  - `network set --role` refuses an uplink (400): its addressing is NetworkManager's. The stack's
+    networks keep the primary's MTU, whichever uplink is in use.
+  - The daemon's API: `GET /v1/uplinks`; `POST /v1/uplinks` with `{"mode": "auto"|"prefer"|"force",
+    "role": …}` (both sockets); 409 on a release without `host.uplinks`.
+- **A VPN the stack runs on the VM's only NIC** (Tailscale, for one): no `uplinks` are needed. Declare
+  the NIC and the VPN's device, and forward one to the other: `interfaces: { wan: { primary: true,
+  reason: … }, ts: { kind: tun, device: tailscale0, forward: [wan], reason: … } }`. What the VPN's
+  clients send out leaves by `wan`; its masquerade is the VPN's own, or the service's `nftables`
+  table. The routing rules and routes a service adds itself (Tailscale's rules 5210 to 5270 and its
+  table 52) stay through a `network set` and a restart of the VM's network service
+  (`/usr/lib/systemd/networkd.conf.d/50-<name>.conf`).
 - `ssh-allow` shows the sources SSH accepts (each a CIDR; `0.0.0.0/0, ::/0` is every source),
   what set them (`set by     ssh-allow set`, `the cloud-config (vm create --ssh-allow)`, or `the
   image` (`0.0.0.0/0, ::/0`; with no rule file, `sources    none: <file> is absent: no rule lets SSH in`, `[]` in JSON); `"from": "set" | "cloud-config" | "image" | "unknown"` in JSON), and a change awaiting
@@ -1471,6 +1530,8 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   `the backups are kept on the host (keep_local): there is no destination to verify`). A release whose spec has no `pg-age-rclone` backup refuses every
   `backup` verb (409), but the timer's run. `backup status` shows a backup running, the one an
   `upgrade` takes first included.
+- On a release with `host.uplinks`, `upgrade` and a backup to a destination wait while the uplink in
+  use is metered, unless `--metered` (see "Several uplinks" above).
 - `upgrade` takes a backup first, in its job, when settings exist (`--skip-backup`: none) with the
   settings' profile — kept on the host with `keep_local` settings, where it stays until pulled;
   a backup that fails is logged and the upgrade goes on (the boot still dumps

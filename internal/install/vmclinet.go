@@ -24,7 +24,7 @@ func netBootCommand(r *Release, dir *string, stderr io.Writer) *cobra.Command {
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			roles, _ := secondaryNICs(r.Spec)
-			return NetBoot(r.Spec.Name, r.Ctl(), *dir, roles, stderr)
+			return NetBoot(r.Spec.Name, r.Ctl(), *dir, roles, r.Spec.Host, stderr)
 		},
 	}
 	return cmd
@@ -47,7 +47,7 @@ func netAttachCommand(r *Release, dir *string, stdout io.Writer) *cobra.Command 
 	f := cmd.Flags()
 	f.StringVar(&a.Role, "role", "", "the NIC's role (host.interfaces), a secondary one")
 	f.StringVar(&a.MAC, "mac", "", "the NIC's MAC address")
-	f.StringVar(&a.Mode, "mode", IfaceNone, "dhcp, static or none (the link up, no address)")
+	f.StringVar(&a.Mode, "mode", IfaceNone, "dhcp, static or none (the link up, no address); an uplink (host.uplinks) takes none: NetworkManager addresses it")
 	f.StringVar(&a.Address, "address", "", "static: the IPv4 address with its prefix (192.0.2.10/24)")
 	_ = cmd.MarkFlagRequired("role")
 	_ = cmd.MarkFlagRequired("mac")

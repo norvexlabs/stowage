@@ -1,0 +1,20 @@
+{
+  "message": "message",
+  "mode": "mode",
+  "role": "role",
+  "active": "active",
+  "metered": true,
+  "uplinks": [
+    {
+      "role": "role",
+      "state": "state",
+      "metered": true,
+      "addresses": [
+        "addresses"
+      ],
+      "last_resort": true
+    }
+  ],
+  "backup_waits": true,
+  "error": "error"
+}

@@ -32,6 +32,9 @@ type System struct {
 	Owned bool
 	// Profile is the rules' profile; "" is the one the last apply recorded, else Default.
 	Profile Profile
+	// Link is the interface whose MTU the engine's networks take, whichever holds the default route
+	// (a VM with uplinks: its primary NIC); "", or one that is not there, is the default route's.
+	Link string
 	// Modules are the kernel modules the project declares, by name, which Inspect judges.
 	Modules []Module
 	// Packages are the distribution packages the project declares, by name, which Inspect judges.
@@ -387,8 +390,15 @@ func (s System) DefaultRoute() string {
 	return ""
 }
 
-// MTU is the default route's interface's MTU; 0 when unknown.
+// MTU is the MTU of Link, else of the default route's interface; 0 when unknown.
 func (s System) MTU() int {
+	if s.Link != "" {
+		if v, ok := s.read(filepath.Join("sys/class/net", s.Link, "mtu")); ok {
+			if n, err := strconv.Atoi(v); err == nil {
+				return n
+			}
+		}
+	}
 	dev := s.DefaultRoute()
 	if dev == "" {
 		return 0

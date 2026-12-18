@@ -444,7 +444,7 @@ func vmCommand(r *Release, self string, stdout, stderr io.Writer, terminal func(
 		root.AddCommand(k)
 	}
 	var channel, version string
-	var yes, noReboot, skipBackup, dryRun, unordered bool
+	var yes, noReboot, skipBackup, metered, dryRun, unordered bool
 	updates := &cobra.Command{
 		Use:   "updates",
 		Short: "The release an upgrade would install: the channel's latest, or --version's",
@@ -521,7 +521,7 @@ func vmCommand(r *Release, self string, stdout, stderr io.Writer, terminal func(
 					"an upgrade to %s takes no input: its boot takes none an upgrade gives (published by a Stowage before %s, or one it does not record)", u.Target, stagedInputsSince)
 			}
 			reboot := !noReboot
-			req := UpgradeRequest{Channel: channel, Version: version, Confirm: &u.Target, Reboot: &reboot, SkipBackup: skipBackup, Unordered: unordered, Inputs: inputs}
+			req := UpgradeRequest{Channel: channel, Version: version, Confirm: &u.Target, Reboot: &reboot, SkipBackup: skipBackup, Metered: metered, Unordered: unordered, Inputs: inputs}
 			// The daemon downloads the release's installer whole before it answers, when updates says
 			// it checks it.
 			checking := func() {
@@ -585,6 +585,7 @@ func vmCommand(r *Release, self string, stdout, stderr io.Writer, terminal func(
 	uf.BoolVarP(&yes, "yes", "y", false, "upgrade without asking")
 	uf.BoolVar(&noReboot, "no-reboot", false, "write the new OS but do not reboot (the next boot runs it)")
 	uf.BoolVar(&skipBackup, "skip-backup", false, "no backup first, though one is configured")
+	uf.BoolVar(&metered, "metered", false, "upgrade though the uplink in use is metered (host.uplinks), which the upgrade otherwise waits out")
 	uf.BoolVar(&dryRun, "dry-run", false, "run every check the upgrade runs, ask nothing, change nothing")
 	uf.BoolVar(&unordered, "unordered", false, "with --version under a `command` version scheme, which the VM cannot run: upgrade to that version, its order checked by you")
 	uf.BoolVar(&accessible, "accessible", false, "confirm with a plain line prompt")
@@ -760,7 +761,7 @@ func vmCommand(r *Release, self string, stdout, stderr io.Writer, terminal func(
 		return out.Value, err
 	}))
 	netCmd := networkCommand(c, name, stdout)
-	root.AddCommand(sshAllowCommand(c, stdout, stderr))
+	root.AddCommand(sshAllowCommand(c, stdout, stderr), uplinksCommand(c, stdout))
 	netAttach := netAttachCommand(r, &o.Dir, stdout)
 	dirFlag(netAttach)
 	netCmd.AddCommand(netAttach)
@@ -1159,6 +1160,12 @@ func (c *hostClient) status(ctx context.Context, asJSON, values bool) error {
 	}
 	if st.NetworkWarning != "" {
 		pr.Field(10, "network", pr.Warn("warning:")+" "+st.NetworkWarning)
+	}
+	if u := st.Uplinks; u != nil {
+		pr.Field(10, "uplink", uplinkInUse(*u)+"; mode "+u.UplinkMode.String())
+		if u.BackupWaits {
+			fmt.Fprintln(c.out, "           the scheduled backup waits for an uplink that is not metered")
+		}
 	}
 	if st.RebootPending {
 		pr.Field(10, "reboot", "scheduled")

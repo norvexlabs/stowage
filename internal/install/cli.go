@@ -1437,7 +1437,7 @@ func machineFlags(f *pflag.FlagSet, c *VMCreate, s *spec.Spec, seed bool) {
 	f.StringArrayVar(&c.Hosts, "add-host", nil, fmt.Sprintf("a host record, NAME=IP (repeatable, at most %d): the VM and its stack's containers resolve NAME to IP", maxHosts))
 	f.StringSliceVar(&c.SSHAllow, "ssh-allow", nil, "the sources SSH accepts, CIDR (repeatable, or comma-separated; default: every source)")
 	f.StringVar(&c.Timezone, "timezone", "", "the VM's time zone, an IANA name such as Europe/Paris (default UTC)")
-	f.StringArrayVar(&c.Interfaces, "interface", nil, "a NIC the release names (host.interfaces), ROLE=SPEC (repeatable): a secondary's dhcp, static,address=A/P or none (the default), then mac= (default: generated on a hypervisor; a server's own on metal) and attach= (the hypervisor's network or bridge; default the primary's)")
+	f.StringArrayVar(&c.Interfaces, "interface", nil, "a NIC the release names (host.interfaces), ROLE=SPEC (repeatable): a secondary's dhcp, static,address=A/P or none (the default; an uplink of host.uplinks takes none of them), then mac= (default: generated on a hypervisor; a server's own on metal) and attach= (the hypervisor's network or bridge; default the primary's)")
 	f.StringVar(&c.Device, "device", "", "metal, metal-ipxe: the disk the OS installs on, wiped — a path under /dev/ (a /dev/disk/by-id/ one names it whatever the boot order), or auto (the largest disk)"+device)
 	f.StringVar(&c.BaseURL, "base-url", "", "metal-ipxe: the https URL the machine reads its boot script, the release's kernel, initrd and root filesystem and its cloud-config from"+baseURL)
 }

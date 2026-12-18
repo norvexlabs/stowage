@@ -30,6 +30,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 
+	"github.com/norvexlabs/stowage/internal/kairos"
 	"github.com/norvexlabs/stowage/internal/lint"
 	"github.com/norvexlabs/stowage/internal/payload"
 	"github.com/norvexlabs/stowage/internal/registry"
@@ -53,8 +54,8 @@ import (
 //	                                     output cut at maxExecOutput (operator only)
 //	POST /v1/provision                   {set}: the provision hook again, set recorded first
 //	GET  /v1/updates                     ?channel=C&version=V: the release an upgrade would install
-//	POST /v1/upgrade                     {channel, version, confirm, reboot, skip_backup, dry_run,
-//	                                     unordered}: an upgrade job (202, JobStarted), a backup first
+//	POST /v1/upgrade                     {channel, version, confirm, reboot, skip_backup, metered,
+//	                                     dry_run, unordered}: an upgrade job (202, JobStarted), a backup first
 //	                                     when one is configured; dry_run: every check before the job,
 //	                                     no job (200, UpgradePlan); unordered: version under a `command`
 //	                                     scheme, refused without it (unorderedTo)
@@ -68,6 +69,7 @@ import (
 //	                                     up to S seconds for one (hostdevents.go)
 //	POST /v1/reboot, /v1/shutdown        {drain_secs}: after the drain (202)
 //	GET, POST /v1/network, POST /v1/network/{confirm,revert,reset}: the network override (hostdnet.go)
+//	GET, POST /v1/uplinks: the VM's ways out and the mode that ranks them (hostduplinks.go)
 //	/v1/backup, /v1/backup/{config,status,list,verify}: the backups (hostdbackup.go)
 //	/v1/backup/export, /v1/restore/input: a backup pulled over SSH, one given back (hostdpull.go)
 //	/v1/secrets/{export,rotate,set,show}, /v1/restore: the install's secrets and a backup's restore (hostdsecrets.go)
@@ -108,6 +110,8 @@ type Hostd struct {
 	// Networkd is networkd's directory, where the network override is rendered; empty is
 	// /etc/systemd/network. Issue is the console banner's directory; empty is /etc/issue.d.
 	Networkd, Issue string
+	// RunNM is where the profiles the uplinks' mode changes are rendered; empty is nmRunDir.
+	RunNM string
 	// RunNetworkd is where the secondary NICs' overrides are rendered; empty is
 	// /run/systemd/network.
 	RunNetworkd string
@@ -129,6 +133,8 @@ type Hostd struct {
 	Statfs func(dir string) *Disk
 	// Solicit sends a router solicitation on a link; nil is sendRouterSolicitation. Tests set it.
 	Solicit func(iface string) error
+	// CheckUplink asks for a page through a link; nil is checkUplink's own. Tests set it.
+	CheckUplink func(ctx context.Context, iface, url string) error
 	// Docker: the daemon of a Docker install, run in the installer's process (dockerhost.go): no
 	// boot, no health gate, no banner; its units the installer's own; DiskDir the Docker engine's
 	// data, whose filesystem the disk-pressure watch reads.
@@ -232,6 +238,10 @@ type Hostd struct {
 	// (route6Watch).
 	route6Mu   sync.Mutex
 	route6Warn string
+	// primaryDown: the primary NIC, one of the uplinks, does not reach the check (uplinkWatch).
+	primaryDown atomic.Bool
+	// uplinkMode is the mode the uplinks run in (mode); nil is auto.
+	uplinkMode atomic.Pointer[kairos.UplinkMode]
 	// tokenMu guards token, the app socket's token as .env held it when tokenFile described it
 	// (appToken).
 	tokenMu   sync.Mutex
@@ -407,6 +417,8 @@ type Status struct {
 	// NetworkWarning: IPv6 is on and the primary link has had no IPv6 default route for a minute
 	// or more; the daemon solicits the routers until one answers.
 	NetworkWarning string `json:"network_warning,omitempty"`
+	// Uplinks are the VM's ways out, on a release with host.uplinks (GET /v1/uplinks).
+	Uplinks *Uplinks `json:"uplinks,omitempty"`
 }
 
 // BootJudged is the health gate's verdict on a boot, as its boot.judged entry records it.
@@ -502,6 +514,8 @@ type UpgradeRequest struct {
 	Reboot *bool `json:"reboot,omitempty"`
 	// SkipBackup: no backup first, though one is configured.
 	SkipBackup bool `json:"skip_backup,omitempty"`
+	// Metered runs the upgrade though the uplink in use is metered: the operator's alone.
+	Metered bool `json:"metered,omitempty"`
 	// DryRun runs every check before the job and answers the UpgradePlan: no job, nothing written.
 	DryRun bool `json:"dry_run,omitempty"`
 	// Unordered, with Version, takes a version a `command` scheme would order, which the daemon
@@ -644,6 +658,9 @@ func (h *Hostd) Serve(ctx context.Context, path string) error {
 	}()
 	if !h.Docker {
 		go h.route6Watch(wctx)
+		go h.uplinkWatch(wctx)
+		go h.backupWaitWatch(wctx)
+		go h.resolverWatch(wctx)
 	}
 	// One server failing stops the others: the daemon is restarted whole.
 	var first error
@@ -816,6 +833,8 @@ func (h *Hostd) routes(app bool) http.Handler {
 	both("POST /v1/network/reset", h.resetNetwork)
 	both("POST /v1/nftables/{table}/sets/{set}", h.setElements)
 	// Who may log in is the operator's to change: the app reads it alone.
+	both("GET /v1/uplinks", h.uplinks)
+	both("POST /v1/uplinks", h.setUplinks)
 	both("GET /v1/ssh-allow", h.sshAllow)
 	operator("POST /v1/ssh-allow", h.setSSHAllow)
 	operator("POST /v1/ssh-allow/confirm", h.confirmSSHAllow)
@@ -1172,6 +1191,10 @@ func (h *Hostd) status(w http.ResponseWriter, r *http.Request) {
 		st.BootJudged = judgedOf(judged)
 	}
 	st.NetworkWarning = h.route6Warning()
+	if h.hasUplinks() {
+		u := h.uplinksNow(r.Context())
+		st.Uplinks = &u
+	}
 	h.mu.Lock()
 	st.RebootPending = h.rebooting
 	// Read with the job: a restore running holds the mark from its database's swap to its last
@@ -2420,6 +2443,10 @@ func (h *Hostd) upgrade(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, fail(http.StatusForbidden, "skip_backup is the operator's: upgrade --skip-backup over SSH"))
 		return
 	}
+	if req.Metered && fromApp(r) {
+		replyErr(w, meteredOperators("upgrade"))
+		return
+	}
 	// unordered is the operator vouching that the version named comes after the installed one.
 	if req.Unordered && req.Version == "" {
 		replyErr(w, failAs(http.StatusBadRequest, unorderedAlone("upgrade")))
@@ -2444,6 +2471,13 @@ func (h *Hostd) upgrade(w http.ResponseWriter, r *http.Request) {
 	if err := h.judged(r.Context()); err != nil {
 		replyErr(w, err)
 		return
+	}
+	// Before anything is downloaded, the target's installer included.
+	if !req.Metered {
+		if err := h.notMetered(r.Context(), "upgrade", "upgrade"); err != nil {
+			replyErr(w, err)
+			return
+		}
 	}
 	// An operator's first install running (it holds the lock before it writes .env): the reboot
 	// would cut it.

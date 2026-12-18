@@ -129,6 +129,9 @@ func AttachNIC(r *Release, dir string, a NetAttach, out io.Writer) error {
 		return fmt.Errorf("--mac %q is not a unicast MAC address (02:00:00:00:00:01)", a.MAC)
 	}
 	nic := attachedNIC{Role: a.Role, MAC: mac, Mode: cmp.Or(a.Mode, IfaceNone)}
+	if r.Spec.Host.IsUplink(a.Role) && (nic.Mode != IfaceNone || a.Address != "") {
+		return fmt.Errorf("--role %s: an uplink (host.uplinks), which NetworkManager addresses by DHCP: leave --mode and --address out", a.Role)
+	}
 	switch nic.Mode {
 	case IfaceDHCP, IfaceNone:
 		if a.Address != "" {

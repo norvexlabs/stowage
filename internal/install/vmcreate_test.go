@@ -1289,6 +1289,17 @@ func TestMachineInterfacesFromTheFlags(t *testing.T) {
 			t.Errorf("%v on %s: %v, want %q", c.given, c.plat, err, c.want)
 		}
 	}
+	// An uplink is NetworkManager's to address; the primary, listed or not, is --network's.
+	up := &spec.Spec{Name: "atlas", Host: &spec.Host{Interfaces: map[string]spec.HostInterface{"uplink": {Primary: true}, "lte": {}}, Uplinks: &spec.Uplinks{Order: []string{"uplink", "lte"}}}}
+	got, err = machineInterfaces(up, []string{"lte=mac=02:00:00:00:00:0c,attach=br1"}, plat("truenas"))
+	if err != nil || len(got) != 2 || !got[0].Uplink || got[0].MAC != "02:00:00:00:00:0c" || got[0].Attach != "br1" || got[0].Mode != IfaceNone || got[1].Uplink {
+		t.Errorf("an uplink: %+v %v", got, err)
+	}
+	for _, g := range []string{"lte=dhcp", "lte=none,attach=br1", "lte=static,address=192.0.2.9/24", "lte=mac=02:00:00:00:00:0c,address=192.0.2.9/24"} {
+		if _, err := machineInterfaces(up, []string{g}, plat("truenas")); err == nil || !strings.Contains(err.Error(), "lte is an uplink (host.uplinks)") {
+			t.Errorf("%s: %v", g, err)
+		}
+	}
 	// An optional NIC: made only when --interface names it, so a cloud takes the release without it.
 	opt := &spec.Spec{Name: "atlas", Host: &spec.Host{Interfaces: map[string]spec.HostInterface{"uplink": {Primary: true}, "lan": {Optional: true}}}}
 	if got, err := machineInterfaces(opt, nil, plat("truenas")); err != nil || len(got) != 1 || got[0].Role != "uplink" || got[0].MAC != "" {

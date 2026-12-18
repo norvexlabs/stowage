@@ -474,7 +474,9 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   `dhcp` (an address, never the default route, the DNS servers nor the host's name: `UseGateway=no`,
   `UseRoutes=no`, `UseDNS=no`, `SendHostname=no`), `static,address=A/P` (an IPv4 address with its
   prefix), or `none` (the default: the link up, no address), then `mac=` (a unicast MAC) and, on a
-  hypervisor, `attach=` (the platform's network or bridge, default the primary's); an `optional`
+  hypervisor, `attach=` (the platform's network or bridge, default the primary's); an uplink
+  (`host.uplinks`) but the primary takes `mac=` and `attach=` alone, NetworkManager giving it its
+  address by DHCP, and `network attach` takes its `--mac` alone; an `optional`
   role's NIC is made only when `--interface` names it (`--interface <role>=none` for the default
   addressing), else the machine has none and no MAC is drawn for it; no NIC waits
   for the boot (`RequiredForOnline=no`). Once the system runs, a NIC no role names — one added
@@ -620,7 +622,8 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   whose last label is not all digits, IP an address without a zone (an IPv6 one with `--ipv6`
   or `--stack-ipv6` alone), the same record twice refused (`--add-host "<flag>": …`); every boot writes them to
   `/etc/<name>/hosts` (`IP NAME` lines) and into the VM's `/etc/hosts`, each line marked `#
-  <name>: vm create --add-host` and replacing those an earlier boot added (resolved answers them),
+  <name>: vm create --add-host` and replacing those an earlier boot added (resolved answers them, but on a release with
+  `host.uplinks`, whose resolver serves the containers what the network's servers say),
   and each start gives them to every service of the stack as `extra_hosts` (in
   `stowage-content.yaml`; not a service in another's namespace or of `network_mode: none`), and
   to those Stowage runs on demand (the provision hook, a command provider), as a container

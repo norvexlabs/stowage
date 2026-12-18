@@ -203,6 +203,56 @@ type netFiles struct {
 	matchErr            error
 	// install is the file the cloud-config records the install's network in.
 	install string
+	// rank is the primary's IPv4 default route's among the uplinks' (host.uplinks,
+	// kairos.RankPrimary); networkd's own without any.
+	rank kairos.PrimaryRank
+}
+
+// lastResort is the path and the content of the file that takes the cloud-config's place on a VM
+// with uplinks (kairos.LastResortUnit); no content when it has none, or when which NIC is the
+// primary or what the install set is not known (the first boot's, before the cloud-config's stage
+// wrote its record): the cloud-config's own file then applies.
+//
+// The cloud-config writes its record after the boot's step, into an /etc no boot keeps: the boot
+// reads the copy the daemon kept (keepInstall).
+func (f netFiles) lastResort() (file, content string, err error) {
+	file = filepath.Join(f.run, kairos.LastResortUnit(f.name))
+	if f.rank.Metric == 0 || f.matchErr != nil {
+		return file, "", nil
+	}
+	c, err := f.readInstall()
+	if c == nil {
+		kept, kerr := readNetRecord(installCopy(f.dir))
+		if c = kept; c == nil {
+			return file, "", errors.Join(err, kerr)
+		}
+	}
+	return file, fmt.Sprintf("# %s's primary NIC as its cloud-config set it (%s), its default route ranked among the uplinks' (host.uplinks); rendered at every boot.\n", f.name, f.install) +
+		"[Match]\n" + f.match + "\n\n" + networkSectionsAt(*c, f.rank.Metric) + f.unreachable(), nil
+}
+
+// unreachable is the networkd section of the default route to nowhere a VM forced onto another
+// uplink has before the primary's.
+func (f netFiles) unreachable() string {
+	if !f.rank.Unreachable {
+		return ""
+	}
+	return fmt.Sprintf("\n[Route]\nType=unreachable\nDestination=0.0.0.0/0\nMetric=%d\n", kairos.UnreachableMetric)
+}
+
+// renderLastResort writes lastResort's file, or removes it when it has no content.
+func (f netFiles) renderLastResort() error {
+	file, content, err := f.lastResort()
+	if content == "" {
+		if rerr := os.Remove(file); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			err = errors.Join(err, rerr)
+		}
+		return err
+	}
+	if err := os.MkdirAll(f.run, 0o755); err != nil {
+		return err
+	}
+	return writeAtomic(file, strings.NewReader(content), 0o644, nil)
 }
 
 // forRole are the files of role's override (empty: the primary's).
@@ -289,7 +339,7 @@ func (f netFiles) overrideUnit() string {
 // unit is the override's networkd file for a valid c.
 func (f netFiles) unit(c NetConfig) string {
 	if f.role == "" {
-		return renderNetwork(f.name, f.ctl, f.match, c)
+		return renderNetwork(f.name, f.ctl, f.match, c, f.rank.Metric) + f.unreachable()
 	}
 	return fmt.Sprintf("# %s's network override of %s, rendered from %s at every boot: `%s network set --role %s` changes it.\n", f.name, f.role, RoleNetworkFile(VMDir(f.name), f.role), f.ctl, f.role) +
 		"[Match]\n" + f.match + "\n\n" + secondarySections(MachineInterface{Role: f.role, Mode: c.Mode, Address: c.Address})
@@ -305,6 +355,7 @@ func staticUnit(name string) string { return kairos.PrimaryUnits(name)[1] }
 func (h *Hostd) netFiles() netFiles {
 	roles, _ := secondaryNICs(h.R.Spec)
 	f := newNetFiles(h.R.Spec.Name, h.R.Ctl(), h.O.Dir, h.Networkd, h.RunNetworkd, h.Issue, roles)
+	f.rank = h.primaryRank()
 	f.install = cmp.Or(h.InstallNet, f.install)
 	return f
 }
@@ -334,8 +385,33 @@ func newNetFiles(name, ctl, dir, networkd, run, issue string, roles []string) ne
 // YAML fields may only be added, never renamed or dropped. A record that does not read is an
 // error the caller reports beside an answer without it — never a network the install did not
 // set.
-func (f netFiles) readInstall() (*NetConfig, error) {
+func (f netFiles) readInstall() (*NetConfig, error) { return readNetRecord(f.install) }
+
+// installCopy is the copy, in the install dir dir, of the network the cloud-config records at each
+// boot, on a VM with uplinks.
+func installCopy(dir string) string { return filepath.Join(dir, "install-network.yaml") }
+
+// keepInstall copies the cloud-config's record for the next boot (lastResort); one that does not
+// read leaves the copy before it. It runs once the cloud-config's stage has.
+func (f netFiles) keepInstall() error {
+	if c, err := f.readInstall(); err != nil {
+		return err
+	} else if c == nil {
+		return fmt.Errorf("%s is absent, as the cloud-config of an early release leaves it: `%s network set` gives the primary NIC a network whose route is ranked", f.install, f.ctl)
+	}
 	raw, err := os.ReadFile(f.install)
+	if err != nil {
+		return err
+	}
+	if old, _ := os.ReadFile(installCopy(f.dir)); bytes.Equal(old, raw) {
+		return nil
+	}
+	return writePrivate(installCopy(f.dir), raw)
+}
+
+// readNetRecord reads a record of the network `vm create` gave; nil when there is none.
+func readNetRecord(file string) (*NetConfig, error) {
+	raw, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -346,13 +422,13 @@ func (f netFiles) readInstall() (*NetConfig, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&c); err != nil {
-		return nil, fmt.Errorf("%s: %w", f.install, err)
+		return nil, fmt.Errorf("%s: %w", file, err)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%s: more than one network", f.install)
+		return nil, fmt.Errorf("%s: more than one network", file)
 	}
 	if c.Mode != "dhcp" && c.Mode != "static" {
-		return nil, fmt.Errorf("%s: mode %q is neither dhcp nor static", f.install, c.Mode)
+		return nil, fmt.Errorf("%s: mode %q is neither dhcp nor static", file, c.Mode)
 	}
 	return &c, nil
 }
@@ -472,6 +548,20 @@ func legacyState(st netState) netState {
 // render writes the networkd file of c, or removes it when c is nil (the cloud-config's settings),
 // and the console banner of the state files.
 func (f netFiles) render(c *NetConfig) error {
+	if f.role == "" {
+		// Its failure leaves the cloud-config's own file, which brings the VM up all the same: the
+		// rest is rendered first. With an override, which comes first, it is not needed.
+		last := f.renderLastResort()
+		if c != nil {
+			last = nil
+		}
+		return errors.Join(f.renderOverride(c), last)
+	}
+	return f.renderOverride(c)
+}
+
+// renderOverride is render without the file of the cloud-config's settings (renderLastResort).
+func (f netFiles) renderOverride(c *NetConfig) error {
 	if c == nil {
 		if err := os.Remove(f.overrideUnit()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -530,10 +620,10 @@ func (f netFiles) writeBanner() error {
 }
 
 // renderNetwork is the networkd file of a valid c: on the VM's one wired interface, whatever its
-// name.
-func renderNetwork(name, ctl, match string, c NetConfig) string {
+// name; metric is its IPv4 routes' (networkSectionsAt).
+func renderNetwork(name, ctl, match string, c NetConfig, metric int) string {
 	return fmt.Sprintf("# %s's network override, rendered from %s at every boot: `%s network` changes it.\n", name, NetworkFile(VMDir(name)), ctl) +
-		"[Match]\n" + match + "\n\n" + networkSections(c)
+		"[Match]\n" + match + "\n\n" + networkSectionsAt(c, metric)
 }
 
 // everyNIC is the [Match] setting of a VM whose release named no NIC: whatever it has.
@@ -633,16 +723,29 @@ func roleNamed(role string) bool {
 // networkSections is a .network file's sections after [Match]: c's addressing and DNS servers.
 // A gateway outside its address's prefix (an IPv4 /31 or /32, an IPv6 /127 or /128) is reached
 // on the link: a route of its own says so. An IPv6 link-local gateway is on the link already.
-func networkSections(c NetConfig) string {
+func networkSections(c NetConfig) string { return networkSectionsAt(c, 0) }
+
+// networkSectionsAt is networkSections with the IPv4 routes, static or DHCP's, at metric (0:
+// networkd's own): the default one and the address's subnet, which would else win over another
+// uplink's on the same network. The IPv6 ones keep their own: an uplink carries IPv4 alone.
+func networkSectionsAt(c NetConfig, metric int) string {
 	var b strings.Builder
 	b.WriteString("[Network]\n")
 	var onLink []string
+	ranked := ""
 	gateway := func(addr, gw string) {
 		if gw == "" {
 			return
 		}
 		p, _ := netip.ParsePrefix(addr)
 		g, _ := netip.ParseAddr(gw)
+		if metric != 0 && g.Is4() {
+			ranked = fmt.Sprintf("\n[Route]\nGateway=%s\nMetric=%d\n", gw, metric)
+			if netOnLink(p, g) && !g.IsLinkLocalUnicast() {
+				ranked += "GatewayOnLink=yes\n"
+			}
+			return
+		}
 		if netOnLink(p, g) && !g.IsLinkLocalUnicast() {
 			onLink = append(onLink, gw)
 			return
@@ -651,8 +754,13 @@ func networkSections(c NetConfig) string {
 	}
 	switch {
 	case c.Mode == "static":
-		fmt.Fprintf(&b, "Address=%s\n", c.Address)
+		if metric == 0 {
+			fmt.Fprintf(&b, "Address=%s\n", c.Address)
+		}
 		gateway(c.Address, c.Gateway)
+		if metric != 0 {
+			ranked = fmt.Sprintf("\n[Address]\nAddress=%s\nRouteMetric=%d\n", c.Address, metric) + ranked
+		}
 	case c.IPv6:
 		b.WriteString("DHCP=yes\n")
 	default:
@@ -670,8 +778,14 @@ func networkSections(c NetConfig) string {
 	}
 	// The servers given replace those of DHCP (v4 and v6) and of router advertisements: networkd
 	// would add them.
-	if len(c.DNS) > 0 {
-		b.WriteString("\n[DHCPv4]\nUseDNS=no\n")
+	if ranks := metric != 0 && c.Mode != "static"; len(c.DNS) > 0 || ranks {
+		b.WriteString("\n[DHCPv4]\n")
+		if len(c.DNS) > 0 {
+			b.WriteString("UseDNS=no\n")
+		}
+		if ranks {
+			fmt.Fprintf(&b, "RouteMetric=%d\n", metric)
+		}
 	}
 	// With DHCP and IPv6, the DHCPv6 client starts at once, not only once a router advertisement
 	// sets its managed flag: the clouds (AWS, Azure, Google Cloud) give the address by DHCPv6.
@@ -688,6 +802,7 @@ func networkSections(c NetConfig) string {
 	if len(c.DNS) > 0 {
 		b.WriteString("\n[IPv6AcceptRA]\nUseDNS=no\n")
 	}
+	b.WriteString(ranked)
 	for _, g := range onLink {
 		fmt.Fprintf(&b, "\n[Route]\nGateway=%s\nGatewayOnLink=yes\n", g)
 	}
@@ -871,7 +986,11 @@ func validRoleNet(c NetConfig) (NetConfig, error) {
 	return NetConfig{}, fmt.Errorf("mode %q: dhcp, static or none", c.Mode)
 }
 
-// secondaryNICs are the release's secondary NIC roles (host.interfaces), in order, and its primary.
+// hasUplinks reports whether the release has uplinks (host.uplinks).
+func hasUplinks(s *spec.Spec) bool { return s.Host != nil && s.Host.Uplinks != nil }
+
+// secondaryNICs are the release's secondary NIC roles (host.interfaces), in order, and its primary:
+// those networkd addresses, so no uplink (host.uplinks), which is NetworkManager's.
 func secondaryNICs(s *spec.Spec) ([]string, string) {
 	var roles []string
 	primary := ""
@@ -883,6 +1002,7 @@ func secondaryNICs(s *spec.Spec) ([]string, string) {
 		case i.Kind != "" && i.Kind != spec.InterfaceNIC:
 		case i.Primary:
 			primary = k
+		case s.Host.IsUplink(k):
 		default:
 			roles = append(roles, k)
 		}
@@ -911,10 +1031,13 @@ func addressing(cur *NetConfig, next NetConfig) bool {
 // NetBoot renders the overrides of the install in dir, of a release whose secondary NICs are
 // roles, for the boot, before networkd starts: a change still awaiting confirmation is undone
 // first, as a reboot inside its window means it was never confirmed. The primary's comes last, so
-// the banner it writes tells the secondaries' as recorded.
-func NetBoot(name, ctl, dir string, roles []string, log io.Writer) error {
+// the banner it writes tells the secondaries' as recorded. host's uplinks run in the mode recorded
+// (UplinksFile), before NetworkManager starts too.
+func NetBoot(name, ctl, dir string, roles []string, host *spec.Host, log io.Writer) error {
 	f := newNetFiles(name, ctl, dir, "", "", "", roles)
-	var errs []error
+	mode, err := readUplinkMode(dir, host)
+	f.rank = kairos.RankPrimary(host, mode, false)
+	errs := []error{err, renderUplinkProfiles(nmRunDir, name, host, mode)}
 	for _, r := range roles {
 		errs = append(errs, f.forRole(r).boot(log))
 	}
@@ -1095,6 +1218,8 @@ func (h *Hostd) links(ctx context.Context) ([]ipLink, error) {
 // ipRoute and ipLink are what `ip -j` prints of a route and of a link.
 type ipRoute struct {
 	Dst string `json:"dst"`
+	// Type is empty for a route to somewhere; "unreachable" is one to nowhere.
+	Type string `json:"type"`
 	ipHop
 	// Nexthops are a multipath route's, which has no gateway of its own: the kernel merges IPv6
 	// default routes of one metric (a static one and an advertised one) into one.
@@ -1141,23 +1266,39 @@ func (l ipLink) global() []string {
 
 // parseResolvectl reads `resolvectl dns`: the interface's servers, else the global ones.
 func parseResolvectl(out, iface string) []string {
-	link, global := []string{}, []string{}
-	for l := range strings.SplitSeq(out, "\n") {
-		head, servers, ok := strings.Cut(strings.TrimSpace(l), ":")
-		if !ok {
-			continue
-		}
-		switch {
-		case head == "Global":
-			global = strings.Fields(servers)
-		case strings.HasPrefix(head, "Link ") && strings.HasSuffix(head, "("+iface+")"):
-			link = strings.Fields(servers)
-		}
-	}
-	if len(link) > 0 {
+	links, global := resolvectlLinks(out)
+	if link := links[iface]; len(link) > 0 {
 		return link
 	}
-	return global
+	return append([]string{}, global...)
+}
+
+// resolvectlLinks reads `resolvectl dns` or `resolvectl domain`: each link's values by its name, and
+// the global ones. A list past its line's width goes on on the next, without a head.
+func resolvectlLinks(out string) (links map[string][]string, global []string) {
+	links = map[string][]string{}
+	name, in := "", false // the list read: a link's, or the global one
+	for line := range strings.Lines(out) {
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "Global:"); ok {
+			name, in, line = "", true, rest
+		} else if strings.HasPrefix(line, "Link ") {
+			head, rest, ok := strings.Cut(line, "):")
+			if _, name, in = strings.Cut(head, "("); !ok || !in {
+				in = false
+				continue
+			}
+			links[name], line = []string{}, rest
+		}
+		switch {
+		case !in:
+		case name == "":
+			global = append(global, strings.Fields(line)...)
+		default:
+			links[name] = append(links[name], strings.Fields(line)...)
+		}
+	}
+	return links, global
 }
 
 // netApply renders f's c (nil: the cloud-config's settings) and the banner, has networkd reload
@@ -1166,8 +1307,24 @@ func parseResolvectl(out, iface string) []string {
 // IPv6 address another host has. They are read on iface (a secondary's on its own link), whatever
 // link holds the VM's preferred default route.
 func (h *Hostd) netApply(ctx context.Context, f netFiles, c *NetConfig, iface string) error {
-	if err := f.render(c); err != nil {
+	f.rank = h.primaryRank() // f may be a window's, armed before the rank changed
+	if f.role == "" && c == nil && f.rank.Unreachable {
+		// Refused before the file that keeps the traffic off the primary goes.
+		if _, content, err := f.lastResort(); content == "" {
+			return errors.Join(fmt.Errorf("nothing would keep the traffic off the primary NIC while the uplinks run in %s: `%s uplinks auto` first", h.mode(), f.ctl), err)
+		}
+	}
+	if err := f.renderOverride(c); err != nil {
 		return err
+	}
+	if f.role == "" {
+		// The network changes all the same: the cloud-config's own file then applies, unranked.
+		if err := f.renderLastResort(); err != nil {
+			if c == nil && f.rank.Unreachable {
+				return err
+			}
+			h.O.logf("the primary NIC's default route is not ranked among the uplinks': %v", err)
+		}
 	}
 	if _, err := h.Host.Run(ctx, Cmd{Args: []string{"networkctl", "reload"}}); err != nil {
 		return fmt.Errorf("networkctl reload: %w", err)
@@ -1422,6 +1579,7 @@ func (h *Hostd) NetResume() {
 
 // netResume is NetResume with netMu held.
 func (h *Hostd) netResume() {
+	h.uplinksResume() // the rank the primary's files are judged by
 	for _, f := range h.netFiles().all() {
 		st, err := f.read()
 		if err != nil {
@@ -1442,7 +1600,20 @@ func (h *Hostd) netResume() {
 		if st.Config != nil {
 			want = f.unit(*st.Config)
 		}
-		if got, _ := os.ReadFile(f.overrideUnit()); string(got) != want {
+		differs := func(file, want string) bool {
+			got, _ := os.ReadFile(file)
+			return string(got) != want
+		}
+		stale := differs(f.overrideUnit(), want)
+		if f.role == "" {
+			// The first boot renders none: the cloud-config writes its record after the boot's step.
+			file, content, err := f.lastResort()
+			if err != nil {
+				h.O.logf("the primary NIC's default route is not ranked among the uplinks': %v", err)
+			}
+			stale = stale || err == nil && differs(file, content)
+		}
+		if stale {
 			_ = h.undo(f.role, 1, f.what()+"'s networkd file differed from its record, which is applied again", h.revertWindow(f, "", ""))
 		}
 	}
@@ -1885,6 +2056,8 @@ func (h *Hostd) roleFiles(role string) (netFiles, error) {
 	switch {
 	case role == primary:
 		return f, fail(http.StatusBadRequest, "role %s is the primary NIC: `%s network set` and `network reset` without --role address it", role, h.R.Ctl())
+	case h.R.Spec.Host.IsUplink(role):
+		return f, fail(http.StatusBadRequest, "role %s is an uplink (host.uplinks), which NetworkManager addresses by DHCP: `%s network set` changes the primary NIC and the secondary ones alone", role, h.R.Ctl())
 	case len(f.roles) == 0:
 		return f, fail(http.StatusBadRequest, "role %s: %s declares no secondary NIC (host.interfaces)", role, h.R.Spec.Name)
 	case !slices.Contains(f.roles, role):

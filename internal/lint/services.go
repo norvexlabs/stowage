@@ -41,6 +41,9 @@ func (l *linter) serviceHost(at, name string, svc spec.Service) {
 	l.serviceSets(at, name, svc, table)
 	l.serviceNetwork(at, name, svc)
 	l.frontHosts(at, name, svc)
+	if i := svc.Interface; l.s.Host.IsUplink(i) && !l.s.Host.Interfaces[i].Primary {
+		l.errf(at+".interface", "%s is an uplink (host.uplinks), whose address comes and goes: the stack would not start without it; name the primary or a NIC that is none", i)
+	}
 	switch {
 	case (svc.Interface == "") != (svc.AddressInput == ""):
 		l.errf(at, "interface and address_input go together: the NIC its address is on, and the input giving it")

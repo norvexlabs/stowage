@@ -35,6 +35,11 @@ func (in *Installer) tuneSystem(ctx context.Context) (tune.System, error) {
 	}
 	sys := *in.O.Tune
 	releaseHost(&sys, in.R.Spec)
+	if sys.Owned && hasUplinks(in.R.Spec) {
+		// An uplink taking over would change the default route's MTU, and the next start would stop
+		// the stack to make its networks again: the primary's stays.
+		_, sys.Link = secondaryNICs(in.R.Spec)
+	}
 	if !sys.Owned {
 		get, envErr := in.installedEnv()
 		roleDevices(&sys, in.R.Spec, func(r string) string { return in.roleDevice(r, get) })
