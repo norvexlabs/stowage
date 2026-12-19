@@ -234,7 +234,8 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   (`systemctl edit <unit>`, in `/etc/systemd/system/<unit>.d/`), which stays: a whole copy of the
   unit in `/etc/systemd/system` (`systemctl edit --full`) is parked at every boot (beside a copy parked before, numbered: none is replaced). The links enabling the bundle's units are the image's, which `systemctl disable` does not remove: `systemctl mask <unit>` turns one off, and stays; a unit an earlier bundle's links left disabled is enabled again by this one. On top of it:
   - Docker CE and its compose plugin from Docker's apt repository (unpinned: the version of the
-    day of the build), the containerd image store on, data under `/usr/local/docker` (the
+    day of the build; the build fails when the repository's signing key is not the one Docker
+    publishes the fingerprint of), the containerd image store on, data under `/usr/local/docker` (the
     persistent partition), started after `nftables`;
   - every image of the release as an OCI layout archive in `/usr/share/<name>-preload/<key>.tar`,
     named `<prefix>/<name>-<key>:sha256-<hex>` (its digest), which `<name>-preload.service`

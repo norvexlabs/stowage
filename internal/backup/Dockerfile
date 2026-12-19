@@ -8,7 +8,7 @@
 # base is (its CA certificates; no FUSE: the runner mounts nothing), but for zlib, OpenSSL
 # (libssl3, libcrypto3) and BusyBox (busybox, busybox-binsh, ssl_client), raised past
 # CVE-2026-4738, CVE-2026-107496, -88823, -95691, -95692, -107493, -107494, -121482, -124709 and
-# -84786, and CVE-2026-140044, -38753 and -38754, which the base does not carry. Every base is pinned by digest.
+# -84786, and CVE-2026-140044, -38753, -38754, -38755, -124747 and CVE-2025-60876, which the base does not carry. Every base is pinned by digest.
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS builder
 ARG TARGETOS TARGETARCH
 WORKDIR /build
@@ -19,7 +19,7 @@ RUN go mod init build \
  && { go tool nm /rclone > /dev/null || { echo "rclone has no symbol table: govulncheck cannot judge it" >&2; exit 1; }; }
 
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS image
-RUN apk add --no-cache 'zlib>=1.4' 'libssl3>=3.5.10-r0' 'libcrypto3>=3.5.10-r0' 'busybox>=1.37.0-r34' 'busybox-binsh>=1.37.0-r34' 'ssl_client>=1.37.0-r34'
+RUN apk add --no-cache 'zlib>=1.4' 'libssl3>=3.5.10-r0' 'libcrypto3>=3.5.10-r0' 'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35'
 COPY --from=builder /rclone /usr/local/bin/rclone
 ENV XDG_CONFIG_HOME=/config
 WORKDIR /data

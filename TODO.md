@@ -32,22 +32,24 @@ Cloud alone proven.
      (GO-2026-7077) and chi 5.5.0; syft v1.58.0's image is out: repin `internal/sbom`'s Syft.
    - Alpine packages raised over a pinned base: `zlib>=1.4` (CVE-2026-4738), `libssl3>=3.5.10-r0`
      and `libcrypto3>=3.5.10-r0` (OpenSSL, CVE-2026-107496, -88823, -95691, -95692, -107493,
-     -107494, -121482, -124709, -84786), `busybox`, `busybox-binsh` and `ssl_client>=1.37.0-r34`
-     (BusyBox, CVE-2026-140044, CVE-2026-38753, CVE-2026-38754) in `internal/front/Dockerfile` and `internal/backup/Dockerfile`.
+     -107494, -121482, -124709, -84786), `busybox`, `busybox-binsh` and `ssl_client>=1.37.0-r35`
+     (BusyBox, CVE-2026-140044, CVE-2026-38753, CVE-2026-38754, CVE-2026-38755, CVE-2026-124747,
+     CVE-2025-60876) in `internal/front/Dockerfile` and `internal/backup/Dockerfile`.
      These make the image depend on what Alpine's mirror serves at build time, so the recipe's
      digest no longer decides the image. The canonical form is a base image whose own build
      carries the fix: repin its digest and drop the raise. Checked 2026-12-17: the latest builds
      of alpine 3.24.4 and caddy 2.11.9-alpine still ship zlib 1.3.2-r1, OpenSSL 3.5.9 and BusyBox
-     1.37.0-r31; Alpine v3.24/main serves BusyBox 1.37.0-r34; python 3.13-alpine and postgres 18-alpine, on Alpine 3.25.0, carry the fixes (the
+     1.37.0-r31; Alpine v3.24/main serves BusyBox 1.37.0-r35 on amd64 (checked 2026-12-19; r32 on arm64, which neither image is built for); python 3.13-alpine and postgres 18-alpine, on Alpine 3.25.0, carry the fixes (the
      examples' raises over them are gone).
-   - Base images pinned by digest: repin each to its upstream's latest patch build whenever one
+   - Base images pinned by digest (the root `Dockerfile`'s Go image, distroless and Dockerfile
+     frontend among them): repin each to its upstream's latest patch build whenever one
      is published, not only when an audit refuses it.
    - Findings with no upstream fix yet, to take once one is released (`make self-audit`
      2026-11-09): golang.org/x/crypto 0.58.0 in the front, the scanner and the backup runner, GO-2026-5932
      (its `openpgp` package), fixed in 0.59.0, which Stowage's own binaries carry, and the scanner
      with grype 0.123.0 (checked 2026-12-17: Caddy 2.11.9 and rclone 1.76.1, the latest, still
      require 0.57.0 or 0.58.0) — take each upstream's release that requires it; BusyBox's CVE-2025-60876 (`wget`)
-     in the front, the backup runner and the volume helper, and CVE-2024-58251 and CVE-2025-46394
+     in the volume helper, and CVE-2024-58251 and CVE-2025-46394
      in the volume helper's busybox 1.37.0 (no later build of that image).
    - The audit allowance in `examples/full/audit-allow.yaml` (the OS bundle's runc, GO-2026-6612,
      until 2027-03-31; every project with the kairos shape and `audit` needs the same): removed
@@ -180,6 +182,31 @@ Cloud alone proven.
   disk-pressure hook) until someone deletes files by hand. A `backup remove OBJECT` (a local one;
   refused for a destination's) on Docker and the VM, or pruning the kept ones when the mode
   changes, with `status` naming the space they take.
+- **A backup proven on the machine that replaces its own** (beyond parity): a restore checks each
+  object against the digests its install recorded, which go with the machine, so disaster recovery
+  always gives `--unrecorded` and loads the dump unchecked. Each install makes a backup key, kept
+  with its secrets and carried by `secrets export` (the key, not the digests: an export is older
+  than the backups taken after it), and each backup uploads a manifest of its objects (names, sizes,
+  SHA-256, project, release, time) with a MAC under that key, which the app socket never answers.
+  A symmetric MAC needs no new signature algorithm; it goes in DESIGN's cryptography inventory. A
+  machine made with `--secrets` then checks the old one's backups as its own, on every shape that
+  runs backups, and `--unrecorded` is left for a backup older than the key or an export without it.
+  A manifest does not prove a backup is the newest: `backup list` and the restore's question say
+  its time.
+- **The backup settings that can lose the backups kept for the operator by default** (beyond
+  parity: the console's parity opens them, and `backup config --lock` is opt-in and locks all of
+  them): through the app socket the destination, the recipients and the retention are refused
+  unless the operator opens them (`backup config` over SSH), while the schedule, the profile, the
+  test and a run stay the app's. Changes the contract of the app socket: a project whose console
+  saves those three needs a release that handles the 403, and an install upgraded from an earlier
+  release keeps what its operator chose (an existing `--lock` still locks everything).
+- **What changes the VM through the host daemon, in the event journal**: the journal holds jobs,
+  reboots, backup settings and services going down, but not a network change (set, confirmed,
+  reverted, reset), a change of SSH's sources, a service stopped, started or restarted by request,
+  or a set's elements replaced through the app socket. Each gets an entry naming what changed and
+  the socket it came by (the app's or the operator's), as `backup.config` does, never a value that
+  is secret. A feeder may replace its sets often: those entries are coalesced (one per set and
+  period, with a count), so they never push the others out of the journal's bound.
 - **Encrypted data on the Kairos shape**: `COS_PERSISTENT` (the app's data, its volumes, the
   install's secrets) encrypted by Kairos's kcrypt — a spec key carried to the install's config,
   the installer ISO's install and the disks' first boot (`kcrypt.encrypt_on_boot`, to prove),
@@ -483,6 +510,11 @@ Cloud alone proven.
   GRUB install: it checks an extension's signature only under Trusted Boot (UKI), checks nothing
   when `kairos-agent sysext install` downloads one, and keeps its profiles (`common/` loaded on
   every boot) across an upgrade and a rollback, so Stowage would verify and enable them itself.
+- **A token per `host_api` service, with the routes it may call**: every service `host_api` names
+  holds the same `STOWAGE_HOST_TOKEN` and reaches every app route, so one that only feeds a set
+  could also upgrade, re-address or power off the VM. The spec would give each service its own
+  token and its routes by group (`status`, `sets`, `backup`, `network`, `lifecycle`), today's list
+  form keeping every group. Worth it once a project names more than its console.
 - **A front route's upstream exposed on Kubernetes past the chart's ingress**: lint warns of a
   guarded route while the chart has routing resources (an Ingress, a Gateway API route, a
   controller's or a mesh's); a chart exposing a guarded route's upstream another way — a Service

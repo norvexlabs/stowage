@@ -63,6 +63,14 @@ follow [SemVer](https://semver.org/).
 - The first boot names the primary NIC by the default route of a wired NIC alone, never a Wi-Fi
   or cellular link's.
 
+### Security
+
+- The front and the VM's backup runner take BusyBox 1.37.0-r35 (CVE-2026-124747, CVE-2026-38755,
+  CVE-2025-60876).
+- The OS bundle's build fails when Docker's apt repository serves another signing key than the one
+  Docker publishes the fingerprint of.
+- Stowage's own builds take every image by digest.
+
 ## [0.73.1] - 2026-12-17
 
 ### Fixed

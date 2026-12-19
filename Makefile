@@ -1,13 +1,15 @@
 # Docker is the only host requirement: every target runs the Go toolchain in a container.
-GO_VERSION ?= 1.27.5
+# The Go image is the Dockerfile's, its version and digest read there.
+GO_VERSION := $(shell sed -n 's/^ARG GO_VERSION=//p' Dockerfile)
+GO_IMAGE   := golang:$(GO_VERSION)-bookworm@$(shell sed -n 's/^ARG GO_DIGEST=//p' Dockerfile)
 VERSION    ?= $(shell sed -n 's/^## \[\([^]]*\)\].*/\1/p' CHANGELOG.md | grep -vi '^unreleased$$' | head -n1)
 IMAGE      ?= stowage:$(VERSION)
-BUILD      := DOCKER_BUILDKIT=1 docker buildx build --build-arg GO_VERSION=$(GO_VERSION) --build-arg VERSION=$(VERSION)
+BUILD      := DOCKER_BUILDKIT=1 docker buildx build --build-arg VERSION=$(VERSION)
 # Module and build caches persist on the host disk, owned by the caller.
 GOCACHE_DIR ?= $(HOME)/.cache/stowage-go
 DOCKER_GO  := docker run --rm -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e GOCACHE=/cache/build \
               -e GOMODCACHE=/cache/mod -v $(GOCACHE_DIR):/cache -v $(CURDIR):/src -w /src
-GO         := $(DOCKER_GO) -e GOFLAGS=-trimpath golang:$(GO_VERSION)-bookworm
+GO         := $(DOCKER_GO) -e GOFLAGS=-trimpath $(GO_IMAGE)
 
 .PHONY: all check build image test e2e e2e-docker e2e-full e2e-full-k8s e2e-stateless e2e-k8s e2e-kairos e2e-vm e2e-full-vm smoke-install self-audit gate gate-plan fmt tidy shell hooks clean
 
@@ -79,7 +81,7 @@ tidy: | $(GOCACHE_DIR)             ## refresh go.mod / go.sum
 	$(GO) go mod tidy
 
 shell: | $(GOCACHE_DIR)            ## a shell with the toolchain and the repo mounted
-	$(DOCKER_GO) -it golang:$(GO_VERSION)-bookworm bash
+	$(DOCKER_GO) -it $(GO_IMAGE) bash
 
 hooks:            ## commit as the project identity, with the hooks that hold it
 	git config core.hooksPath .githooks

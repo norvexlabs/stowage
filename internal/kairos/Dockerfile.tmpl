@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # The OS bundle of {{.Name}}: a plain distribution converted into a bootable Kairos image by
 # kairos-init (no Kubernetes provider), with Docker running the stack and the release's images
@@ -36,9 +36,15 @@ RUN /kairos-init -s install -v 0.0.0
 RUN {{template "purge" .}}; \
     apt-get autoremove -y --purge
 
-{{end}}# Docker engine and the compose plugin, from Docker's apt repository.
+{{end}}# Docker engine and the compose plugin, from Docker's apt repository, its signing key compared with
+# the fingerprint Docker publishes (docs.docker.com/engine/install): apt trusts every key of the
+# file, so another one, or one more beside it, fails the build.
 RUN install -m 0755 -d /etc/apt/keyrings \
-    && curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg \
+    && mkdir -m 0700 /tmp/docker-key \
+    && curl -fsSL -o /tmp/docker-key/asc https://download.docker.com/linux/ubuntu/gpg \
+    && k="$(gpg --homedir /tmp/docker-key --show-keys --with-colons /tmp/docker-key/asc | awk -F: '$1 == "pub" { p = 1 } $1 == "fpr" && p { print $10; p = 0 }')" \
+    && { [ "$k" = 9DC858229FC7DD38854AE2D88D81803C0EBFCD88 ] || { echo "download.docker.com serves the apt key(s) $k, not Docker's published 9DC858229FC7DD38854AE2D88D81803C0EBFCD88" >&2; exit 1; }; } \
+    && gpg --dearmor -o /etc/apt/keyrings/docker.gpg /tmp/docker-key/asc && rm -r /tmp/docker-key \
     && chmod a+r /etc/apt/keyrings/docker.gpg \
     && . /etc/os-release \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \

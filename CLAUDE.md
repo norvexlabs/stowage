@@ -55,7 +55,9 @@ make fmt       # gofmt -w
 make shell     # interactive toolchain container
 ```
 
-Go version: `GO_VERSION` in the Makefile and the Dockerfile (keep both equal). Dev tools
+Go version: `GO_VERSION` and its image's digest `GO_DIGEST`, in the Dockerfile alone (the Makefile
+reads them there; a pair that does not match fails the build). Every image a build takes is pinned by
+digest (`TestEveryBuildImageIsPinned`). Dev tools
 (staticcheck, govulncheck) are `tool` directives in go.mod, run with `go tool`, so their versions are
 pinned with the module — never `go install …@latest` in a build.
 
