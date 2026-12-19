@@ -81,9 +81,15 @@ follow [SemVer](https://semver.org/).
   deletes the oldest, so it starts none either). An operator whose console sets those three runs `sudo
   <short>-stow backup config --open` once, after the upgrade; `--close` takes it back, and
   `--lock` still locks every setting. An install that was locked stays so.
+- **Each service `shapes.kairos.host_api` names has a token of its own, and may be given only the
+  routes it needs**: `host_api: { console: [status, backup], vpn: [sets] }`, with the groups `status`,
+  `sets`, `backup`, `network` and `lifecycle`. The list form (`[console]`) keeps giving every route.
+  A container still reads its token from `STOWAGE_HOST_TOKEN`. In `.env` and in `secrets export` it is
+  `STOWAGE_HOST_TOKEN_<SERVICE>`: the upgrade makes them and drops the one token all shared, so a
+  tool reading that key from `.env` reads the service's instead.
 - The VM's event journal (`events`) names each change of the network, SSH's sources, the uplinks,
   a service (stopped, started, restarted) and a nftables set's elements, with the socket it came
-  by (`via`): `network.changed`, `ssh.changed`, `uplinks.changed`, `service.action`, `set.changed`.
+  by (`via`) and, from an app, the service (`service`): `network.changed`, `ssh.changed`, `uplinks.changed`, `service.action`, `set.changed`.
 - The front and the VM's backup runner take BusyBox 1.37.0-r35 (CVE-2026-124747, CVE-2026-38755,
   CVE-2025-60876).
 - The OS bundle's build fails when Docker's apt repository serves another signing key than the one

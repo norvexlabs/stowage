@@ -253,7 +253,7 @@ func TestSSHAllowRefusals(t *testing.T) {
 	t.Run("app", func(t *testing.T) {
 		t.Parallel()
 		h, _ := sshDaemon(t, seedRules)
-		app := h.routes(true)
+		app := asCaller(h, "")
 		if code := call(t, app, http.MethodGet, "/v1/ssh-allow", nil, nil); code != http.StatusOK {
 			t.Errorf("the app reads the sources: %d", code)
 		}

@@ -128,7 +128,7 @@ vm_status_json() {
 		{ cat "$1"; fail "the VM's status --json does not show $2 installed, $3 replaced, the inputs by key"; }
 	local k v
 	on_vm sudo cat /usr/local/notes/.env >"$WORK/vm-status.env" || fail "reading the VM's .env"
-	for k in SESSION_SECRET POSTGRES_PASSWORD STOWAGE_HOST_TOKEN ADMIN_EMAIL DB_SOURCES; do
+	for k in SESSION_SECRET POSTGRES_PASSWORD STOWAGE_HOST_TOKEN_API ADMIN_EMAIL DB_SOURCES; do
 		v=$(sed -n "s/^$k='\{0,1\}\([^']*\)'\{0,1\}\$/\1/p" "$WORK/vm-status.env")
 		[[ -n $v ]] || { rm -f "$WORK/vm-status.env"; fail "the VM's .env records no $k: the search below would find nothing"; }
 		! grep -qF -- "$v" "$1" "$1.log" || { rm -f "$WORK/vm-status.env"; fail "the VM's status --json prints the value of $k"; }
@@ -584,13 +584,13 @@ step_l4() {
 }
 
 step_app_socket() {
-	step "on the VM: the api service reaches the host daemon's app socket with the install's token"
+	step "on the VM: the api service reaches the host daemon's app socket with the api's own token"
 	on_vm sudo cat /usr/local/notes/.env >"$WORK/vm.env"
-	host_token=$(sed -n "s/^STOWAGE_HOST_TOKEN='\{0,1\}\([0-9a-f]*\).*/\1/p" "$WORK/vm.env")
+	host_token=$(sed -n "s/^STOWAGE_HOST_TOKEN_API='\{0,1\}\([0-9a-f]*\).*/\1/p" "$WORK/vm.env")
 	[[ ${#host_token} == 64 ]] || fail "no host token recorded on the VM"
 	app_get() { on_vm curl -s -o /dev/null -w '%{http_code}' --unix-socket /run/notes/app/app.sock "$@" http://host/v1/status; }
 	[[ $(app_get) == 401 ]] || fail "the app socket answered without the token"
-	[[ $(app_get -H "'Authorization: Bearer $host_token'") == 200 ]] || fail "the app socket refused the install's token"
+	[[ $(app_get -H "'Authorization: Bearer $host_token'") == 200 ]] || fail "the app socket refused the api's token"
 	[[ $(on_vm curl -s -o /dev/null -w '%{http_code}' --unix-socket /run/notes/app/app.sock -X POST -d "'{}'" -H "'Authorization: Bearer $host_token'" http://host/v1/secrets/export) == 403 ]] ||
 		fail "the app socket serves secrets export"
 	api=$(on_vm sudo docker ps -q --filter label=com.docker.compose.service=api)
@@ -803,7 +803,7 @@ step_restore() {
 	on_vm notes-stow secrets export --recipient "$AGE_RECIPIENT" -o - >"$WORK/secrets.age" 2>"$WORK/secrets.log" || { cat "$WORK/secrets.log"; fail "secrets export"; }
 	"$BIN/age" -d -i "$AGE_KEY" "$WORK/secrets.age" >"$WORK/secrets.yaml" || fail "the exported secrets do not decrypt with the key"
 	on_vm sudo cat /usr/local/notes/.env >"$WORK/vm.env" || fail "reading the VM's .env"
-	host_token=$(sed -n "s/^STOWAGE_HOST_TOKEN='\{0,1\}\([0-9a-f]*\).*/\1/p" "$WORK/vm.env")
+	host_token=$(sed -n "s/^STOWAGE_HOST_TOKEN_API='\{0,1\}\([0-9a-f]*\).*/\1/p" "$WORK/vm.env")
 	[[ ${#host_token} == 64 ]] || fail "no host token recorded on the VM: the search below would find nothing"
 	grep -qx 'project: notes' "$WORK/secrets.yaml" && grep -q "$host_token" "$WORK/secrets.yaml" || fail "the exported secrets are not the install's"
 	rm -f "$WORK/secrets.yaml"

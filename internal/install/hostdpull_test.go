@@ -714,7 +714,7 @@ func TestTheAppRotatesNoBackupKeptOnTheHost(t *testing.T) {
 	t.Parallel()
 	_, d, _, key := backupVM(t)
 	recip := []string{key.Recipient().String()}
-	app := d.routes(true)
+	app := asCaller(d, "")
 	for _, c := range []struct {
 		open, lock bool
 		code       int

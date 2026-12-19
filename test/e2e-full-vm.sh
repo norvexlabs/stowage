@@ -322,6 +322,15 @@ step "on the VM: the api reaches the host daemon's app socket; an event goes thr
 api=$(on_vm sudo docker ps -q --filter label=com.docker.compose.service=api)
 on_vm sudo docker inspect --format "'{{range .Mounts}}{{.Source}}:{{.Destination}}:{{.RW}}{{println}}{{end}}'" "$api" |
 	drained -qx '/run/atlas/app:/run/stowage-host:false' || fail "the api service does not mount the app directory read-only"
+# Its token reaches the groups host_api gives it (status, sets), and no other: the route asked changes
+# nothing were it served (no change awaits confirmation).
+on_vm sudo cat /usr/local/atlas/.env >"$WORK/vm-app.env" || fail "reading the VM's .env"
+app_token=$(sed -n "s/^STOWAGE_HOST_TOKEN_API='\{0,1\}\([0-9a-f]*\).*/\1/p" "$WORK/vm-app.env")
+rm -f "$WORK/vm-app.env"
+[[ ${#app_token} == 64 ]] || fail "no token of the api's is recorded on the VM"
+app_call() { on_vm curl -s -o /dev/null -w '%{http_code}' --unix-socket /run/atlas/app/app.sock -X "$1" -H "'Authorization: Bearer $app_token'" "http://host/v1/$2"; }
+[[ $(app_call GET status) == 200 ]] || fail "the app socket refuses the api its status routes"
+[[ $(app_call POST network/confirm) == 403 ]] || fail "the app socket serves the api the network routes, which host_api does not give it"
 # The front's local CA reaches the api (front.publish_ca): a client trusting it alone reaches the
 # api route.
 on_vm sudo at-stow exec api -- cat /etc/atlas/ca/ca.crt >"$WORK/vm-ca.crt" && grep -q 'BEGIN CERTIFICATE' "$WORK/vm-ca.crt" || fail "the api reads no CA (exec through the host daemon)"

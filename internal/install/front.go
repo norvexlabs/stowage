@@ -580,7 +580,7 @@ func frontCompose(f spec.Front, l4 []spec.L4Route, get func(string) string, mode
 			"volumes": []string{host.dir + ":" + HostAppMount + ":ro"},
 			"environment": map[string]string{
 				HostSocketVar: HostAppMount + "/" + appSocketName,
-				HostTokenVar:  "${" + HostTokenVar + "}",
+				HostTokenVar:  "${" + spec.HostTokenVar(svc) + "}",
 			},
 		}
 	}

@@ -485,11 +485,6 @@ Cloud alone proven.
   GRUB install: it checks an extension's signature only under Trusted Boot (UKI), checks nothing
   when `kairos-agent sysext install` downloads one, and keeps its profiles (`common/` loaded on
   every boot) across an upgrade and a rollback, so Stowage would verify and enable them itself.
-- **A token per `host_api` service, with the routes it may call**: every service `host_api` names
-  holds the same `STOWAGE_HOST_TOKEN` and reaches every app route, so one that only feeds a set
-  could also upgrade, re-address or power off the VM. The spec would give each service its own
-  token and its routes by group (`status`, `sets`, `backup`, `network`, `lifecycle`), today's list
-  form keeping every group. Worth it once a project names more than its console.
 - **A front route's upstream exposed on Kubernetes past the chart's ingress**: lint warns of a
   guarded route while the chart has routing resources (an Ingress, a Gateway API route, a
   controller's or a mesh's); a chart exposing a guarded route's upstream another way — a Service

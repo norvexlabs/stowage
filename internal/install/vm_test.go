@@ -936,7 +936,7 @@ func TestAVMStackReachesTheHostDaemonThroughTheServicesNamed(t *testing.T) {
 	if err := e.install(vm); err != nil {
 		t.Fatal(err)
 	}
-	token := get(e.readEnv(), HostTokenVar)
+	token := get(e.readEnv(), spec.HostTokenVar("api"))
 	if len(token) != 64 {
 		t.Fatalf("token %q", token)
 	}
@@ -952,7 +952,7 @@ func TestAVMStackReachesTheHostDaemonThroughTheServicesNamed(t *testing.T) {
 	}
 	api := fc.Services["api"]
 	if !slices.Equal(api.Volumes, []string{"/run/notes/app:/run/stowage-host:ro"}) ||
-		api.Environment[HostSocketVar] != "/run/stowage-host/app.sock" || api.Environment[HostTokenVar] != "${STOWAGE_HOST_TOKEN}" {
+		api.Environment[HostSocketVar] != "/run/stowage-host/app.sock" || api.Environment[HostTokenVar] != "${STOWAGE_HOST_TOKEN_API}" {
 		t.Errorf("api: %+v", api)
 	}
 	if _, ok := fc.Services["web"]; ok {
@@ -964,7 +964,7 @@ func TestAVMStackReachesTheHostDaemonThroughTheServicesNamed(t *testing.T) {
 	if err := d.install(nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := d.readEnv().Get(HostTokenVar); ok {
+	if _, ok := d.readEnv().Get(spec.HostTokenVar("api")); ok {
 		t.Error("a Docker install recorded a host token")
 	}
 	raw, _ = os.ReadFile(filepath.Join(d.dir, FrontCompose))
@@ -976,18 +976,18 @@ func TestAVMStackReachesTheHostDaemonThroughTheServicesNamed(t *testing.T) {
 func TestAnUpgradeToAReleaseNamingHostAPIGeneratesItsToken(t *testing.T) {
 	t.Parallel()
 	e := vmEnv(t, "1.0.0")
-	e.r, e.self = bundledInstaller(t, "1.0.0", 1, func(s *spec.Spec) { s.Shapes.Kairos.HostAPI = nil })
+	e.r, e.self = bundledInstaller(t, "1.0.0", 1, func(s *spec.Spec) { s.Shapes.Kairos.HostAPI = spec.HostAPI{} })
 	if err := e.install(vm); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := e.readEnv().Get(HostTokenVar); ok {
+	if _, ok := e.readEnv().Get(spec.HostTokenVar("api")); ok {
 		t.Fatal("a release naming no service recorded a token")
 	}
 	e.r, e.self = bundledInstaller(t, "2.0.0", 1, nil)
 	if err := e.installer(vm).Upgrade(context.Background()); err != nil {
 		t.Fatalf("%v\n%s", err, e.log)
 	}
-	if len(get(e.readEnv(), HostTokenVar)) != 64 {
+	if len(get(e.readEnv(), spec.HostTokenVar("api"))) != 64 {
 		t.Error("the upgrade generated no token")
 	}
 }

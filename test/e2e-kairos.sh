@@ -176,7 +176,7 @@ running 1.0.0 1
 vmctl updates >"$WORK/updates1.txt" 2>&1 || { cat "$WORK/updates1.txt" "$WORK/hostd.log"; fail "updates"; }
 grep -q 'no upgrade on beta' "$WORK/updates1.txt" || { cat "$WORK/updates1.txt"; fail "updates found an upgrade"; }
 
-step "disk pressure: the host daemon posts the level to the api, on the stack's network, with the install's token"
+step "disk pressure: the host daemon posts the level to the api, on the stack's network, with the api's own token"
 for _ in $(seq 1 100); do grep -q 'disk pressure soft' "$WORK/hostd.log" && break; sleep 0.2; done
 grep -q 'disk pressure soft, .* used: POST http://api:8000/maintenance/disk-pressure: answered 501' "$WORK/hostd.log" ||
 	{ cat "$WORK/hostd.log"; fail "the host daemon did not post the disk pressure"; }
@@ -194,15 +194,15 @@ vmctl status >"$WORK/status.txt" || fail "status"
 grep -q '^pressure   soft: .* used (soft 1%, hard 99%)$' "$WORK/status.txt" && grep -q 'last POST at .*: answered 501' "$WORK/status.txt" ||
 	{ cat "$WORK/status.txt"; fail "status does not show the disk pressure"; }
 
-step "the app socket serves the api service the daemon, with the install's token"
+step "the app socket serves the api service the daemon, with the api's own token"
 APP_SOCK=$WORK/hostd/app/app.sock
 [[ -S $APP_SOCK ]] || fail "no app socket"
-host_token=$(sed -n "s/^STOWAGE_HOST_TOKEN='\{0,1\}\([0-9a-f]*\).*/\1/p" "$D/.env")
+host_token=$(sed -n "s/^STOWAGE_HOST_TOKEN_API='\{0,1\}\([0-9a-f]*\).*/\1/p" "$D/.env")
 [[ ${#host_token} == 64 ]] || fail "no host token recorded"
 app_get() { curl -s -o /dev/null -w '%{http_code}' --unix-socket "$APP_SOCK" "$@" http://host/v1/status; }
 [[ $(app_get) == 401 ]] || fail "the app socket answered without the token"
 [[ $(app_get -H "Authorization: Bearer x$host_token") == 401 ]] || fail "the app socket took another token"
-[[ $(app_get -H "Authorization: Bearer $host_token") == 200 ]] || fail "the app socket refused the install's token"
+[[ $(app_get -H "Authorization: Bearer $host_token") == 200 ]] || fail "the app socket refused the api's token"
 api=$(docker ps -q --filter "label=com.docker.compose.project=$(project)" --filter label=com.docker.compose.service=api)
 docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$api" >"$WORK/api-env.txt"
 grep -qx "STOWAGE_HOST_TOKEN=$host_token" "$WORK/api-env.txt" && grep -qx "STOWAGE_HOST_SOCKET=/run/stowage-host/app.sock" "$WORK/api-env.txt" ||

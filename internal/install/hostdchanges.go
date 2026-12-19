@@ -15,7 +15,8 @@ import (
 
 // What a request changes of the VM, in the event journal: its network, who may log in over SSH,
 // the uplinks' mode, a service stopped or started, a set's elements. Each entry says what changed
-// and the socket the request came by (Via), never a secret.
+// the socket the request came by (Via) and, through the app's, the service it came from (Service),
+// never a secret.
 
 // The sockets a request comes by.
 const (
@@ -23,12 +24,21 @@ const (
 	viaOperator = "operator"
 )
 
-// via is the socket r came by.
-func via(r *http.Request) string {
-	if fromApp(r) {
-		return viaApp
+// origin is where a request came from: the socket it came by and, through the app's, the service.
+type origin struct{ via, service string }
+
+// originOf is where r came from.
+func originOf(r *http.Request) origin {
+	if c, ok := callerOf(r); ok {
+		return origin{via: viaApp, service: c.service}
 	}
-	return viaOperator
+	return origin{via: viaOperator}
+}
+
+// change is e, asked for by o.
+func (o origin) change(e Event) Event {
+	e.Via, e.Service = o.via, o.service
+	return e
 }
 
 // The actions of a change that may await confirmation.
@@ -39,10 +49,10 @@ const (
 	changeReverted  = "reverted"
 )
 
-// revertBy is the why of a revert r asks.
+// revertBy is the why of a revert r asks: through the app socket, followed by the service.
 func revertBy(r *http.Request) string {
-	if fromApp(r) {
-		return revertAskedApp
+	if c, ok := callerOf(r); ok {
+		return revertAskedApp + c.service
 	}
 	return revertAsked
 }
@@ -55,11 +65,12 @@ func revertedEvent(owner, why string) (Event, bool) {
 	if owner == sshOwner {
 		e.Kind, e.Target = evSSHChanged, ""
 	}
+	if service, ok := strings.CutPrefix(why, revertAskedApp); ok {
+		return origin{via: viaApp, service: service}.change(e), true
+	}
 	switch why {
 	case revertAsked:
 		e.Via = viaOperator
-	case revertAskedApp:
-		e.Via = viaApp
 	case notConfirmed, restartedUnconfirmed, rebootedUnconfirmed:
 		e.Reason = why
 	default:
@@ -286,7 +297,7 @@ type changes struct {
 }
 
 // change journals e, a change a request, a window's end or a boot made; counted, the same action
-// by the same socket, ended alike, is counted together whatever it set (Reason, the last's).
+// from the same service or socket, ended alike, is counted together whatever it set (Reason, the last's).
 // written, if any, runs once the journal holds e.
 func (h *Hostd) change(e Event, counted bool, written func()) {
 	if e.At.IsZero() {
@@ -296,7 +307,7 @@ func (h *Hostd) change(e Event, counted bool, written func()) {
 	c.mu.Lock()
 	target := e.Kind + "\x00" + e.Target
 	p := c.of[target]
-	key := strings.Join([]string{e.Action, e.State, e.Via}, "\x00")
+	key := strings.Join([]string{e.Action, e.State, e.Via, e.Service}, "\x00")
 	if counted {
 		if p == nil && !c.closed {
 			p = &tallied{of: map[string]*tally{}}

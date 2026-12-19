@@ -20,7 +20,8 @@ import (
 // the recorded ports, and what derives from them — each route's URL —
 // computed again. The environment never changes a recorded value. It returns the new file, which
 // of its keys hold secrets, and where the front listens with only the ports the install does not
-// hold already; next is nil when nothing changes. Secrets the install generated are kept.
+// hold already; next is nil when nothing changes. Secrets the install generated are kept, and those
+// Stowage itself needs and .env lacks are generated.
 func (in *Installer) changes(env *EnvFile) (next *EnvFile, secrets map[string]bool, probe publish, err error) {
 	o, s := &in.O, in.R.Spec
 	in.byo = nil // a domain is checked against the certificate this run decides on, below
@@ -66,6 +67,14 @@ func (in *Installer) changes(env *EnvFile) (next *EnvFile, secrets map[string]bo
 		next.Set(k, v)
 	}
 	secrets = map[string]bool{}
+	// The same release published again by a later Stowage, which its VM takes as a re-run: what that
+	// Stowage generates for itself is made here, as an upgrade makes it. A secret of the spec's that
+	// is gone is not: a new value would not be the one the stack's data was made with. Nothing is
+	// dropped (retiredToken is the upgrade's): the VM may fall back to the earlier Stowage's OS of this
+	// same release, which brings the stack up from this .env.
+	if err := in.generateMissing(next, in.ownSecrets(), secrets); err != nil {
+		return nil, nil, publish{}, err
+	}
 	var bad []string
 	for _, i := range in.inputList(mode) {
 		secrets[i.Key] = i.Secret

@@ -2683,14 +2683,7 @@ func (l *linter) shapes() {
 		if g := k.HealthGate; g != nil && (g.DeadlineS <= 0 || g.PollS <= 0 || g.PollS >= g.DeadlineS || g.DeadlineAfterResetS < g.DeadlineS) {
 			l.errf(w+".health_gate", "need 0 < poll_s < deadline_s <= deadline_after_reset_s")
 		}
-		seen := map[string]bool{}
-		for _, svc := range k.HostAPI {
-			if seen[svc] {
-				l.errf(w+".host_api", "service %q is named twice", svc)
-			}
-			seen[svc] = true
-			l.service(w+".host_api", svc)
-		}
+		l.hostAPI(w+".host_api", k.HostAPI)
 		switch {
 		case l.s.Backup == nil && !l.s.HasDatabase() && len(l.s.Data.Volumes) > 0:
 			l.warnf("backup", "the VM keeps its data volumes locally and no backup is declared (%s archives them)", providers.VolumesBackup)

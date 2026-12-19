@@ -340,7 +340,7 @@ func TestEachRuleFires(t *testing.T) {
 
 // Every rule not reached from the minimal example, each by one mutation of the full example.
 func TestEachRuleFiresOnFull(t *testing.T) {
-	const sp, cp = specFile, composeFile
+	const sp, cp, hostAPI = specFile, composeFile, "host_api: { api: [status, sets] }"
 	full := filepath.Join(testutil.RepoRoot(t), "examples", "full")
 	kbase, kinit := testutil.KairosPin(t, full, "base"), testutil.KairosPin(t, full, "kairos_init")
 	unpinned := func(ref string) string { r, _, _ := strings.Cut(ref, "@"); return r }
@@ -723,8 +723,14 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"pull is the push docker config", []edit{{sp, "pull: { provider: token, user: atlas-pull, token_env: STOWAGE_PULL_TOKEN }", "pull: { provider: docker-config, config: ci }"}, {sp, "push: { provider: token, user: publisher, token_env: STOWAGE_PUSH_TOKEN }", "push: { provider: docker-config, config: ci/ }"}}, nil, "registry.pull: is registry.push's Docker config"},
 		{"cloud", []edit{{sp, "cloud_publish: [aws, azure, gcp]", "cloud_publish: [ovh]"}}, nil, "unknown cloud"},
 		{"kairos disks policy", []edit{{sp, "disks: opt-in", "disks: sometimes"}}, nil, `shapes.kairos.disks: unknown policy "sometimes" (always, opt-in)`},
-		{"host api service", []edit{{sp, "host_api: [api]", "host_api: [admin]"}}, nil, `shapes.kairos.host_api: service "admin" is not in`},
-		{"host api twice", []edit{{sp, "host_api: [api]", "host_api: [api, api]"}}, nil, `service "api" is named twice`},
+		{"host api service", []edit{{sp, hostAPI, "host_api: { admin: [status] }"}}, nil, `shapes.kairos.host_api: service "admin" is not in`},
+		{"host api service listed", []edit{{sp, hostAPI, "host_api: [admin]"}}, nil, `shapes.kairos.host_api: service "admin" is not in`},
+		{"host api twice", []edit{{sp, hostAPI, "host_api: [api, api]"}}, nil, `service "api" is named twice`},
+		{"host api one variable", []edit{{sp, hostAPI, "host_api: [a-b, a_b]"}}, nil, `shapes.kairos.host_api: "a-b" and "a_b" both give STOWAGE_HOST_TOKEN_A_B`},
+		{"host api no group", []edit{{sp, hostAPI, "host_api: { api: [] }"}}, nil, "shapes.kairos.host_api.api: is empty"},
+		{"host api null group", []edit{{sp, hostAPI, "host_api: { api: }"}}, nil, "shapes.kairos.host_api.api: is empty"},
+		{"host api unknown group", []edit{{sp, hostAPI, "host_api: { api: [status, admin] }"}}, nil, `shapes.kairos.host_api.api: unknown group "admin" (status, sets, backup, network, lifecycle)`},
+		{"host api group twice", []edit{{sp, hostAPI, "host_api: { api: [status, status] }"}}, nil, "shapes.kairos.host_api.api: status is given twice"},
 		{"module name", []edit{{sp, "    pcspkr: {", "    pc-spkr: {"}}, nil, "host.modules.pc-spkr: not a kernel module's name"},
 		{"module loaded and blocked", []edit{{sp, "pcspkr: { block: true,", "pcspkr: { block: true, load: true,"}}, nil, "host.modules.pcspkr: is both loaded and blocked"},
 		{"module blocked with options", []edit{{sp, "pcspkr: { block: true,", "pcspkr: { block: true, options: { x: \"1\" },"}}, nil, "host.modules.pcspkr.options: a blocked module takes no options"},
@@ -2103,7 +2109,7 @@ func TestL4AllowlistToTheHostsNetworkWarnsOnDocker(t *testing.T) {
 	// Its interfaces likewise, without a kairos shape: on the input hook.
 	root = testutil.CopyExample(t, "full")
 	testutil.Edit(t, root, specFile, "upstream: echo:17007, allow_input: ECHO_SOURCES", "upstream: vpn:17007, allow_input: ECHO_SOURCES")
-	testutil.Edit(t, root, specFile, "  kairos:\n    base: "+testutil.KairosPin(t, root, "base")+"\n    kairos_init: "+testutil.KairosPin(t, root, "kairos_init")+"\n    disk_formats: [raw, qcow2, ova, vhd, gce, iso, netboot]\n    cloud_publish: [aws, azure, gcp]\n    disks: opt-in   # always: every ship publishes the disks; opt-in (the default): a ship asked to (--disks)\n    health_gate: { deadline_s: 600, deadline_after_reset_s: 1800, poll_s: 30 }\n    host_api: [api]\n    "+vmSizeLine+"   # vm create's least and default size\n", "")
+	testutil.Edit(t, root, specFile, "  kairos:\n    base: "+testutil.KairosPin(t, root, "base")+"\n    kairos_init: "+testutil.KairosPin(t, root, "kairos_init")+"\n    disk_formats: [raw, qcow2, ova, vhd, gce, iso, netboot]\n    cloud_publish: [aws, azure, gcp]\n    disks: opt-in   # always: every ship publishes the disks; opt-in (the default): a ship asked to (--disks)\n    health_gate: { deadline_s: 600, deadline_after_reset_s: 1800, poll_s: 30 }\n    host_api: { api: [status, sets] }   # the api reads the VM's state and feeds ingest's sets through the host daemon, and nothing else; a list ([api]) gives every group\n    "+vmSizeLine+"   # vm create's least and default size\n", "")
 	testutil.Write(t, root, "audit-allow.yaml", "")
 	const ifaces = "l4.routes[1].interfaces: a Docker host holds it in an nftables table of the install's on its input hook (vpn runs on the host's network) once its operator consents (tune --apply)"
 	if res := run(t, root); !slices.ContainsFunc(res.Findings, func(f Finding) bool { return f.Severity == Warning && strings.Contains(f.String(), ifaces) }) {
@@ -2111,7 +2117,7 @@ func TestL4AllowlistToTheHostsNetworkWarnsOnDocker(t *testing.T) {
 	}
 	// A compose network_mode: host upstream (the VM refuses it, so no kairos shape).
 	root = testutil.CopyExample(t, "full")
-	testutil.Edit(t, root, specFile, "  kairos:\n    base: "+testutil.KairosPin(t, root, "base")+"\n    kairos_init: "+testutil.KairosPin(t, root, "kairos_init")+"\n    disk_formats: [raw, qcow2, ova, vhd, gce, iso, netboot]\n    cloud_publish: [aws, azure, gcp]\n    disks: opt-in   # always: every ship publishes the disks; opt-in (the default): a ship asked to (--disks)\n    health_gate: { deadline_s: 600, deadline_after_reset_s: 1800, poll_s: 30 }\n    host_api: [api]\n    "+vmSizeLine+"   # vm create's least and default size\n", "")
+	testutil.Edit(t, root, specFile, "  kairos:\n    base: "+testutil.KairosPin(t, root, "base")+"\n    kairos_init: "+testutil.KairosPin(t, root, "kairos_init")+"\n    disk_formats: [raw, qcow2, ova, vhd, gce, iso, netboot]\n    cloud_publish: [aws, azure, gcp]\n    disks: opt-in   # always: every ship publishes the disks; opt-in (the default): a ship asked to (--disks)\n    health_gate: { deadline_s: 600, deadline_after_reset_s: 1800, poll_s: 30 }\n    host_api: { api: [status, sets] }   # the api reads the VM's state and feeds ingest's sets through the host daemon, and nothing else; a list ([api]) gives every group\n    "+vmSizeLine+"   # vm create's least and default size\n", "")
 	testutil.Write(t, root, "audit-allow.yaml", "")
 	testutil.Edit(t, root, "deploy/compose.yaml", "    command: [atlas-server, echo, \"17007\", \"17009\"]\n", "    command: [atlas-server, echo, \"17007\", \"17009\"]\n    network_mode: host\n")
 	const compose = "l4.routes[1].allow_input: on the docker shape echo runs on the host's network (its compose network_mode), whose input chain is the Docker host's operator's: the route is open to every source there"
@@ -2173,7 +2179,7 @@ func TestL4AllowlistOnKubernetes(t *testing.T) {
 func TestVMFirewallOnlyKeysWithoutKairosWarn(t *testing.T) {
 	t.Parallel()
 	root := testutil.CopyExample(t, "full")
-	testutil.Edit(t, root, specFile, "  kairos:\n    base: "+testutil.KairosPin(t, root, "base")+"\n    kairos_init: "+testutil.KairosPin(t, root, "kairos_init")+"\n    disk_formats: [raw, qcow2, ova, vhd, gce, iso, netboot]\n    cloud_publish: [aws, azure, gcp]\n    disks: opt-in   # always: every ship publishes the disks; opt-in (the default): a ship asked to (--disks)\n    health_gate: { deadline_s: 600, deadline_after_reset_s: 1800, poll_s: 30 }\n    host_api: [api]\n    "+vmSizeLine+"   # vm create's least and default size\n", "")
+	testutil.Edit(t, root, specFile, "  kairos:\n    base: "+testutil.KairosPin(t, root, "base")+"\n    kairos_init: "+testutil.KairosPin(t, root, "kairos_init")+"\n    disk_formats: [raw, qcow2, ova, vhd, gce, iso, netboot]\n    cloud_publish: [aws, azure, gcp]\n    disks: opt-in   # always: every ship publishes the disks; opt-in (the default): a ship asked to (--disks)\n    health_gate: { deadline_s: 600, deadline_after_reset_s: 1800, poll_s: 30 }\n    host_api: { api: [status, sets] }   # the api reads the VM's state and feeds ingest's sets through the host daemon, and nothing else; a list ([api]) gives every group\n    "+vmSizeLine+"   # vm create's least and default size\n", "")
 	testutil.Write(t, root, "audit-allow.yaml", "") // its entries are the OS bundle's, which the release no longer carries
 	res := run(t, root)
 	if errs := errorsOf(res); len(errs) > 0 {
@@ -3317,6 +3323,17 @@ func TestAFeederWithoutTheAppSocketIsWarned(t *testing.T) {
 	}
 	if !slices.ContainsFunc(got, func(g string) bool { return strings.HasPrefix(g, want) }) || slices.ContainsFunc(got, func(g string) bool { return strings.Contains(g, "services.api.feeds") }) {
 		t.Errorf("findings: %q", got)
+	}
+}
+
+// So is a feeder given the socket without the sets' routes.
+func TestAFeederWithoutTheSetsRoutesIsWarned(t *testing.T) {
+	t.Parallel()
+	root := testutil.CopyExample(t, "full")
+	testutil.Edit(t, root, specFile, "host_api: { api: [status, sets] }", "host_api: { api: [status] }")
+	want := "warning: services.api.feeds: api feeds the sets through the app socket, whose sets routes shapes.kairos.host_api does not give it"
+	if !slices.ContainsFunc(run(t, root).Findings, func(f Finding) bool { return strings.HasPrefix(f.String(), want) }) {
+		t.Errorf("findings: %v", run(t, root).Findings)
 	}
 }
 

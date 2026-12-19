@@ -728,7 +728,7 @@ func (h *Hostd) setBackupConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if changed := backupChanges(was, c); app && len(changed) > 0 {
 		// The operator reads what the app changed in the journal (`events`).
-		if _, err := h.event(Event{Kind: evBackupConfig, Reason: "changed through the app socket: " + strings.Join(changed, ", "), Via: viaApp}); err != nil {
+		if _, err := h.event(originOf(r).change(Event{Kind: evBackupConfig, Reason: "changed through the app socket: " + strings.Join(changed, ", ")})); err != nil {
 			h.O.logf("backup settings: the event: %v", err)
 		}
 	}

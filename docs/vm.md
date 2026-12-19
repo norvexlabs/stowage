@@ -1815,6 +1815,8 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   - `backup.config` — `reason`: `changed through the app socket: <the settings changed>`
     (`destination`, `rclone_config`, `recipients`, `retention_days`, `schedule`, `profile`; the
     values never), and `via`: `app`, each time a service `host_api` names saves the backup settings.
+    In this entry and the changes' below, `service` beside an `app`'s `via` names the service whose token
+    the request carried (absent before the upgrade that gives each its own).
   - `network.changed`, `ssh.changed` — a change of the VM's network or of SSH's sources: `action`,
     `target` (the NIC's role; absent for the primary NIC and for SSH), `via` (the socket the
     request came by: `app` or `operator`). `set` and `reset` carry `reason`, the new settings (a
@@ -1853,14 +1855,32 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
 - The app socket: when `shapes.kairos.host_api` names services — in the OS's release or in the
   release the install runs when the daemon starts (an upgrade's boot brings that one up first, so
   its services reach the socket though the new release names none; it stays served for that boot;
-  an installed release its kept installer cannot tell is logged, `no app socket: …`) — the daemon also serves its API on `/run/<name>/app/app.sock` (0666, in a 0755 directory beside its socket), and every
-  request there must carry `Authorization: Bearer <token>`, the install's `STOWAGE_HOST_TOKEN`
-  (64 hex digits generated at the first install, or by the upgrade to a release that names
-  services first); before an install records one, or with another token, the answer is 401.
+  an installed release its kept installer cannot tell is logged, `no service of the installed release reaches the app socket: …`) — the daemon also serves its API on `/run/<name>/app/app.sock` (0666, in a 0755 directory beside its socket), and every
+  request there must carry `Authorization: Bearer <token>`, the calling service's own token (64 hex
+  digits, in its container's `STOWAGE_HOST_TOKEN`; the install's `.env` holds it as
+  `STOWAGE_HOST_TOKEN_<SERVICE>`, the name upper-cased, `-` and `.` as `_`), generated at the first
+  install or by the upgrade to the first release that names the service (or, like the backup key, by
+  the boot of the same release published again by a Stowage that needs it), and dropped by the
+  upgrade to one that no longer does; before an install records one, or with another token, the answer is 401.
+  A service reaches the routes of the groups `host_api` gives it in the release the install runs, every
+  group in the list form; another route answers 403, naming the group it lacks:
+  - `status`: every `GET` the app socket serves — `status`, `services`, a service's `logs`, `health`,
+    `updates`, `job`, `events`, `network`, `uplinks`, `lan`, `ssh-allow`, `rollback` and `reset-db` (what each
+    would do), `backup/config`, `backup/status`, `backup/list`. A service that starts a job reads how it
+    goes (`job`, `events`) with this group;
+  - `sets`: `POST nftables/<table>/sets/<set>`;
+  - `backup`: `POST backup`, `backup/config` and `backup/verify`;
+  - `network`: `POST network`, `network/confirm`, `network/revert`, `network/reset` and `uplinks`;
+  - `lifecycle`: `POST services/<service>/<action>`, `upgrade`, `rollback`, `reboot` and `shutdown`.
+
+  An install made by a release built with Stowage 0.73 or earlier holds one `STOWAGE_HOST_TOKEN` for every service: the
+  daemon of the OS that upgrades it takes it, for every group, until that upgrade replaces it. The same release published again keeps it
+  beside the new ones until the next upgrade, as the VM may fall back to the OS that reads it.
+
   `POST /v1/nftables/<table>/sets/<set>` (`{"add": […], "delete": […]}`, 1 to 1024 elements)
   feeds a named set of a service's nftables table (`services.<name>.nftables`, the table the
   service's name): a table no service has, or a set its file does not declare, is 404, a set an
-  input fills (`services.<name>.sets`) 409; any service given the socket feeds any table's sets
+  input fills (`services.<name>.sets`) 409; any service given the `sets` routes feeds any table's sets
   (`services.<name>.feeds` makes a load of the table recreate it); each element
   is an IP address, a prefix, a port (0 to 65535) or a range of two of one kind (low first, one
   address family), or their concatenation (`a . b`), written as such — a host
@@ -1886,7 +1906,7 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   (`DELETE backup/config`), run over SSH alone, and so does an `upgrade` with `skip_backup` (the
   backup a failed migration is restored from) or with `inputs` (values the install records,
   secrets among them). `network` stays the app's, `revert_secs` 0
-  included: a service holding the token can move the VM to an address nothing reaches, which
+  included: a service given the `network` routes can move the VM to an address nothing reaches, which
   the console undoes. Of the backup settings, the app changes the schedule and the profile. The ones
   that can lose the backups, or hand them to another — the destination (a remote of the
   operator's rclone config, and a path), the recipients and the retention — are the operator's:
@@ -1927,7 +1947,7 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   journaled (`backup.config`; a save changing nothing, none).
   A daemon serving elsewhere (the hidden `--socket`) says so, as the services still mount
   `/run/<name>/app`. The services named, and only they, mount `/run/<name>/app` read-only at `/run/stowage-host`
-  and are given `STOWAGE_HOST_SOCKET=/run/stowage-host/app.sock` and `STOWAGE_HOST_TOKEN`
+  and are given `STOWAGE_HOST_SOCKET=/run/stowage-host/app.sock` and `STOWAGE_HOST_TOKEN`, each its own,
   (through the front's compose file, `stowage-front.yaml`). A Docker install records no token and
   mounts nothing.
 - The daemon's API is JSON over HTTP on the socket, under `/v1`: `GET status` (`format`,

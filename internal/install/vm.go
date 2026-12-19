@@ -46,7 +46,9 @@ func RunDir(name string) string { return "/run/" + name }
 func Socket(name string) string { return filepath.Join(RunDir(name), "host.sock") }
 
 // The host daemon's app socket, which the services shapes.kairos.host_api names reach through
-// their mount of AppDir at HostAppMount, given the token HostTokenVar records.
+// their mount of AppDir at HostAppMount. HostTokenVar is the container's own token, which .env holds
+// under the service's variable (spec.HostTokenVar). In the .env of an install whose release is an
+// earlier Stowage's, HostTokenVar is the one token every service it names holds, until the upgrade.
 const (
 	HostTokenVar  = "STOWAGE_HOST_TOKEN"
 	HostSocketVar = "STOWAGE_HOST_SOCKET"
@@ -69,20 +71,47 @@ type hostAPI struct {
 // hostAPI is what the stack of a VM install gives the app socket; nothing elsewhere.
 func (in *Installer) hostAPI() hostAPI {
 	k := in.R.Spec.Shapes.Kairos
-	if !in.O.Preloaded || k == nil || len(k.HostAPI) == 0 {
+	if !in.O.Preloaded || k == nil || len(k.HostAPI.Services()) == 0 {
 		return hostAPI{}
 	}
-	return hostAPI{services: k.HostAPI, dir: AppDir(in.R.Spec.Name)}
+	return hostAPI{services: k.HostAPI.Services(), dir: AppDir(in.R.Spec.Name)}
 }
 
 // secrets are the secrets an install generates: the spec's, the backup key of a release that runs
-// backups, and on a VM whose stack reaches the host daemon, the app socket's token.
+// backups, and on a VM, the app socket's token of each service that reaches the host daemon.
 func (in *Installer) secrets() []spec.Secret {
-	out := append(slices.Clone(in.R.Spec.Secrets), in.backupSecret()...)
-	if len(in.hostAPI().services) > 0 {
-		out = append(out, spec.Secret{Key: HostTokenVar, Gen: "hex32"})
+	return append(slices.Clone(in.R.Spec.Secrets), in.ownSecrets()...)
+}
+
+// ownSecrets are the secrets an install generates for Stowage's own use, none of the spec's.
+func (in *Installer) ownSecrets() []spec.Secret {
+	out := in.backupSecret()
+	for _, svc := range in.hostAPI().services {
+		out = append(out, spec.Secret{Key: spec.HostTokenVar(svc), Gen: "hex32"})
 	}
 	return out
+}
+
+// generateMissing sets in env each secret of list it does not hold, and marks it in secrets.
+func (in *Installer) generateMissing(env *EnvFile, list []spec.Secret, secrets map[string]bool) error {
+	for _, sec := range list {
+		if _, ok := env.Get(sec.Key); ok {
+			continue
+		}
+		v, err := generate(in.O.rand(), sec.Gen)
+		if err != nil {
+			return fmt.Errorf("secret %s: %w", sec.Key, err)
+		}
+		env.Set(sec.Key, v)
+		secrets[sec.Key] = true
+	}
+	return nil
+}
+
+// retiredToken reports whether k, of the .env an upgrade starts from, is a token of the app socket
+// this release gives no service: one it no longer names, or an earlier Stowage's single one.
+func (in *Installer) retiredToken(k string) bool {
+	return (k == HostTokenVar || strings.HasPrefix(k, spec.HostTokenVar(""))) && !in.secretKey(k)
 }
 
 // SettingsFile is where a VM's cloud-config writes the settings of its first install.

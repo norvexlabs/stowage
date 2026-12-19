@@ -833,7 +833,7 @@ func TestADockerHostWarnsOfASetOnlyTheAppSocketFeeds(t *testing.T) {
 	in.R.Nftables["vpn"] = []byte("table inet vpn {\n\tset peers {\n\t\ttype ipv4_addr\n\t}\n\tset allowed {\n\t\ttype ipv4_addr\n\t}\n}\n")
 	in.R.Nftables["probe"] = []byte("table inet probe {\n\tset seen {\n\t\ttype ipv4_addr\n\t}\n}\n")
 	in.R.Spec.Services = map[string]spec.Service{"vpn": {Sets: map[string]string{"allowed": "ALLOWED"}}, "api": {Feeds: []string{"vpn"}}, "probe": {}}
-	in.R.Spec.Shapes.Kairos = &spec.KairosShape{HostAPI: []string{"api"}}
+	in.R.Spec.Shapes.Kairos = &spec.KairosShape{HostAPI: spec.HostAPI{Every: []string{"api"}}}
 	if err := in.writeGateway(gatewayRecord{Digest: dirDigest(in.gatewayDir()), Dir: in.gatewayDir()}); err != nil {
 		t.Fatal(err)
 	}

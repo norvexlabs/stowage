@@ -29,7 +29,7 @@ import (
 func TestTheVMServesNoAudit(t *testing.T) {
 	t.Parallel()
 	_, d, _, _ := backupVM(t)
-	for _, h := range []http.Handler{d.Handler(), d.routes(true)} {
+	for _, h := range []http.Handler{d.Handler(), asCaller(d, "")} {
 		if code := call(t, h, "POST", "/v1/audit", AuditOptions{}, nil); code != 404 && code != 405 {
 			t.Errorf("POST /v1/audit: %d", code)
 		}

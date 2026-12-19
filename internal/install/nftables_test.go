@@ -299,7 +299,7 @@ func TestTheSetsRouteFeedsTheServicesOwnSets(t *testing.T) {
 	r := testRelease(t, "1.0.0")
 	r.Nftables = map[string][]byte{"ingest": []byte(ingestTable)}
 	h := &Hostd{R: r, O: Options{Dir: t.TempDir(), Host: host}}
-	api := h.routes(true)
+	api := asCaller(h, "")
 	post := func(path, body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		api.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))

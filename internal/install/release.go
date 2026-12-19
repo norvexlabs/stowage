@@ -284,15 +284,15 @@ func payloadReset(raw []byte) (reset []string, volumes map[string]spec.Volume, o
 }
 
 // payloadHostAPI is the shapes.kairos.host_api a release's spec.json records (Shapes.Kairos.HostAPI,
-// the spec's Go field names), read as payloadBaseline reads the baseline: nil when it is unread.
-func payloadHostAPI(raw []byte) []string {
+// the spec's Go field names), read as payloadBaseline reads the baseline: no service when it is unread.
+func payloadHostAPI(raw []byte) spec.HostAPI {
 	var s struct {
 		Shapes struct {
-			Kairos *struct{ HostAPI []string }
+			Kairos *struct{ HostAPI spec.HostAPI }
 		}
 	}
 	if json.Unmarshal(raw, &s) != nil || s.Shapes.Kairos == nil {
-		return nil
+		return spec.HostAPI{}
 	}
 	return s.Shapes.Kairos.HostAPI
 }

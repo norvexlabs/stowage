@@ -469,7 +469,7 @@ func TestTheDaemonExportsTheSecretsEncrypted(t *testing.T) {
 	if err := yaml.Unmarshal(decrypt(t, []byte(got.File), key), &f); err != nil {
 		t.Fatal(err)
 	}
-	if f.Project != "notes" || f.Secrets["SESSION_SECRET"] != get(e.readEnv(), "SESSION_SECRET") || f.Secrets[HostTokenVar] == "" {
+	if f.Project != "notes" || f.Secrets["SESSION_SECRET"] != get(e.readEnv(), "SESSION_SECRET") || f.Secrets[spec.HostTokenVar("api")] == "" {
 		t.Errorf("%+v", f)
 	}
 	var e400 errOf

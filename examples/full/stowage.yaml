@@ -255,5 +255,5 @@ shapes:
     cloud_publish: [aws, azure, gcp]
     disks: opt-in   # always: every ship publishes the disks; opt-in (the default): a ship asked to (--disks)
     health_gate: { deadline_s: 600, deadline_after_reset_s: 1800, poll_s: 30 }
-    host_api: [api]
+    host_api: { api: [status, sets] }   # the api reads the VM's state and feeds ingest's sets through the host daemon, and nothing else; a list ([api]) gives every group
     size: { min: { cpus: 3, memory: 2G, disk: 20G }, recommended: { cpus: 4, memory: 8G, disk: 40G } }   # vm create's least and default size

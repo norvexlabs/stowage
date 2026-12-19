@@ -245,11 +245,11 @@ type Hostd struct {
 	primaryDown atomic.Bool
 	// uplinkMode is the mode the uplinks run in (mode); nil is auto.
 	uplinkMode atomic.Pointer[kairos.UplinkMode]
-	// tokenMu guards token, the app socket's token as .env held it when tokenFile described it
-	// (appToken).
-	tokenMu   sync.Mutex
-	token     string
-	tokenFile os.FileInfo
+	// callersMu guards callers, the app socket's as callersRead's files told them (appCallers).
+	callersMu   sync.Mutex
+	callers     []appCaller
+	callersRead callersRead
+	callersErr  string // the last failed read logged, told once
 	// changes are the changes' entries on their way to the journal.
 	changes changes
 	// endings are the ends of the changes awaiting confirmation not journaled yet, by owner
@@ -564,8 +564,8 @@ var serviceName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
 // root's and Group's; without that group, root's alone. When the stack's services reach the daemon
 // (shapes.kairos.host_api, the OS's release's or the installed one's: appServed), the API is
 // served too on the app socket, in the directory app beside
-// path, which those services mount: any process may connect to it, and every request carries the
-// install's token (AppHandler).
+// path, which those services mount: any process may connect to it, and every request carries a
+// service's token (AppHandler).
 func (h *Hostd) Serve(ctx context.Context, path string) error {
 	// The daemon's own: whatever ends Serve (the stop, a server failing) stops what runs on.
 	ctx, stopAll := context.WithCancel(ctx)
@@ -721,18 +721,15 @@ func (h *Hostd) Serve(ctx context.Context, path string) error {
 // kept installer. An upgrade's boot brings the installed release up before upgrading, and its
 // services must reach the daemon then, whatever the OS's release names.
 func (h *Hostd) appServed() bool {
-	if k := h.R.Spec.Shapes.Kairos; k != nil && len(k.HostAPI) > 0 {
+	if k := h.R.Spec.Shapes.Kairos; k != nil && len(k.HostAPI.Services()) > 0 {
 		return true
 	}
 	in, _ := h.run()
-	files, err := payload.Read(in.ctl())
+	api, err := keptHostAPI(in)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			h.O.logf("no app socket: the installed release's host_api cannot be read from %s: %v", in.ctl(), err)
-		}
-		return false
+		h.O.logf("%v", err)
 	}
-	return len(payloadHostAPI(files[payload.Spec])) > 0
+	return len(api.Services()) > 0
 }
 
 // listen listens on the unix socket path with the owner and mode perm gives it. The socket is made
@@ -794,31 +791,51 @@ func own(p string, gid int, mode os.FileMode) error {
 	return os.Chmod(p, mode)
 }
 
-// appCaller marks a request's context as the app socket's.
-type appCaller struct{}
+// appCaller is the service a request of the app socket comes from: its name (empty behind the one
+// token of an earlier Stowage's install, which tells no service), its token, and the groups of
+// routes it may call.
+type appCaller struct {
+	service string
+	token   string
+	may     func(group string) bool
+}
+
+// appCallerKey is the key of the app socket's caller in a request's context.
+type appCallerKey struct{}
+
+// callerOf is the service r came from through the app socket; false off it.
+func callerOf(r *http.Request) (appCaller, bool) {
+	c, ok := r.Context().Value(appCallerKey{}).(appCaller)
+	return c, ok
+}
 
 // fromApp is whether r came through the app socket.
-func fromApp(r *http.Request) bool { b, _ := r.Context().Value(appCaller{}).(bool); return b }
+func fromApp(r *http.Request) bool { _, ok := callerOf(r); return ok }
 
 // Handler is the API, as the operator's socket serves it.
 func (h *Hostd) Handler() http.Handler { return h.routes(false) }
 
-// routes is the API; for the app socket (app), what each route says the app may reach, and a
-// 403 for the others: every route states it where it is registered.
-func (h *Hostd) routes(app bool) http.Handler {
+// routes is the API; for the app socket (onApp), each route of a group to a service given that
+// group, and a 403 for the others: every route states its group, or that it is the operator's, where
+// it is registered.
+func (h *Hostd) routes(onApp bool) http.Handler {
 	if h.ctx == nil {
 		h.ctx = context.Background()
 	}
 	mux := http.NewServeMux()
-	handle := func(pattern string, f http.HandlerFunc, appToo bool) {
+	handle := func(group, pattern string, f http.HandlerFunc) {
 		switch serve := f; {
-		case app && !appToo:
+		case onApp && group == "":
 			f = func(w http.ResponseWriter, r *http.Request) {
 				reply(w, http.StatusForbidden, map[string]string{"error": "the host daemon's app socket does not serve " + pattern + ": run it as the operator"})
 			}
-		case app:
+		case onApp:
 			f = func(w http.ResponseWriter, r *http.Request) {
-				serve(w, r.WithContext(context.WithValue(r.Context(), appCaller{}, true)))
+				if c, ok := callerOf(r); !ok || !c.may(group) {
+					reply(w, http.StatusForbidden, map[string]string{"error": fmt.Sprintf("the host daemon's app socket serves %s to a service given the %s routes, which shapes.kairos.host_api does not give %s", pattern, group, cmp.Or(c.service, "this one"))})
+					return
+				}
+				serve(w, r)
 			}
 		}
 		mux.HandleFunc(pattern, f)
@@ -826,47 +843,47 @@ func (h *Hostd) routes(app bool) http.Handler {
 	// The app reaches what operates the install; the operator's alone are the routes that hand
 	// out or replace the secrets, erase or overwrite the data, re-run the hook (whose outputs
 	// include credentials), issue a kit, stop the backups, or run a command in a container.
-	both := func(pattern string, f http.HandlerFunc) { handle(pattern, f, true) }
-	operator := func(pattern string, f http.HandlerFunc) { handle(pattern, f, false) }
-	both("GET /v1/status", h.status)
-	both("GET /v1/services", h.services)
-	both("GET /v1/services/{service}/logs", h.logs)
-	both("POST /v1/services/{service}/{action}", h.serviceAction)
+	app := handle
+	operator := func(pattern string, f http.HandlerFunc) { handle("", pattern, f) }
+	app(spec.HostStatus, "GET /v1/status", h.status)
+	app(spec.HostStatus, "GET /v1/services", h.services)
+	app(spec.HostStatus, "GET /v1/services/{service}/logs", h.logs)
+	app(spec.HostLifecycle, "POST /v1/services/{service}/{action}", h.serviceAction)
 	operator("POST /v1/services/{service}/exec", h.execService)
 	operator("POST /v1/provision", h.provision)
-	both("GET /v1/reset-db", h.resetDBPlan)
+	app(spec.HostStatus, "GET /v1/reset-db", h.resetDBPlan)
 	operator("POST /v1/reset-db/plan", h.resetDBPlanWith)
 	operator("POST /v1/reset-db", h.resetDB)
-	both("GET /v1/health", h.health)
-	both("GET /v1/updates", h.updates)
-	both("POST /v1/upgrade", h.upgrade)
-	both("GET /v1/rollback", h.rollbackPlan)
-	both("POST /v1/rollback", h.rollback)
-	both("GET /v1/job", h.jobStatus)
-	both("GET /v1/events", h.events)
-	both("POST /v1/reboot", func(w http.ResponseWriter, r *http.Request) { h.power(w, r, "reboot") })
-	both("POST /v1/shutdown", func(w http.ResponseWriter, r *http.Request) { h.power(w, r, "poweroff") })
-	both("GET /v1/network", h.network)
-	both("POST /v1/network", h.setNetwork)
-	both("POST /v1/network/confirm", h.confirmNetwork)
-	both("POST /v1/network/revert", h.revertNetwork)
-	both("POST /v1/network/reset", h.resetNetwork)
-	both("POST /v1/nftables/{table}/sets/{set}", h.setElements)
+	app(spec.HostStatus, "GET /v1/health", h.health)
+	app(spec.HostStatus, "GET /v1/updates", h.updates)
+	app(spec.HostLifecycle, "POST /v1/upgrade", h.upgrade)
+	app(spec.HostStatus, "GET /v1/rollback", h.rollbackPlan)
+	app(spec.HostLifecycle, "POST /v1/rollback", h.rollback)
+	app(spec.HostStatus, "GET /v1/job", h.jobStatus)
+	app(spec.HostStatus, "GET /v1/events", h.events)
+	app(spec.HostLifecycle, "POST /v1/reboot", func(w http.ResponseWriter, r *http.Request) { h.power(w, r, "reboot") })
+	app(spec.HostLifecycle, "POST /v1/shutdown", func(w http.ResponseWriter, r *http.Request) { h.power(w, r, "poweroff") })
+	app(spec.HostStatus, "GET /v1/network", h.network)
+	app(spec.HostNetwork, "POST /v1/network", h.setNetwork)
+	app(spec.HostNetwork, "POST /v1/network/confirm", h.confirmNetwork)
+	app(spec.HostNetwork, "POST /v1/network/revert", h.revertNetwork)
+	app(spec.HostNetwork, "POST /v1/network/reset", h.resetNetwork)
+	app(spec.HostSets, "POST /v1/nftables/{table}/sets/{set}", h.setElements)
 	// Who may log in is the operator's to change: the app reads it alone.
-	both("GET /v1/uplinks", h.uplinks)
-	both("POST /v1/uplinks", h.setUplinks)
-	both("GET /v1/lan", h.lan)
-	both("GET /v1/ssh-allow", h.sshAllow)
+	app(spec.HostStatus, "GET /v1/uplinks", h.uplinks)
+	app(spec.HostNetwork, "POST /v1/uplinks", h.setUplinks)
+	app(spec.HostStatus, "GET /v1/lan", h.lan)
+	app(spec.HostStatus, "GET /v1/ssh-allow", h.sshAllow)
 	operator("POST /v1/ssh-allow", h.setSSHAllow)
 	operator("POST /v1/ssh-allow/confirm", h.confirmSSHAllow)
 	operator("POST /v1/ssh-allow/revert", h.revertSSHAllow)
-	both("GET /v1/backup/config", h.backupConfig)
-	both("POST /v1/backup/config", h.setBackupConfig) // the lock's checks are its own
+	app(spec.HostStatus, "GET /v1/backup/config", h.backupConfig)
+	app(spec.HostBackup, "POST /v1/backup/config", h.setBackupConfig) // the lock's checks are its own
 	operator("DELETE /v1/backup/config", h.removeBackupConfig)
-	both("POST /v1/backup", h.startBackup)
-	both("GET /v1/backup/status", h.backupStatus)
-	both("GET /v1/backup/list", h.listBackups)
-	both("POST /v1/backup/verify", h.verifyBackup)
+	app(spec.HostBackup, "POST /v1/backup", h.startBackup)
+	app(spec.HostStatus, "GET /v1/backup/status", h.backupStatus)
+	app(spec.HostStatus, "GET /v1/backup/list", h.listBackups)
+	app(spec.HostBackup, "POST /v1/backup/verify", h.verifyBackup)
 	operator("GET /v1/backup/export", h.exportBackup)
 	operator("POST /v1/secrets/export", h.exportSecrets)
 	operator("POST /v1/kits", h.createKit)
@@ -879,52 +896,118 @@ func (h *Hostd) routes(app bool) http.Handler {
 	return mux
 }
 
-// AppHandler is the API as the app socket serves it: each request must carry the install's token
-// (HostTokenVar), as the install holds it now (appToken), as "Authorization: Bearer <token>".
-// Before the install records one, every request is refused. The operator's routes answer 403
-// (routes).
+// AppHandler is the API as the app socket serves it: each request must carry the token of a service
+// given the socket, as the install holds it now (appCallers), as "Authorization: Bearer <token>",
+// and reaches the routes of that service's groups. Before the install records a token, every request
+// is refused. The operator's routes answer 403 (routes).
 func (h *Hostd) AppHandler() http.Handler {
 	api := h.routes(true)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		want := h.appToken()
 		got, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if want == "" || !bearer || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
-			reply(w, http.StatusUnauthorized, map[string]string{"error": "the host daemon's app socket needs the install's token: Authorization: Bearer $" + HostTokenVar})
+		var from *appCaller
+		callers := h.appCallers()
+		for i, c := range callers { // each compared, whichever matches
+			if subtle.ConstantTimeCompare([]byte(got), []byte(c.token)) == 1 {
+				from = &callers[i]
+			}
+		}
+		if from == nil || !bearer {
+			reply(w, http.StatusUnauthorized, map[string]string{"error": "the host daemon's app socket needs the service's token: Authorization: Bearer $" + HostTokenVar})
 			return
 		}
-		api.ServeHTTP(w, r)
+		api.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), appCallerKey{}, *from)))
 	})
 }
 
-// appToken is the install's token (HostTokenVar) as its .env holds it; "" before the install
-// records one. The file is read again only once it changed (another file, size or time) since the
-// read the token was kept from: it is stat'ed before it is read, so a change during the read is
-// seen at the next request.
-func (h *Hostd) appToken() string {
+// callersRead is what the app socket's callers were read from: .env and the kept installer (nil
+// when absent), as they stat'ed before the read.
+type callersRead struct{ env, ctl os.FileInfo }
+
+// unchanged reports whether a and b, each nil for an absent file, are one file unchanged: the same
+// file, size and time.
+func unchanged(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+// appCallers are the services the app socket answers: those the release the install runs names
+// (installedHostAPI), each with its token in .env and its groups, and whoever holds the one token of
+// an earlier Stowage's install, with every group, until the upgrade drops it. None before the
+// install records a token. The files are read again only once one changed since the read kept: they
+// are stat'ed before they are read, so a change during the read is seen at the next request.
+func (h *Hostd) appCallers() []appCaller {
 	in, _ := h.run()
 	dir, err := filepath.Abs(in.O.Dir)
 	if err != nil {
-		return ""
+		return nil
 	}
 	path := filepath.Join(dir, envName)
-	fi, err := os.Stat(path)
-	h.tokenMu.Lock()
-	defer h.tokenMu.Unlock()
-	if err != nil {
-		h.tokenFile, h.token = nil, ""
-		return ""
+	var now callersRead
+	h.callersMu.Lock()
+	defer h.callersMu.Unlock()
+	if now.env, err = os.Stat(path); err != nil {
+		h.callersRead, h.callers = callersRead{}, nil
+		return nil
 	}
-	if old := h.tokenFile; old != nil && os.SameFile(old, fi) && old.Size() == fi.Size() && old.ModTime().Equal(fi.ModTime()) {
-		return h.token
+	if now.ctl, err = os.Stat(in.ctl()); err != nil {
+		now.ctl = nil
 	}
+	if was := h.callersRead; was.env != nil && unchanged(was.env, now.env) && unchanged(was.ctl, now.ctl) {
+		return h.callers
+	}
+	h.callersRead, h.callers = callersRead{}, nil
 	env, err := ReadEnvFile(path)
 	if err != nil {
-		h.tokenFile, h.token = nil, ""
-		return ""
+		return nil
 	}
-	h.token, _ = env.Get(HostTokenVar)
-	h.tokenFile = fi
-	return h.token
+	var callers []appCaller
+	api, unread := h.installedHostAPI(in, env)
+	if unread == nil {
+		h.callersErr = ""
+	} else if msg := unread.Error(); msg != h.callersErr {
+		h.callersErr = msg
+		h.O.logf("%s", msg)
+	}
+	for _, svc := range api.Services() {
+		if token, _ := env.Get(spec.HostTokenVar(svc)); token != "" {
+			callers = append(callers, appCaller{service: svc, token: token, may: func(group string) bool { return api.Allows(svc, group) }})
+		}
+	}
+	if token, _ := env.Get(HostTokenVar); token != "" {
+		callers = append(callers, appCaller{token: token, may: func(string) bool { return true }})
+	}
+	if unread == nil { // a read that failed is tried again at the next request
+		h.callersRead, h.callers = now, callers
+	}
+	return callers
+}
+
+// installedHostAPI is the shapes.kairos.host_api of the release env records: the OS's own, or
+// another, read from its kept installer (keptHostAPI).
+func (h *Hostd) installedHostAPI(in *Installer, env *EnvFile) (spec.HostAPI, error) {
+	_, version, revision := runs(env)
+	if m := h.R.Manifest; version == m.ProjectVersion && revision == strconv.Itoa(m.Revision) {
+		if k := h.R.Spec.Shapes.Kairos; k != nil {
+			return k.HostAPI, nil
+		}
+		return spec.HostAPI{}, nil
+	}
+	return keptHostAPI(in)
+}
+
+// keptHostAPI is the shapes.kairos.host_api of the kept installer's release; no service when there
+// is none.
+func keptHostAPI(in *Installer) (spec.HostAPI, error) {
+	files, err := payload.Read(in.ctl())
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return spec.HostAPI{}, nil
+	case err != nil:
+		return spec.HostAPI{}, fmt.Errorf("no service of the installed release reaches the app socket: its host_api cannot be read from %s: %w", in.ctl(), err)
+	}
+	return payloadHostAPI(files[payload.Spec]), nil
 }
 
 // httpError is an error with the status it is answered with.
@@ -1613,7 +1696,7 @@ func (h *Hostd) serviceAction(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	_, err = in.Compose(ctx, env, nil, append(args, svc)...)
 	h.changed()
-	e := Event{Kind: evServiceAction, Target: svc, Action: r.PathValue("action"), State: "done", Via: via(r)}
+	e := originOf(r).change(Event{Kind: evServiceAction, Target: svc, Action: r.PathValue("action"), State: "done"})
 	if err != nil {
 		e.State = "failed"
 	}

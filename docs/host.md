@@ -227,7 +227,7 @@ nft refuses then leave the table loaded alone (`services.<name>.sets (…): nft 
 elements at boot, so the table loads without them (the install's start fills them again): …`,
 in the unit's journal), their script removed so the boot's start writes them again; a script
 that does not read makes the start load the table again with its sets. On a Docker host (once consented, below), a set
-of a table the app socket feeds (its service or a feeder of it in `shapes.kairos.host_api`) that
+of a table the app socket feeds (its service or a feeder of it, given the `sets` routes by `shapes.kairos.host_api`) that
 no input fills is warned at each start (`warning: the set <set> of the table inet <name> is fed
 through the VM's app socket, which a Docker host does not serve: it stays as the table declares
 it here unless its own rules fill it (services.<name>.sets fills a set from an input)`), once a release.

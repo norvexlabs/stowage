@@ -124,7 +124,10 @@ type Event struct {
 	// Reboot, on a job's end, is the reboot or power-off the job scheduled as its last step.
 	Reboot *EventReboot `json:"reboot,omitempty"`
 	// Via, on a change a request made, is the socket it came by: app or operator.
-	Via string `json:"via,omitempty"`
+	// Service, beside an app's Via, is the service whose token the request carried; absent behind the
+	// one token of an earlier Stowage's install.
+	Via     string `json:"via,omitempty"`
+	Service string `json:"service,omitempty"`
 	// Deadline, on a change awaiting confirmation, is when it is undone without one.
 	Deadline *time.Time `json:"deadline,omitempty"`
 	// Changes is how many requests an entry that counts the same change counts (counted); Added and
@@ -815,6 +818,7 @@ func printEvent(w io.Writer, e Event) {
 	field("state", e.State)
 	field("action", e.Action)
 	field("via", e.Via)
+	field("service", e.Service)
 	if e.Deadline != nil {
 		field("deadline", e.Deadline.UTC().Format(time.RFC3339))
 	}

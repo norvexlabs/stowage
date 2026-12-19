@@ -852,7 +852,7 @@ func (in *Installer) upgradeEnv(env *EnvFile, mode string, added []input, values
 	s := in.R.Spec
 	next := NewEnvFile()
 	for _, k := range env.Keys() {
-		if slices.Contains(in.dropped.inputs, k) {
+		if slices.Contains(in.dropped.inputs, k) || in.retiredToken(k) {
 			continue
 		}
 		v, _ := env.Get(k)
@@ -868,16 +868,8 @@ func (in *Installer) upgradeEnv(env *EnvFile, mode string, added []input, values
 		derived[i.Key] = in.derived[i.Key]
 	}
 	recordDerived(next, derived)
-	for _, sec := range in.secrets() {
-		if _, ok := next.Get(sec.Key); ok {
-			continue
-		}
-		v, err := generate(in.O.rand(), sec.Gen)
-		if err != nil {
-			return nil, nil, fmt.Errorf("secret %s: %w", sec.Key, err)
-		}
-		next.Set(sec.Key, v)
-		secrets[sec.Key] = true
+	if err := in.generateMissing(next, in.secrets(), secrets); err != nil {
+		return nil, nil, err
 	}
 	rotationVars(in.secrets(), func(k string) bool { _, ok := next.Get(k); return ok }, func(k, v string) { next.Set(k, v); secrets[k] = true })
 	acceptedVars(in.secrets(), func(k string) string { v, _ := next.Get(k); return v }, func(k, v string) { next.Set(k, v); secrets[k] = true })

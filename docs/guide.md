@@ -279,7 +279,7 @@ the loop to try before your operators do.
   3 GB, several minutes) and the disks. Operators run `sh <name>.sh vm create`, boot the disk with
   its seed, and manage the VM with `<short>-stow` on it. Add a `backup` provider for the VM's
   encrypted backups, `health_gate` to tune the boot check, `host_api` for services that may
-  call the host daemon, and `size` for the least and the recommended VM (`vm create`'s default).
+  call the host daemon (`{ console: [status, backup] }`: give each the groups of routes it needs), and `size` for the least and the recommended VM (`vm create`'s default).
 
 ## Stacks that are not only HTTP
 

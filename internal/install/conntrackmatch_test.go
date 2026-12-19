@@ -347,7 +347,7 @@ func TestTheSetsRouteEndsTheFlowsOfTheChangedElements(t *testing.T) {
 				return len(ended), nil
 			}}}
 		w := httptest.NewRecorder()
-		h.routes(true).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/nftables/ingest/sets/probes", strings.NewReader(c.body)))
+		asCaller(h, "").ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/nftables/ingest/sets/probes", strings.NewReader(c.body)))
 		var done SetElementsDone
 		if err := json.Unmarshal(w.Body.Bytes(), &done); w.Code != http.StatusOK || err != nil {
 			t.Fatalf("%s: %d %s", c.name, w.Code, w.Body)
@@ -463,7 +463,7 @@ func TestARefusedDeletionEndsTheAdditionsFlows(t *testing.T) {
 		}}}
 	post := func(body string) (int, SetElementsDone) {
 		w := httptest.NewRecorder()
-		h.routes(true).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/nftables/ingest/sets/probes", strings.NewReader(body)))
+		asCaller(h, "").ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/nftables/ingest/sets/probes", strings.NewReader(body)))
 		var done SetElementsDone
 		if err := json.Unmarshal(w.Body.Bytes(), &done); err != nil {
 			t.Fatalf("%d %s", w.Code, w.Body)
@@ -502,7 +502,7 @@ func TestAClientGoneAfterTheChangeStillEndsItsFlows(t *testing.T) {
 			return deletes, nil
 		}}}
 	w := httptest.NewRecorder()
-	h.routes(true).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/nftables/ingest/sets/probes", strings.NewReader(`{"add": ["192.0.2.2"]}`)).WithContext(ctx))
+	asCaller(h, "").ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/nftables/ingest/sets/probes", strings.NewReader(`{"add": ["192.0.2.2"]}`)).WithContext(ctx))
 	if deletes != 1 || strings.Contains(w.Body.String(), "warning") {
 		t.Errorf("%d deletions: %s", deletes, w.Body)
 	}

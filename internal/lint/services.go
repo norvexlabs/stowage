@@ -127,8 +127,43 @@ func (l *linter) serviceSets(at, name string, svc spec.Service, text string) {
 		switch {
 		case kairos == nil:
 			l.warnf(w, "only the VM's app socket feeds a table's sets (a kairos shape)")
-		case !slices.Contains(kairos.HostAPI, name):
+		case slices.Contains(kairos.HostAPI.Services(), name) && !kairos.HostAPI.Allows(name, spec.HostSets):
+			l.warnf(w, "%s feeds the sets through the app socket, whose %s routes shapes.kairos.host_api does not give it", name, spec.HostSets)
+		case !kairos.HostAPI.Allows(name, spec.HostSets):
 			l.warnf(w, "%s feeds the sets through the app socket, which shapes.kairos.host_api does not give it", name)
+		}
+	}
+}
+
+// hostAPI checks host_api: services of the compose file, each named once and given a variable of
+// its own for its token, and in the mapping form, groups the daemon's routes have.
+func (l *linter) hostAPI(at string, a spec.HostAPI) {
+	for i, svc := range a.Every {
+		if slices.Index(a.Every, svc) < i {
+			l.errf(at, "service %q is named twice", svc)
+		}
+	}
+	vars := map[string]string{}
+	for _, svc := range a.Services() {
+		l.service(at, svc)
+		v := spec.HostTokenVar(svc)
+		if other, dup := vars[v]; dup {
+			l.errf(at, "%q and %q both give %s: service names must differ by more than case, '-', '.' and '_'", other, svc, v)
+		}
+		vars[v] = svc
+	}
+	for _, svc := range slices.Sorted(maps.Keys(a.Groups)) {
+		w, groups := at+"."+svc, a.Groups[svc]
+		if len(groups) == 0 {
+			l.errf(w, "is empty: leave the service out, or name the routes it may call (%s)", strings.Join(spec.HostGroups, ", "))
+		}
+		for i, g := range groups {
+			switch {
+			case !slices.Contains(spec.HostGroups, g):
+				l.errf(w, "unknown group %q (%s)", g, strings.Join(spec.HostGroups, ", "))
+			case slices.Index(groups, g) < i:
+				l.errf(w, "%s is given twice", g)
+			}
 		}
 	}
 }

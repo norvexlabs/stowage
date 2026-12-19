@@ -59,7 +59,7 @@ func TestNetworkChangesAreJournaled(t *testing.T) {
 	t.Parallel()
 	h := netDaemon(t, newLink(t))
 	timers := manualTimers(h)
-	app, op := h.routes(true), h.Handler()
+	app, op := asCaller(h, ""), h.Handler()
 	static := NetRequest{NetConfig: NetConfig{Mode: "static", Address: "192.0.2.5/24", Gateway: "192.0.2.1", DNS: []string{"192.0.2.53"}}}
 	const set = "network.changed target= action=set state= via=%s reason=static 192.0.2.5/24, gateway 192.0.2.1, dns 192.0.2.53 awaits"
 	do := func(api http.Handler, path string, body any, code int) {
@@ -167,7 +167,7 @@ func TestAnEndCutShortIsJournaledAtTheNextStart(t *testing.T) {
 		h, _, was := start(t)
 		again := noJournal(t, h)
 		var a NetAnswer
-		if code := call(t, h.routes(true), http.MethodPost, "/v1/network/confirm", nil, &a); code != http.StatusOK {
+		if code := call(t, asCaller(h, ""), http.MethodPost, "/v1/network/confirm", nil, &a); code != http.StatusOK {
 			t.Fatal(code)
 		}
 		again()
@@ -178,7 +178,7 @@ func TestAnEndCutShortIsJournaledAtTheNextStart(t *testing.T) {
 		link.mu.Lock()
 		link.reloadFails = 1
 		link.mu.Unlock()
-		if code := call(t, h.routes(true), http.MethodPost, "/v1/network/revert", nil, nil); code != http.StatusInternalServerError {
+		if code := call(t, asCaller(h, ""), http.MethodPost, "/v1/network/revert", nil, nil); code != http.StatusInternalServerError {
 			t.Fatal(code)
 		}
 		wantChanges(t, h, was...)
@@ -189,7 +189,7 @@ func TestAnEndCutShortIsJournaledAtTheNextStart(t *testing.T) {
 		link.mu.Lock()
 		link.reloadFails = 1
 		link.mu.Unlock()
-		if code := call(t, h.routes(true), http.MethodPost, "/v1/network/revert", nil, nil); code != http.StatusInternalServerError {
+		if code := call(t, asCaller(h, ""), http.MethodPost, "/v1/network/revert", nil, nil); code != http.StatusInternalServerError {
 			t.Fatal(code)
 		}
 		next := static
@@ -295,7 +295,7 @@ func TestRepeatedChangesAreCounted(t *testing.T) {
 		}
 	}
 	periods := func() int { h.changes.mu.Lock(); defer h.changes.mu.Unlock(); return len(h.changes.of) }
-	app, op := h.routes(true), h.Handler()
+	app, op := asCaller(h, ""), h.Handler()
 	const one, entry = `{"add": ["192.0.2.1", "192.0.2.2"], "delete": ["192.0.2.9"]}`, "set.changed target=ingest/probes action= state= via=%s reason= %s"
 	post(app, `{"add": ["nope"]}`, http.StatusBadRequest)
 	for range 50 {
@@ -362,7 +362,7 @@ func TestNetworkChangesWithoutAWindowAreCounted(t *testing.T) {
 	for i := range 10 {
 		var a NetAnswer
 		req := NetRequest{NetConfig: NetConfig{Mode: "dhcp", DNS: []string{fmt.Sprintf("192.0.2.%d", 53+i%2)}}, RevertSecs: intp(0)}
-		if code := call(t, h.routes(true), http.MethodPost, "/v1/network", req, &a); code != http.StatusOK {
+		if code := call(t, asCaller(h, ""), http.MethodPost, "/v1/network", req, &a); code != http.StatusOK {
 			t.Fatal(code)
 		}
 	}
@@ -603,25 +603,25 @@ func TestServiceActionsAreJournaled(t *testing.T) {
 	t.Parallel()
 	e := installedVM(t)
 	h := daemon(e, &fakeHost{boot: "active"})
-	if code := call(t, h.routes(true), "POST", "/v1/services/api/restart", nil, nil); code != http.StatusOK {
+	if code := call(t, asCaller(h, ""), "POST", "/v1/services/api/restart", nil, nil); code != http.StatusOK {
 		t.Fatalf("restart: %d", code)
 	}
 	for _, path := range []string{"/v1/services/nope/restart", "/v1/services/api/pause"} {
-		if code := call(t, h.routes(true), "POST", path, nil, nil); code != http.StatusNotFound {
+		if code := call(t, asCaller(h, ""), "POST", path, nil, nil); code != http.StatusNotFound {
 			t.Fatalf("%s: %d", path, code)
 		}
 	}
 	// A client gone before the action ends (a service restarting itself) changes neither it nor its
 	// entry.
 	for range 20 { // asked again in the period: counted, as the daemon stops here
-		if code := call(t, h.routes(true), "POST", "/v1/services/api/restart", nil, nil); code != http.StatusOK {
+		if code := call(t, asCaller(h, ""), "POST", "/v1/services/api/restart", nil, nil); code != http.StatusOK {
 			t.Fatalf("restart: %d", code)
 		}
 	}
 	gone, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	h.O.Docker = leavingClient{e.docker, cancel}
-	h.routes(true).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/v1/services/api/start", nil).WithContext(gone))
+	asCaller(h, "").ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/v1/services/api/start", nil).WithContext(gone))
 	was := e.docker.answer
 	e.docker.answer = func(a string) ([]byte, bool, error) {
 		if strings.HasSuffix(a, "stop --timeout 30 api") {
@@ -645,9 +645,9 @@ func TestChangesPrinted(t *testing.T) {
 	at := time.Date(2026, 12, 19, 18, 0, 0, 0, time.UTC)
 	var b strings.Builder
 	printEvent(&b, Event{Seq: 1, At: at, Kind: evSSHChanged, Action: changeSet, Via: viaOperator, Deadline: &at, Reason: "192.0.2.0/24"})
-	printEvent(&b, Event{Seq: 2, At: at, Kind: evSetChanged, Target: "ingest/probes", Via: viaApp, Changes: 3, Added: 4})
+	printEvent(&b, Event{Seq: 2, At: at, Kind: evSetChanged, Target: "ingest/probes", Via: viaApp, Service: "edge", Changes: 3, Added: 4})
 	if want := "1  2026-12-19T18:00:00Z  ssh.changed action=set via=operator deadline=2026-12-19T18:00:00Z reason=192.0.2.0/24\n" +
-		"2  2026-12-19T18:00:00Z  set.changed target=ingest/probes via=app changes=3 added=4 deleted=0\n"; b.String() != want {
+		"2  2026-12-19T18:00:00Z  set.changed target=ingest/probes via=app service=edge changes=3 added=4 deleted=0\n"; b.String() != want {
 		t.Errorf("printed\n%s", b.String())
 	}
 }

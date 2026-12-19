@@ -135,7 +135,7 @@ func TestVMStatusJSON(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/v1/status?values=1", nil)
-	req.Header.Set("Authorization", "Bearer "+get(env, HostTokenVar))
+	req.Header.Set("Authorization", "Bearer "+get(env, spec.HostTokenVar("api")))
 	if daemon(e, &fakeHost{}).AppHandler().ServeHTTP(w, req); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), get(env, "ADMIN_EMAIL")) {
 		t.Errorf("the app socket's values: %d %s", w.Code, w.Body.String())
 	}
@@ -144,7 +144,7 @@ func TestVMStatusJSON(t *testing.T) {
 		for i, h := range []http.Handler{daemon(e, &fakeHost{}).AppHandler(), daemon(e, &fakeHost{}).Handler()} {
 			w := httptest.NewRecorder()
 			req := httptest.NewRequest("GET", "/v1/status?"+q, nil)
-			req.Header.Set("Authorization", "Bearer "+get(env, HostTokenVar))
+			req.Header.Set("Authorization", "Bearer "+get(env, spec.HostTokenVar("api")))
 			if h.ServeHTTP(w, req); w.Code != want[i] || (q == "values=true" && i == 1 && !strings.Contains(w.Body.String(), `"values"`)) {
 				t.Errorf("%s on socket %d: %d %s", q, i, w.Code, w.Body.String())
 			}

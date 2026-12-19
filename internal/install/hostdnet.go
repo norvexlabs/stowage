@@ -1464,7 +1464,7 @@ func (a *netRevert) endedBy() string {
 	switch {
 	case a == nil || a.why == notConfirmed:
 		return "the change's window ended"
-	case a.why == revertAsked, a.why == revertAskedApp:
+	case a.why == revertAsked, strings.HasPrefix(a.why, revertAskedApp):
 		return "a revert was asked"
 	case a.why == notApplied:
 		return "the change could not be applied"
@@ -1481,8 +1481,8 @@ const (
 	restartedUnconfirmed = "the host daemon restarted before it was confirmed"
 	revertAsked          = "asked" // `… revert`
 	rebootedUnconfirmed  = "the VM restarted before it was confirmed"
-	revertAskedApp       = "asked through the app socket"
-	notApplied           = "it could not be applied" // a change's restore
+	revertAskedApp       = "asked through the app socket by " // and the service
+	notApplied           = "it could not be applied"          // a change's restore
 )
 
 // armTimer runs f after d: afterFunc's, else time.AfterFunc.
@@ -1876,7 +1876,7 @@ type NetAnswer struct {
 
 // networkChanged journals the change action r made of f's override, st being the record it left.
 func (h *Hostd) networkChanged(r *http.Request, f netFiles, action string, st netState) {
-	e := Event{Kind: evNetworkChanged, Target: f.role, Action: action, Reason: netText(st.Config), Via: via(r)}
+	e := originOf(r).change(Event{Kind: evNetworkChanged, Target: f.role, Action: action, Reason: netText(st.Config)})
 	if st.Pending != nil {
 		e.Deadline = &st.Pending.Deadline
 	}
@@ -2168,7 +2168,7 @@ func (h *Hostd) confirmNetwork(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	a, err := h.confirm(via(r))
+	a, err := h.confirm(originOf(r))
 	if err != nil {
 		replyErr(w, err)
 		return
@@ -2176,9 +2176,9 @@ func (h *Hostd) confirmNetwork(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, a)
 }
 
-// confirm keeps the change awaiting confirmation, as asked on by's socket. One whose window ended — its timer fired, and
-// waits for netMu — is undone instead. netMu is held.
-func (h *Hostd) confirm(by string) (NetAnswer, error) {
+// confirm keeps the change awaiting confirmation, as by asked. One whose window ended — its timer fired, and waits for
+// netMu — is undone instead. netMu is held.
+func (h *Hostd) confirm(by origin) (NetAnswer, error) {
 	f, st, err := h.pendingFiles()
 	if err != nil {
 		return NetAnswer{}, err
@@ -2200,7 +2200,7 @@ func (h *Hostd) confirm(by string) (NetAnswer, error) {
 		return NetAnswer{}, fail(http.StatusConflict, "%s: the settings before it are back; %s", ended, f.inForce())
 	}
 	// Recorded first: a confirmation that is not recorded leaves the window armed.
-	h.settling(f.role, st.Pending.ID, Event{Kind: evNetworkChanged, Target: f.role, Action: changeConfirmed, Via: by})
+	h.settling(f.role, st.Pending.ID, by.change(Event{Kind: evNetworkChanged, Target: f.role, Action: changeConfirmed}))
 	st.Pending = nil
 	if err := f.write(st); err != nil {
 		delete(h.endings, f.role) // it did not end

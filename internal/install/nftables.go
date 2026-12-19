@@ -434,14 +434,14 @@ func (in *Installer) tableLoads() map[string]string {
 }
 
 // socketFed reports whether the table of the service name is fed through the VM's app socket: the
-// service, or one feeding its table (feeds), is given the socket (shapes.kairos.host_api).
+// service, or one feeding its table (feeds), is given the sets' routes (shapes.kairos.host_api).
 func (in *Installer) socketFed(name string) bool {
 	k := in.R.Spec.Shapes.Kairos
 	if k == nil {
 		return false
 	}
 	for _, svc := range sortedKeys(in.R.Spec.Services) {
-		if (svc == name || slices.Contains(in.R.Spec.Services[svc].Feeds, name)) && slices.Contains(k.HostAPI, svc) {
+		if (svc == name || slices.Contains(in.R.Spec.Services[svc].Feeds, name)) && k.HostAPI.Allows(svc, spec.HostSets) {
 			return true
 		}
 	}
@@ -725,7 +725,7 @@ func (h *Hostd) setElements(w http.ResponseWriter, r *http.Request) {
 		*op.done = len(op.elems)
 	}
 	if added+deleted > 0 {
-		h.change(Event{Kind: evSetChanged, Target: table + "/" + set, Via: via(r), Added: added, Deleted: deleted}, true, nil)
+		h.change(originOf(r).change(Event{Kind: evSetChanged, Target: table + "/" + set, Added: added, Deleted: deleted}), true, nil)
 	}
 	// A client gone once nft changed the set does not keep its flows: the flows step runs on.
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), setFlowsWait)

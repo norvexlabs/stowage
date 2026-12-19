@@ -849,8 +849,9 @@ type KairosShape struct {
 	DiskFormats  []string    `yaml:"disk_formats"`
 	CloudPublish []string    `yaml:"cloud_publish"`
 	HealthGate   *HealthGate `yaml:"health_gate"`
-	// HostAPI are the compose services given the host daemon's app socket and its token on the VM.
-	HostAPI []string `yaml:"host_api"`
+	// HostAPI is the compose services given the host daemon's app socket on the VM, and its routes
+	// each may call.
+	HostAPI HostAPI `yaml:"host_api"`
 	// Size is the VM's least and recommended size, which `vm create` sizes a VM from.
 	Size *VMSize `yaml:"size"`
 	// Disks is whether every ship publishes the disks (DisksAlways) or only one asked to

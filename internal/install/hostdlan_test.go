@@ -158,7 +158,7 @@ func TestTheAppOnlyReadsTheLAN(t *testing.T) {
 	t.Parallel()
 	link, h := lanDaemon(t)
 	link.nics["edge"], link.nicAddr["edge"] = "", ""
-	op, app := h.routes(false), h.routes(true)
+	op, app := h.routes(false), asCaller(h, "")
 	move := NetRequest{Role: "lan", NetConfig: NetConfig{Mode: "static", Address: "10.9.0.1/24", DHCPPool: "10.9.0.10-10.9.0.19"}, RevertSecs: intp(maxRevertSecs)}
 	refused := func(path string, body any) {
 		t.Helper()

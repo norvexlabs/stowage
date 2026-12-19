@@ -675,7 +675,7 @@ func TestTheAppSocketServesTheAPIToTheInstallsToken(t *testing.T) {
 	if err := e.install(vm); err != nil {
 		t.Fatal(err)
 	}
-	token := get(e.readEnv(), HostTokenVar)
+	token := get(e.readEnv(), spec.HostTokenVar("api"))
 	for _, c := range []struct {
 		token string
 		want  int
@@ -692,7 +692,7 @@ func TestTheAppSocketServesTheAPIToTheInstallsToken(t *testing.T) {
 	}
 }
 
-// The app socket's token is read from .env once per change of the file: another file (an atomic
+// The app socket's tokens are read from .env once per change of the file: another file (an atomic
 // rewrite), another size or another time reads it again; requests at once share the read.
 func TestTheAppSocketsTokenIsReadOncePerChange(t *testing.T) {
 	t.Parallel()
@@ -702,11 +702,11 @@ func TestTheAppSocketsTokenIsReadOncePerChange(t *testing.T) {
 	}
 	h := daemon(e, &fakeHost{})
 	path := filepath.Join(e.dir, envName)
-	token := get(e.readEnv(), HostTokenVar)
+	token := get(e.readEnv(), spec.HostTokenVar("api"))
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			if got := h.appToken(); got != token {
+			if got := tokenHeld(h); got != token {
 				t.Errorf("at once: %q", got)
 			}
 		})
@@ -742,7 +742,7 @@ func TestTheAppSocketsTokenIsReadOncePerChange(t *testing.T) {
 	// The same file, size and time: the kept token.
 	same := bytes.Replace(raw, []byte(token), []byte(other), 1)
 	rewrite(same, false, fi.ModTime())
-	if got := h.appToken(); got != token {
+	if got := tokenHeld(h); got != token {
 		t.Errorf("an unchanged stat read again: %q", got)
 	}
 	for what, c := range map[string]struct {
@@ -753,26 +753,26 @@ func TestTheAppSocketsTokenIsReadOncePerChange(t *testing.T) {
 		"another file": {true, fi.ModTime()},
 	} {
 		rewrite(raw, false, fi.ModTime())
-		_ = h.appToken()
-		h.tokenMu.Lock()
-		h.tokenFile, h.token = nil, ""
-		h.tokenMu.Unlock()
-		if got := h.appToken(); got != token {
+		_ = tokenHeld(h)
+		h.callersMu.Lock()
+		h.callersRead, h.callers = callersRead{}, nil
+		h.callersMu.Unlock()
+		if got := tokenHeld(h); got != token {
 			t.Fatalf("%s: before: %q", what, got)
 		}
 		rewrite(same, c.atomic, c.mod)
-		if got := h.appToken(); got != other {
+		if got := tokenHeld(h); got != other {
 			t.Errorf("%s: %q, want the new token", what, got)
 		}
 	}
 	rewrite(append(bytes.Clone(raw), "# a longer file\n"...), false, fi.ModTime())
-	if got := h.appToken(); got != token {
+	if got := tokenHeld(h); got != token {
 		t.Errorf("another size: %q", got)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.appToken(); got != "" {
+	if got := tokenHeld(h); got != "" {
 		t.Errorf("no install: %q", got)
 	}
 }
@@ -784,7 +784,7 @@ func TestTheAppSocketRefusesTheOperatorsRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := daemon(e, &fakeHost{})
-	token := get(e.readEnv(), HostTokenVar)
+	token := get(e.readEnv(), spec.HostTokenVar("api"))
 	call := func(handler http.Handler, pattern string) int {
 		method, path, _ := strings.Cut(pattern, " ")
 		w := httptest.NewRecorder()
@@ -865,7 +865,7 @@ func TestTheAppSocketRefusesTheOperatorsRoutes(t *testing.T) {
 func TestNoAppSocketWhenNoServiceReachesTheDaemon(t *testing.T) {
 	t.Parallel()
 	e := vmEnv(t, "1.0.0")
-	e.r, e.self = bundledInstaller(t, "1.0.0", 1, func(s *spec.Spec) { s.Shapes.Kairos.HostAPI = nil })
+	e.r, e.self = bundledInstaller(t, "1.0.0", 1, func(s *spec.Spec) { s.Shapes.Kairos.HostAPI = spec.HostAPI{} })
 	sock := served(t, daemon(e, &fakeHost{}))
 	if _, err := ctl(e, sock, "status"); err != nil {
 		t.Fatal(err)
@@ -882,12 +882,12 @@ func TestTheAppSocketServesTheInstalledReleasesServices(t *testing.T) {
 	for _, installed := range []bool{true, false} {
 		e := vmEnv(t, "1.0.0")
 		if !installed {
-			e.r, e.self = bundledInstaller(t, "1.0.0", 1, func(s *spec.Spec) { s.Shapes.Kairos.HostAPI = nil })
+			e.r, e.self = bundledInstaller(t, "1.0.0", 1, func(s *spec.Spec) { s.Shapes.Kairos.HostAPI = spec.HostAPI{} })
 		}
 		if err := e.install(vm); err != nil {
 			t.Fatal(err)
 		}
-		e.r, e.self = bundledInstaller(t, "2.0.0", 1, func(s *spec.Spec) { s.Shapes.Kairos.HostAPI = nil })
+		e.r, e.self = bundledInstaller(t, "2.0.0", 1, func(s *spec.Spec) { s.Shapes.Kairos.HostAPI = spec.HostAPI{} })
 		sock := served(t, daemon(e, &fakeHost{}))
 		// Answered once the daemon serves, which is after it made the app socket or chose not to.
 		if _, err := ctl(e, sock, "status"); err != nil {
@@ -898,7 +898,7 @@ func TestTheAppSocketServesTheInstalledReleasesServices(t *testing.T) {
 			t.Fatalf("installed release names host_api: %v; app socket: %v", installed, err)
 		}
 		if installed {
-			if code := appClient(t, sock, get(e.readEnv(), HostTokenVar), "/v1/status"); code != http.StatusOK {
+			if code := appClient(t, sock, get(e.readEnv(), spec.HostTokenVar("api")), "/v1/status"); code != http.StatusOK {
 				t.Errorf("the installed release's token: %d", code)
 			}
 		}
@@ -912,13 +912,13 @@ func TestAnUnreadableKeptInstallerIsLogged(t *testing.T) {
 	if err := e.install(vm); err != nil {
 		t.Fatal(err)
 	}
-	e.r, e.self = bundledInstaller(t, "2.0.0", 1, func(s *spec.Spec) { s.Shapes.Kairos.HostAPI = nil })
+	e.r, e.self = bundledInstaller(t, "2.0.0", 1, func(s *spec.Spec) { s.Shapes.Kairos.HostAPI = spec.HostAPI{} })
 	d := daemon(e, &fakeHost{})
 	in, _ := d.run()
 	if err := testutil.WriteExecutable(in.ctl(), []byte("not an installer")); err != nil {
 		t.Fatal(err)
 	}
-	if d.appServed() || !strings.Contains(e.log.String(), "no app socket: the installed release's host_api cannot be read from "+in.ctl()) {
+	if d.appServed() || !strings.Contains(e.log.String(), "no service of the installed release reaches the app socket: its host_api cannot be read from "+in.ctl()) {
 		t.Errorf("log:\n%s", e.log)
 	}
 }

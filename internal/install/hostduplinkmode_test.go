@@ -169,7 +169,7 @@ func TestForcingAnUplink(t *testing.T) {
 	nm.nics = []string{"wan", "lte"}
 	nm.mu.Unlock()
 	var u Uplinks
-	if code := call(t, h.routes(true), "POST", "/v1/uplinks", kairos.UplinkMode{Mode: "force", Role: "lte"}, &u); code != 200 || u.Mode != "force" || u.Role != "lte" || !strings.Contains(u.Message, "lte alone is used") {
+	if code := call(t, asCaller(h, ""), "POST", "/v1/uplinks", kairos.UplinkMode{Mode: "force", Role: "lte"}, &u); code != 200 || u.Mode != "force" || u.Role != "lte" || !strings.Contains(u.Message, "lte alone is used") {
 		t.Fatalf("%d: %+v", code, u)
 	}
 	if u.Uplinks[0].State != uplinkOff || u.Uplinks[1].State != uplinkOnline || u.Uplinks[3].State != uplinkOff || !u.Uplinks[3].LastResort {
@@ -201,7 +201,7 @@ func TestForcingAnUplink(t *testing.T) {
 	if code := call(t, h.Handler(), "POST", "/v1/uplinks", kairos.UplinkMode{Mode: "auto"}, &u); code != 200 {
 		t.Fatalf("auto: %d", code)
 	}
-	if code := call(t, h.routes(true), "POST", "/v1/uplinks", kairos.UplinkMode{Mode: "auto"}, &u); code != 200 {
+	if code := call(t, asCaller(h, ""), "POST", "/v1/uplinks", kairos.UplinkMode{Mode: "auto"}, &u); code != 200 {
 		t.Fatalf("auto again: %d", code)
 	}
 	wantChanges(t, h, "uplinks.changed target= action=set state= via=app reason=force lte", "uplinks.changed target= action=set state= via=operator reason=auto")
@@ -215,7 +215,7 @@ func TestPreferringAnUplink(t *testing.T) {
 	t.Parallel()
 	h, nm := modeDaemon(t, "lan", "wan", "lte")
 	n := len(nm.calls())
-	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "prefer", Role: "lte"}, viaOperator); err != nil {
+	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "prefer", Role: "lte"}, origin{via: viaOperator}); err != nil {
 		t.Fatal(err)
 	}
 	if p := profile(h, "lte"); !strings.Contains(p, "\nroute-metric=50\n") || strings.Contains(p, "autoconnect=") || profile(h, "wan") != "" {
@@ -224,7 +224,7 @@ func TestPreferringAnUplink(t *testing.T) {
 	if c := nm.calls()[n:]; !slices.Equal(c, []string{"networkctl reload", "nmcli connection reload", "nmcli device reapply lte"}) {
 		t.Errorf("ran %v", c)
 	}
-	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "prefer", Role: "lan"}, viaOperator); err != nil {
+	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "prefer", Role: "lan"}, origin{via: viaOperator}); err != nil {
 		t.Fatal(err)
 	}
 	if p := primaryFile(h); !strings.Contains(p, "RouteMetric=50\n") || profile(h, "lte") != "" {
@@ -360,7 +360,7 @@ func TestAPrimaryWithoutARecord(t *testing.T) {
 	withUplinks(t, h, []string{"wan", "lte"}, "")
 	h.NetResume()
 	force, auto := kairos.UplinkMode{Mode: "force", Role: "lte"}, kairos.UplinkMode{Mode: "auto"}
-	err := h.setUplinkMode(force, viaOperator)
+	err := h.setUplinkMode(force, origin{via: viaOperator})
 	if err == nil || !strings.Contains(err.Error(), "notes-stow network set` gives it one") || strings.Contains(err.Error(), "failed too") || h.mode() != auto {
 		t.Errorf("%v, in %s", err, h.mode())
 	}
@@ -381,13 +381,13 @@ func TestAPrimaryWithoutARecord(t *testing.T) {
 	if err := h.netFiles().write(pending); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.setUplinkMode(force, viaOperator); err == nil || !strings.Contains(err.Error(), "awaits confirmation") {
+	if err := h.setUplinkMode(force, origin{via: viaOperator}); err == nil || !strings.Contains(err.Error(), "awaits confirmation") {
 		t.Errorf("while a change awaits confirmation: %v", err)
 	}
 	if err := h.netFiles().write(netState{Config: over}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.setUplinkMode(force, viaOperator); err != nil {
+	if err := h.setUplinkMode(force, origin{via: viaOperator}); err != nil {
 		t.Errorf("with an override: %v", err)
 	}
 	if err := h.netApply(context.Background(), h.netFiles(), nil, ""); err == nil || !strings.Contains(err.Error(), "notes-stow uplinks auto` first") || !fileExists(h.netFiles().overrideUnit()) {
@@ -396,7 +396,7 @@ func TestAPrimaryWithoutARecord(t *testing.T) {
 	if err := h.netFiles().write(netState{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.setUplinkMode(auto, viaOperator); err != nil || h.mode() != auto {
+	if err := h.setUplinkMode(auto, origin{via: viaOperator}); err != nil || h.mode() != auto {
 		t.Errorf("auto: %v, in %s", err, h.mode())
 	}
 }
@@ -545,7 +545,7 @@ func TestAMeteredUplinkWaits(t *testing.T) {
 	}
 	for path, body := range map[string]any{"/v1/upgrade": UpgradeRequest{Metered: true}, "/v1/backup": BackupRequest{Metered: true}} {
 		var e errOf
-		if code := call(t, h.routes(true), "POST", path, body, &e); code != 403 || !strings.Contains(e.Error, "the operator's") {
+		if code := call(t, asCaller(h, ""), "POST", path, body, &e); code != 403 || !strings.Contains(e.Error, "the operator's") {
 			t.Errorf("the app's %s: %d %s", path, code, e.Error)
 		}
 	}
@@ -659,7 +659,7 @@ func TestForcingPastTheRadios(t *testing.T) {
 	h, nm := radioDaemon(t)
 	conf := filepath.Join(h.RunNMConf, "91-notes-radios.conf")
 	n := len(nm.calls())
-	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "force", Role: "cell"}, viaOperator); err != nil {
+	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "force", Role: "cell"}, origin{via: viaOperator}); err != nil {
 		t.Fatal(err)
 	}
 	if c := nm.calls()[n:]; !slices.Contains(c, "nmcli general reload conf") || !slices.Contains(c, "nmcli device modify air ipv4.route-metric 26200") ||
@@ -681,7 +681,7 @@ func TestForcingPastTheRadios(t *testing.T) {
 	nm.routes = radioRoutes(26200, 7)
 	nm.mu.Unlock()
 	n = len(nm.calls())
-	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "auto"}, viaOperator); err != nil {
+	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "auto"}, origin{via: viaOperator}); err != nil {
 		t.Fatal(err)
 	}
 	if c := nm.calls()[n:]; !slices.Contains(c, "nmcli device modify cdc-wdm0 ipv4.route-metric 300") || !slices.Contains(c, "nmcli device modify air ipv4.route-metric 200") || fileExists(conf) {
@@ -692,7 +692,7 @@ func TestForcingPastTheRadios(t *testing.T) {
 	nm.routes, nm.fail = radioRoutes(200, 300), "nmcli device modify air ipv4.route-metric 26200"
 	nm.mu.Unlock()
 	n = len(nm.calls())
-	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "force", Role: "wan"}, viaOperator); err == nil || h.mode().Mode != "auto" || !slices.Contains(nm.calls()[n:], "nmcli device modify cdc-wdm0 ipv4.route-metric 26300") {
+	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "force", Role: "wan"}, origin{via: viaOperator}); err == nil || h.mode().Mode != "auto" || !slices.Contains(nm.calls()[n:], "nmcli device modify cdc-wdm0 ipv4.route-metric 26300") {
 		t.Errorf("a radio that stays: %v, in %s, ran %v", err, h.mode(), nm.calls()[n:])
 	}
 	// The wired uplinks have the mode all the same: a daemon starting applies it once.
@@ -704,15 +704,15 @@ func TestForcingPastTheRadios(t *testing.T) {
 	nm.mu.Lock()
 	nm.goes = true
 	nm.mu.Unlock()
-	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "force", Role: "cell"}, viaOperator); err != nil || h.mode().Mode != "force" || !strings.Contains(profile(h, "wan"), "autoconnect=false") {
+	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "force", Role: "cell"}, origin{via: viaOperator}); err != nil || h.mode().Mode != "force" || !strings.Contains(profile(h, "wan"), "autoconnect=false") {
 		t.Errorf("a radio going: %v, in %s, wan %q", err, h.mode(), profile(h, "wan"))
 	}
-	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "auto"}, viaOperator); err != nil {
+	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "auto"}, origin{via: viaOperator}); err != nil {
 		t.Fatal(err)
 	}
 	// A reload that fails leaves the mode before it.
 	nm.fail = "nmcli general reload conf"
-	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "prefer", Role: "air"}, viaOperator); err == nil || h.mode().Mode != "auto" {
+	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "prefer", Role: "air"}, origin{via: viaOperator}); err == nil || h.mode().Mode != "auto" {
 		t.Errorf("a failed reload: %v, in %s", err, h.mode())
 	}
 }

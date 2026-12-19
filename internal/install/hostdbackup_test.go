@@ -1464,7 +1464,7 @@ func TestTheVolumeScripts(t *testing.T) {
 func TestTheRcloneConfigIsTheOperators(t *testing.T) {
 	t.Parallel()
 	_, d, _, key := backupVM(t)
-	app := d.routes(true)
+	app := asCaller(d, "")
 	var e errOf
 	other := func(conf string) BackupConfigRequest {
 		req := validConfig(key)
@@ -1517,7 +1517,7 @@ func TestTheRcloneConfigIsTheOperators(t *testing.T) {
 func TestAnRcloneConfigNotKnownToBeTheOperatorsIsNotRun(t *testing.T) {
 	t.Parallel()
 	_, d, f, key := backupVM(t)
-	h, app := d.Handler(), d.routes(true)
+	h, app := d.Handler(), asCaller(d, "")
 	if s := configure(t, d, validConfig(key)); s.RcloneConfigFrom != rcloneOperator {
 		t.Fatalf("the operator's save: %+v", s)
 	}
@@ -1597,7 +1597,7 @@ func TestAnRcloneConfigNotKnownToBeTheOperatorsIsNotRun(t *testing.T) {
 func TestTheAppLosesNoBackupUnlessTheOperatorOpens(t *testing.T) {
 	t.Parallel()
 	_, d, _, key := backupVM(t)
-	app := d.routes(true)
+	app := asCaller(d, "")
 	other, _ := age.GenerateX25519Identity()
 	var s BackupSettings
 	var e errOf
@@ -1705,7 +1705,7 @@ func (f noReload) Run(ctx context.Context, c Cmd) ([]byte, error) {
 func TestTheAppChangesTheBackupSettingsUnlessLocked(t *testing.T) {
 	t.Parallel()
 	_, d, _, key := backupVM(t)
-	app := d.routes(true)
+	app := asCaller(d, "")
 	other, _ := age.GenerateX25519Identity()
 	var s BackupSettings
 	var e errOf
