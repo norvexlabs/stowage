@@ -1424,12 +1424,12 @@ func (in *Installer) verbHint(args string) string {
 
 // awaitedHint is how the operator gives an install made again its data, ctl the installer as run
 // on the shape (with its trailing flags, as verbHint): on a release that runs backups, the old
-// install's backup settings, then a restore of one of its backups (--unrecorded: its digests'
-// records went with it); on one that does not, the data loaded by hand, then provision.
+// install's backup settings, then a restore of one of its backups, which its seal proves under the
+// backup key the export gave; on one that does not, the data loaded by hand, then provision.
 func awaitedHint(runsBackups bool, cmd func(args string) string) string {
 	if runsBackups {
-		return fmt.Sprintf("`%s` with the old install's destination, then `%s` loads a backup of it (--unrecorded: its digests' records went with it)",
-			cmd("backup config"), cmd("restore OBJECT --unrecorded"))
+		return fmt.Sprintf("`%s` with the old install's destination, then `%s` loads a backup of it (with --unrecorded, unchecked, when the secrets file held no %s)",
+			cmd("backup config"), cmd("restore OBJECT"), BackupKeyVar)
 	}
 	return fmt.Sprintf("load a backup of it by hand, then `%s`", cmd("provision"))
 }
@@ -3204,7 +3204,7 @@ func (in *Installer) unnamedRoleWarning(role string, primary bool, there vmNICs)
 		return
 	}
 	if primary && !named {
-		in.O.logf("warning: no NIC of this VM is named %s, the primary (its cloud-config, from before its release named it, names none): its ports reach nothing; a VM made by this release names it: `sudo %s secrets export --recipient <age key>` and `sudo %s backup run` here, a new VM of this release made with those secrets (`vm create --secrets`, or `vm seed --await-secrets`), then there `sudo %s backup config` with this VM's destination and rclone config, and `sudo %s restore <backup> --unrecorded`", role, ctl, ctl, ctl, ctl)
+		in.O.logf("warning: no NIC of this VM is named %s, the primary (its cloud-config, from before its release named it, names none): its ports reach nothing; a VM made by this release names it: `sudo %s secrets export --recipient <age key>` and `sudo %s backup run` here, a new VM of this release made with those secrets (`vm create --secrets`, or `vm seed --await-secrets`), then there `sudo %s backup config` with this VM's destination and rclone config, and `sudo %s restore <backup>`", role, ctl, ctl, ctl, ctl)
 		return
 	}
 	hint, err := unnamedRoleHint(networkdDir, in.R.Spec.Name, ctl, in.O.Dir, role, there)

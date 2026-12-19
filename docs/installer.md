@@ -327,8 +327,8 @@ check: each runs the release it carries by design.
   restored … (or a restore is running)` instead; each
   route's URL (after it, while an install given `--secrets` awaits its data, `awaiting its data:
   made again by --secrets: `<short>-stow backup config --dir D` with the old install's
-  destination, then `<short>-stow restore OBJECT --unrecorded --dir D` loads a backup of it
-  (--unrecorded: its digests' records went with it)`; on a release that runs no backups, `… made
+  destination, then `<short>-stow restore OBJECT --dir D` loads a backup of it (with
+  --unrecorded, unchecked, when the secrets file held no STOWAGE_BACKUP_KEY)`; on a release that runs no backups, `… made
   again by --secrets: load a backup of it by hand, then `<short>-stow provision --dir D``; in the
   `acme` or `dns-cloudflare` mode, then `the front waits for the restore, which brings its
   certificates back (…): its routes are not served until then`), each `l4` route as `<name> <protocol>/<port>` followed by its endpoint when it has
@@ -904,10 +904,12 @@ check: each runs the release it carries by design.
   install's data, so the hook does not run on the new, empty database — not by this run, a
   re-run or a boot: the stack starts unprovisioned, `status` says a backup is awaited
   (`.stowage-restore-awaited`), and, once `backup config` has the old install's destination,
-  `restore OBJECT --unrecorded` (`sudo <short>-stow restore OBJECT --unrecorded` on the VM,
-  `<short>-stow restore OBJECT --unrecorded --dir D` on Docker) — or `restore --input FILE
-  --unrecorded`, which needs no settings — loads it and runs the hook — `--unrecorded` as the records
-  of the old install's backup digests went with it; a backup loaded by hand instead is followed
+  `restore OBJECT` (`sudo <short>-stow restore OBJECT` on the VM,
+  `<short>-stow restore OBJECT --dir D` on Docker) — or `restore --input FILE`, which needs no
+  settings — loads it and runs the hook: the old install's backups are proven by their seals, made
+  under the backup key the export carried (`STOWAGE_BACKUP_KEY`; [vm.md](vm.md), "A backup's
+  seal"), and one an export without that key, or a backup without a seal, leaves unproven needs
+  `--unrecorded`; a backup loaded by hand instead is followed
   by `provision`, which runs it, as it does an empty database. A file without provision values (or a
   release without a hook) awaits its data too when the release runs backups — the install says so
   — until `restore` loads it, or `provision` (which, on a release without a hook, only ends the
@@ -1664,7 +1666,7 @@ keeps (`<dir>/<short>-stow`, the release it runs; another is refused).
   SSH" under the installer on the Kairos VM: `--keep-local N`, `backup run --output FILE|-`,
   `backup export`, `restore --input FILE|-`, the archive they stream) take a project's `pg-age-rclone`
   or `volumes-age-rclone` backup: the settings in `backup.yaml` (root's alone), the last run in `backup-last.json` and
-  the uploaded objects' digests a restore checks in `backup-digests.json` in the install directory, the volumes' archives (and, in the `acme` and `dns-cloudflare` TLS modes, the front's ACME account and certificates: "The front's certificates" there) and the dump encrypted to the recipients as they
+  the uploaded objects' digests a restore checks in `backup-digests.json` in the install directory, each backup's seal beside it ("A backup's seal" there: the key is the install's `STOWAGE_BACKUP_KEY`), the volumes' archives (and, in the `acme` and `dns-cloudflare` TLS modes, the front's ACME account and certificates: "The front's certificates" there) and the dump encrypted to the recipients as they
   stream to the backup runner
   (`<name>-backup`, pulled with the stack's images, by digest, since a release of a project with
   the `docker` shape and a `pg-age-rclone` or `volumes-age-rclone` backup publishes one, and pulled again when the engine

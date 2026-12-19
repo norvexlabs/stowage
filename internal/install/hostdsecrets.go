@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -618,13 +620,12 @@ func (h *Hostd) runRestore(in *Installer, input, object string, ids []age.Identi
 	// holds (frontWaits), which never ran: a front that has run holds its own, newer than any
 	// backup's, and keeps them. A backup without them (taken in another TLS mode, or by a
 	// Stowage that took none) puts nothing back.
-	front := ""
+	front, absent := "", "" // absent: the archive of it st does not hold
 	if in.frontWaits(env) {
 		front = frontObject(object)
 		switch size, err := st.size(ctx, front); {
 		case errors.Is(err, errObjectAbsent):
-			logf("%s holds no archive of the front's certificates (%s): the front asks its CA for them", object, st.shown(front))
-			front = ""
+			absent, front = front, ""
 		case err != nil:
 			return fmt.Errorf("the archive of the front's certificates, %s: %w: nothing restored", st.shown(front), err)
 		default:
@@ -634,9 +635,9 @@ func (h *Hostd) runRestore(in *Installer, input, object string, ids []age.Identi
 			}
 		}
 	}
-	// The recorded digest of each object, before anything stops: one without a record is refused
-	// unless unrecorded.
-	sums, err := h.checkDigests(st, objects, unrecorded, restoreTrust(pg, object, d.Roles.Migrate), logf)
+	// The digest of each object, recorded or sealed, before anything stops: one without either is
+	// refused unless unrecorded.
+	sums, err := h.checkDigests(ctx, st, stage, object, objects, absent, backupKey(env), ids, unrecorded, restoreTrust(pg, object, d.Roles.Migrate), logf)
 	if err != nil {
 		return fmt.Errorf("%w: nothing restored", err)
 	}
@@ -914,7 +915,7 @@ func (h *Hostd) runRestore(in *Installer, input, object string, ids []age.Identi
 // sum when not empty) in the front's data volume, for the front a wait holds: a front container
 // there (one started by hand) is removed first, as it would serve on from what it holds. A front
 // volume not there yet gets nothing: the front asks its CA.
-func (h *Hostd) restoreFront(ctx context.Context, in *Installer, env *EnvFile, st backupStore, stage, obj, sum string, ids []age.Identity, image string, logf func(string, ...any)) error {
+func (h *Hostd) restoreFront(ctx context.Context, in *Installer, env *EnvFile, st backupStore, stage, obj string, want objectDigest, ids []age.Identity, image string, logf func(string, ...any)) error {
 	vol, err := in.stackVolume(ctx, env, FrontDataVolume, false)
 	if err != nil {
 		return fmt.Errorf("the front's certificates: %w", err)
@@ -927,7 +928,7 @@ func (h *Hostd) restoreFront(ctx context.Context, in *Installer, env *EnvFile, s
 		return fmt.Errorf("the front's certificates: %w", err)
 	}
 	logf("putting the front's ACME account and certificates back from %s", st.shown(obj))
-	if err := h.fetchVerified(ctx, st, stage, obj, sum, ids, func(plain io.Reader) error {
+	if err := h.fetchVerified(ctx, st, stage, obj, want, ids, func(plain io.Reader) error {
 		_, err := h.runnerShell(ctx, in, image, vol, false, plain, nil, frontRestoreScript)
 		return err
 	}); err != nil {
@@ -939,12 +940,12 @@ func (h *Hostd) restoreFront(ctx context.Context, in *Installer, env *EnvFile, s
 // maxManifest bounds a backup's manifest: a project, a release and volume keys.
 const maxManifest = 64 << 10
 
-// checkManifest reads the volumes-age-rclone backup's manifest src, decrypted by ids (its
-// SHA-256 sum when not empty), and refuses one that is not of this release's project, release and volumes.
-func (h *Hostd) checkManifest(ctx context.Context, st backupStore, stage, obj, sum string, ids []age.Identity, pg *providers.AgeRclone) error {
+// checkManifest reads the volumes-age-rclone backup's manifest src, decrypted by ids (proven
+// by want), and refuses one that is not of this release's project, release and volumes.
+func (h *Hostd) checkManifest(ctx context.Context, st backupStore, stage, obj string, want objectDigest, ids []age.Identity, pg *providers.AgeRclone) error {
 	src := st.shown(obj)
 	var raw []byte
-	if err := h.fetchVerified(ctx, st, stage, obj, sum, ids, func(plain io.Reader) error {
+	if err := h.fetchVerified(ctx, st, stage, obj, want, ids, func(plain io.Reader) error {
 		var err error
 		raw, err = io.ReadAll(io.LimitReader(plain, maxManifest+1))
 		return err
@@ -1019,57 +1020,125 @@ const (
 // uses it (fetchVerified): root's alone, removed as the restore ends, and as the next one starts.
 const restoreObjects = ".stowage-restore-objects"
 
-// fetchVerified downloads src once, as stored (encrypted), into a file of its own in stage (0600),
-// compares its SHA-256 with sum (when not empty: an object --unrecorded loads has none), then
-// decrypts that copy into use: what use reads is the copy that was checked, never a second
-// download. The copy is removed once use is done; a failure says whether the download, the
-// digest or the identity was why.
-func (h *Hostd) fetchVerified(ctx context.Context, st backupStore, stage, obj, sum string, ids []age.Identity, use func(io.Reader) error) error {
+// objectDigest is what proves an object a restore reads, SHA-256 in hex: stored is its bytes as
+// stored (the install's record), holds what it holds once decrypted (the backup's seal). Both empty:
+// nothing does (an object --unrecorded loads).
+type objectDigest struct{ stored, holds string }
+
+// fetchVerified downloads obj once, as stored (encrypted), into a file of its own in stage (0600),
+// compares it with want, then decrypts that copy into use: what use reads is the copy that was
+// checked, never a second download, and it reads none of one that differs. The copy is removed
+// once use is done; a failure says whether the download, the digest or the identity was why.
+func (h *Hostd) fetchVerified(ctx context.Context, st backupStore, stage, obj string, want objectDigest, ids []age.Identity, use func(io.Reader) error) error {
 	f, got, done, err := st.fetch(ctx, stage, obj)
 	if err != nil {
 		return err
 	}
 	defer done()
-	if sum != "" && got != sum {
-		return changedObject(st.shown(obj), got, sum)
+	if want.stored != "" && got != want.stored {
+		return changedObject(st.shown(obj), got, want.stored)
 	}
-	plain, err := age.Decrypt(bufio.NewReader(f), ids...)
+	decrypt := func() (io.Reader, error) {
+		plain, err := age.Decrypt(bufio.NewReader(f), ids...)
+		if err != nil {
+			return nil, fmt.Errorf("decrypting %s: %w (is the identity one of the backup's recipients?)", st.shown(obj), err)
+		}
+		return plain, nil
+	}
+	plain, err := decrypt()
 	if err != nil {
-		return fmt.Errorf("decrypting %s: %w (is the identity one of the backup's recipients?)", st.shown(obj), err)
+		return err
+	}
+	if want.holds != "" {
+		// Read whole before use reads any of it.
+		sum := sha256.New()
+		if _, err := io.Copy(sum, plain); err != nil {
+			return fmt.Errorf("decrypting %s: %w", st.shown(obj), err)
+		}
+		if got := hex.EncodeToString(sum.Sum(nil)); got != want.holds {
+			return changedObject(st.shown(obj), got, want.holds)
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		if plain, err = decrypt(); err != nil {
+			return err
+		}
 	}
 	return use(plain)
 }
 
-// changedObject is the refusal of src, whose SHA-256 is got, where this install's backup recorded
-// want.
+// changedObject is the refusal of src, whose SHA-256 is got, where the backup's record or its seal
+// says want.
 func changedObject(src, got, want string) error {
 	return fmt.Errorf("%s is not the object this install's backup uploaded (its SHA-256 is %s, the backup recorded %s): whoever can write the destination changed it", src, got, want)
 }
 
-// checkDigests is the SHA-256 this install's backup recorded of each of objects (names in dest), by
-// name, which fetchVerified compares each download with. An object without a record is refused,
-// unless unrecorded: then it is loaded unchecked (said in the log, absent from the result). The
-// refusal and the log say what --unrecorded vouches for in that object: trust's sentence of it.
-func (h *Hostd) checkDigests(st backupStore, objects []string, unrecorded bool, trust func(object string) string, logf func(string, ...any)) (map[string]string, error) {
+// checkDigests is what proves each of objects, the ones a restore of the backup object reads
+// (names in st), by name, which fetchVerified compares each download with: the digest this
+// install's backup recorded, else the one in the backup's seal (opened by ids, made under key, the install's backup key: the backup
+// is this install's, or the one's whose secrets it was made with). An object a seal that proves the
+// backup does not name is no part of it: refused. One with neither is refused, unless unrecorded:
+// then it is loaded unchecked (said in the log, absent from the result). The refusal and the log
+// say what --unrecorded vouches for in that object: trust's sentence of it. absent, when not empty,
+// is the front's archive the restore would read and st does not hold: the log says whether the
+// backup had it.
+func (h *Hostd) checkDigests(ctx context.Context, st backupStore, stage, object string, objects []string, absent string, key []byte, ids []age.Identity, unrecorded bool, trust func(object string) string, logf func(string, ...any)) (map[string]objectDigest, error) {
 	h.backupMu.Lock()
 	rec, err := readDigests(h.O.Dir)
 	h.backupMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	sums := map[string]string{}
-	for _, o := range objects {
-		src := st.shown(o)
-		d, ok := rec[st.key(o)]
+	// lost says what the restore goes on without: absent, which the backup had or never took. Not a
+	// refusal: nothing unproven loads, and its way on would be --unrecorded, which lets the rest
+	// load unproven too.
+	lost := func(had bool) {
 		switch {
-		case !ok && !unrecorded:
-			return nil, fmt.Errorf("%s: this install recorded no digest of it, so nothing proves it is what one of its backups uploaded (a backup taken on another machine, or one past the newest %d objects): with restore --unrecorded, %s; give it only for a backup you made", src, maxDigests, trust(o))
-		case !ok:
-			logf("%s: no digest recorded (--unrecorded): %s", src, trust(o))
-			continue
+		case absent == "":
+		case had:
+			logf("warning: %s is gone, and the backup had it: whoever can write the destination removed it, or a copy left it behind; the front asks its CA for its certificates again", st.shown(absent))
+		default:
+			logf("%s holds no archive of the front's certificates (%s): the front asks its CA for them", object, st.shown(absent))
 		}
-		sums[o] = d.SHA256
 	}
+	sums := map[string]objectDigest{}
+	var unknown []string
+	for _, o := range objects {
+		if d, ok := rec[st.key(o)]; ok {
+			sums[o] = objectDigest{stored: d.SHA256}
+		} else {
+			unknown = append(unknown, o)
+		}
+	}
+	if len(unknown) == 0 {
+		_, had := rec[st.key(absent)]
+		lost(had)
+		return sums, nil
+	}
+	sealed, why, err := h.readSeal(ctx, st, stage, object, key, ids, unrecorded)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range unknown {
+		src := st.shown(o)
+		sum, ok := sealed[o]
+		switch {
+		case ok:
+			sums[o] = objectDigest{holds: sum}
+		case sealed != nil:
+			return nil, fmt.Errorf("%s is no part of the backup: its seal (%s) does not name it, so whoever can write the destination put it there", src, st.shown(sealObject(object)))
+		case !unrecorded:
+			return nil, fmt.Errorf("%s: this install recorded no digest of it, and %s, so nothing proves it is what one of its backups uploaded: with restore --unrecorded, %s; give it only for a backup you made", src, why, trust(o))
+		default:
+			logf("%s: no digest recorded (--unrecorded), and %s: %s", src, why, trust(o))
+		}
+	}
+	if sealed != nil {
+		logf("%s is proven by its seal, made under this install's backup key", st.shown(object))
+	}
+	_, had := sealed[absent]
+	lost(had)
 	return sums, nil
 }
 

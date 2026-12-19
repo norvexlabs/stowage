@@ -698,16 +698,18 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   gate judged the boot. The job takes the install's lock, reads the install again (refusing
   another release, and, before anything is stopped, a provision or schema container an earlier
   run left), refuses, before anything is stopped, a backup missing one of its volumes' archives
-  (`has no archive of the volume V to restore with it`), an object the install recorded no
-  digest of (a backup taken on another machine, such as the one this VM replaces, or older than
-  the newest 4096 objects recorded) naming `--unrecorded`, which loads it unchecked (said in the
-  job's log) once the operator knows the destination holds only what they wrote, and a disk that
+  (`has no archive of the volume V to restore with it`), an object nothing proves — the install
+  recorded no digest of it (a backup taken on another machine, such as the one this VM replaces, or
+  older than the newest 4096 objects recorded) and the backup's seal does not prove it (see "A
+  backup's seal" below; the refusal says why) — naming `--unrecorded`, which loads it unchecked
+  (said in the job's log) once the operator knows the destination holds only what they wrote, and a disk that
   cannot hold the backup's largest object (`restoring O holds each of its objects in
   <dir>/.stowage-restore-objects while it loads, and the largest, N, is B bytes: the disk has A
   available`). Each object (the dump or manifest, each volume's archive) is then downloaded once,
   encrypted as stored, into a file of that directory (root's alone, removed as the restore ends,
   and as the next one starts), its SHA-256 compared with the one the install's backup recorded
-  when it uploaded it (`backup-digests.json`, below), and that checked copy alone is decrypted
+  when it uploaded it (`backup-digests.json`, below), or what it holds with the digest in the
+  backup's seal, and that checked copy alone is decrypted
   and loaded: an object whose bytes differ is refused before a byte of it loads (`is not the
   object this install's backup uploaded`: whoever can write the destination changed it — age
   encrypts to public recipients, so it proves nothing of who wrote a backup), whatever the flags,
@@ -729,7 +731,7 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   as a stack keeps its configuration in its schemas) takes the archive by `pg_restore
   --single-transaction --exit-on-error`, owners and privileges kept (every role the dump names
   must exist: a role made by hand on the old database is made again first, or the restore fails
-  naming it). `--unrecorded` is the operator vouching for each object without a digest: nothing
+  naming it). `--unrecorded` is the operator vouching for each object neither a digest nor a seal proves: nothing
   checks it. A dump's statements, and the functions, triggers and views it defines, run with the
   migration role's rights (a superuser in many stacks), through the load and the hook, migrations
   and schema check after it; a volume's archive replaces the volume's files, their owners and modes
@@ -1461,7 +1463,7 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   take it as a volume's archive (a project's volume never has that name: lint keeps names
   starting `stowage-` for Stowage). In another mode no such archive is taken, and a restore puts
   nothing back. A `restore` into an install made again that awaits its data (its front waiting,
-  above) checks it with the backup's other objects before anything stops — its digest, or, with
+  above) checks it with the backup's other objects before anything stops — its digest or seal, or, with
   `--unrecorded`, `the archive is unpacked unchecked into the front's volume: the ACME account and
   certificates it holds are the ones the front serves with` — then, still before anything stops,
   removes a front container there (one started by hand) and puts it in the front's volume: each
@@ -1524,7 +1526,7 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   20 s for rclone to abort a multipart upload, whose parts would otherwise stay in the
   destination. After a backup,
   the profile's backups (its file names) older than `retention_days` are deleted (`rclone delete
-  --min-age`), then — whatever the retention — the profile's volume archives whose dump is gone (retention goes by the
+  --min-age`), then — whatever the retention — the profile's volume archives and seals whose dump is gone (retention goes by the
   dump's age; one younger than two hours may be a backup's still running, another install's in a
   shared destination, and stays); a profile the release no longer declares is never pruned: its
   backups stay, and `backup list` marks them; no verb deletes them — the destination's own tools
@@ -1540,7 +1542,34 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   object's path in its destination, so the same name in another destination has no record; the
   newest 4096 objects are kept, within 2 MiB, the oldest dropped first), which `restore` checks; a backup whose digests cannot be
   recorded fails and its objects are deleted (a file there that is not one names itself: remove
-  it, and a restore of a backup it recorded then needs `--unrecorded`).
+  it: a restore of a backup it recorded then goes by the backup's seal).
+- A backup's seal: each backup stores one more object, after its dump (or manifest),
+  `<the same name>.seal.age`, encrypted as the others are: the SHA-256 of what each of the
+  backup's objects holds, authenticated (HMAC-SHA-384) under the install's backup key,
+  `STOWAGE_BACKUP_KEY`, a secret each install of a release that runs backups generates (an
+  upgrade from a release without it too), recorded with its other secrets in `.env`, given to no
+  service and never answered by the app's socket. `secrets export` carries it, so a machine made
+  again from the export (`--secrets`) restores the old machine's backups without `--unrecorded`
+  (`<object> is proven by its seal, made under this install's backup key` in the job's log): keep
+  an export taken after the key was generated, the upgrade that brought it included. A restore
+  reads the seal of a backup the install recorded no digest of. An object that differs from what
+  the seal says is refused as one that differs from its record is, and one the seal does not
+  name is refused (`<object> is no part of the backup: its seal (…) does not name it`), whatever
+  the flags. A front's archive the backup had (its record or its seal says so) and the store no
+  longer holds is warned of in the job's log (`warning: … is gone, and the backup had it`): the
+  restore goes on without it. Without `--unrecorded`, an identity that does not open the seal is
+  refused before anything stops (`is the identity one of the backup's recipients?`), and so is a
+  seal the destination does not give (`the backup's seal, …, does not read: …`). Where the seal proves nothing, the refusal says why — `the backup has no seal (…)`
+  (one taken by a release built with Stowage 0.73.1 or earlier), `its seal (…) was not made under
+  this install's backup key: another install took it, or the seal was changed`, `its seal (…)
+  does not open (…)`, `its seal (…) does not decrypt whole (…)`, `this
+  install has no backup key to read a seal with` — and `--unrecorded` loads the backup unchecked.
+  A backup encrypted again for other keys under the same names stays proven. The seal does not prove
+  that a backup is the newest: its name says when it was taken, as `backup list` and the
+  question of `restore OBJECT` do (`…, taken 2026-12-19 03:00 UTC`). Whoever holds the key can
+  make a seal: it is guarded as the export is. A seal that cannot be stored fails the backup; a
+  backup taken without a key has none, its log saying so. It is never listed as a backup, and goes
+  with its backup: retention, `keep_local`, the pruning of what a failed backup left.
 - The backup settings are the operator's, in `/usr/local/<name>/backup.yaml` (0600, on the
   persistent partition, strictly read; none: no backup runs), set over SSH with `backup config`
   (the cloud-config carries none): `destination` (`remote:path`, the remote a section of the
@@ -1667,7 +1696,7 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
     whole, `writing FILE: …`, the same), its `FILE.partial` removed: the daemon cuts its answer short, never ending it as
     whole. `backup export OBJECT` streams a backup kept there, else one streamed out still there.
   - The archive is a tar (ustar; PAX for a name over 100 bytes) of the backup's objects as stored,
-    encrypted: the volumes' archives first, in the release's order, then the front's archive when
+    encrypted: the seal (`….seal.age`) first, then the volumes' archives, in the release's order, then the front's archive when
     the backup took one (`….stowage-front-data.tar.age`, the `acme` and `dns-cloudflare` modes),
     the dump (or the manifest) last; each 0600, owned by 0:0, timed as its name says, so the same backup always exports the
     same bytes. `tar -t` lists it, and each object extracts and decrypts with `age -d` as a
@@ -1688,9 +1717,9 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
     above), and nothing after its end but
     zeros: an empty one, one cut short (`it ends before <object>: it is cut short`, `<object> is
     cut short`), one holding another object or one more. The restore is then `restore OBJECT`'s,
-    reading the objects where they are, their digests checked against `local:<object>`: an
-    archive this install streamed out restores as it is, another install's only with
-    `--unrecorded`.
+    reading the objects where they are, their digests checked against `local:<object>`, else
+    against the archive's seal: an archive this install, or the one whose secrets it was made
+    with, streamed out restores as it is, another install's only with `--unrecorded`.
 - One job runs at a time; none starts once a reboot or a shutdown is scheduled, and neither is
   scheduled during a job.
 - The event journal: the host daemon and the health gate append what happened to
@@ -1985,8 +2014,8 @@ showed another plan: look again`), `GET updates?channel=&version=` (`left_by_rol
   start the boot cancels, `Job for <name>.service canceled.`, is tried once more once
   `systemctl is-system-running --wait` returns, 10 min at most, unless the unit failed; a failure
   then fails the create, the VM kept), then `backup config` with the same destination, `backup
-  list` and `restore OBJECT --unrecorded` load the data back (the old VM's records of its
-  backups' digests went with it). The front's local CA (`--tls internal`) goes
+  list` and `restore OBJECT` load the data back (proven by the backup's seal, under the key the
+  export carried). The front's local CA (`--tls internal`) goes
   with the secrets: the new VM's front issues from the same root.
 - Not yet: `upgrade --reset-db`, secrets sealed in an encrypted answers file.
 - The firewall: the bundle's `/etc/nftables.conf` holds a table of the project's own (`inet

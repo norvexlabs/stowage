@@ -37,8 +37,9 @@ type backupStore interface {
 	// put writes obj with what write writes (the encrypted bytes), and answers their size and
 	// SHA-256, as the store then holds them; nothing is left under obj when it fails.
 	put(ctx context.Context, obj string, write func(io.Writer) error, logf func(string, ...any)) (int64, string, error)
-	// discard removes obj, logging what it could not.
-	discard(ctx context.Context, obj string, logf func(string, ...any))
+	// discard removes obj under ctx, a cleanupContext, logging what it could not, and reports whether
+	// it is gone.
+	discard(ctx context.Context, obj string, logf func(string, ...any)) bool
 	// size is obj's size; errObjectAbsent when the store holds none.
 	size(ctx context.Context, obj string) (int64, error)
 	// fetch gives obj's bytes as a file read from its start, their SHA-256, and what removes what
@@ -49,7 +50,7 @@ type backupStore interface {
 	// list lists the project's backups (their last object), the profile a later release dropped
 	// marked.
 	list(ctx context.Context) ([]BackupObject, error)
-	// prune deletes the profile's backups the settings no longer keep, and every volume archive
+	// prune deletes the profile's backups the settings no longer keep, and every archive and seal
 	// whose backup is gone.
 	prune(ctx context.Context, profile string) error
 }
@@ -109,6 +110,11 @@ func (s rcloneStore) copies() bool            { return true }
 
 func (s rcloneStore) put(ctx context.Context, obj string, write func(io.Writer) error, logf func(string, ...any)) (int64, string, error) {
 	h, in, dest := s.h, s.in, s.shown(obj)
+	discard := func() {
+		clean, cancel := cleanupContext(ctx)
+		defer cancel()
+		s.discard(clean, obj, logf)
+	}
 	pr, pw := io.Pipe()
 	// The producer's own error does not say whether the upload stopped first (the CLI reports
 	// its exit, not the broken pipe): its writes do.
@@ -130,7 +136,7 @@ func (s rcloneStore) put(ctx context.Context, obj string, write func(io.Writer) 
 	// A failed upload leaves nothing under its name: rclone may have taken the stream's end for
 	// the file's, or a backend kept what it was sent.
 	if prodErr != nil || upErr != nil {
-		s.discard(ctx, obj, logf)
+		discard()
 		if err := cutShort(ctxErr); err != nil {
 			return 0, "", err
 		}
@@ -145,13 +151,13 @@ func (s rcloneStore) put(ctx context.Context, obj string, write func(io.Writer) 
 	size, err := s.size(ctx, obj)
 	switch {
 	case errors.Is(err, errObjectAbsent):
-		s.discard(ctx, obj, logf)
+		discard()
 		return n, "", fmt.Errorf("the destination holds no %s, not the %d bytes sent", dest, n)
 	case err != nil:
-		s.discard(ctx, obj, logf)
+		discard()
 		return n, "", fmt.Errorf("the uploaded backup could not be checked: %w", err)
 	case size != n:
-		s.discard(ctx, obj, logf)
+		discard()
 		return n, "", fmt.Errorf("the destination holds %d bytes of %s, not the %d bytes sent", size, dest, n)
 	}
 	return n, hex.EncodeToString(sum.Sum(nil)), nil
@@ -169,8 +175,8 @@ func cutShort(ctxErr error) error {
 	return nil
 }
 
-func (s rcloneStore) discard(ctx context.Context, obj string, logf func(string, ...any)) {
-	s.h.discard(ctx, s.in, s.conf, s.shown(obj), logf)
+func (s rcloneStore) discard(ctx context.Context, obj string, logf func(string, ...any)) bool {
+	return s.h.discard(ctx, s.in, s.conf, s.shown(obj), logf)
 }
 
 func (s rcloneStore) size(ctx context.Context, obj string) (int64, error) {
@@ -237,9 +243,9 @@ func (s rcloneStore) prune(ctx context.Context, profile string) error {
 			return err
 		}
 	}
-	// Orphan archives go whatever the retention and the volumes now listed: a failed backup whose
+	// Orphan archives and seals go whatever the retention and the volumes now listed: a failed backup whose
 	// cleanup failed left them, or retention took a dump an earlier release archived volumes with.
-	return s.h.pruneArchives(ctx, s.in, s.conf, s.dest, profile)
+	return s.h.pruneParts(ctx, s.in, s.conf, s.dest, profile)
 }
 
 // localStore is a directory of the install's on the host: dir holds the objects, 0600 in a 0700
@@ -351,12 +357,15 @@ func syncDir(dir string) error {
 	return d.Sync()
 }
 
-func (s localStore) discard(_ context.Context, obj string, logf func(string, ...any)) {
+func (s localStore) discard(_ context.Context, obj string, logf func(string, ...any)) bool {
+	gone := true
 	for _, p := range []string{s.shown(obj), s.shown(obj) + partialSuffix} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			logf("%s may be left incomplete: removing it failed (%v)", p, err)
+			gone = false
 		}
 	}
+	return gone
 }
 
 func (s localStore) size(_ context.Context, obj string) (int64, error) {
@@ -422,8 +431,8 @@ type localEntry struct {
 }
 
 // entries lists the project's objects in the directory (none when it does not exist): the
-// backups' last objects (last), and their volumes' archives (archives).
-func (s localStore) entries() (last, archives []localEntry, err error) {
+// backups' last objects (last), and their parts (isPart).
+func (s localStore) entries() (last, parts []localEntry, err error) {
 	des, err := os.ReadDir(s.dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, nil
@@ -448,11 +457,11 @@ func (s localStore) entries() (last, archives []localEntry, err error) {
 		switch {
 		case matchesOwnBackup(s.name, n):
 			last = append(last, e)
-		case strings.HasSuffix(n, ".tar.age"):
-			archives = append(archives, e)
+		case isPart(n):
+			parts = append(parts, e)
 		}
 	}
-	return last, archives, nil
+	return last, parts, nil
 }
 
 // backupTime is the UTC time a backup's object names (its profile's, then its time's field).
@@ -490,7 +499,7 @@ func (s localStore) prune(_ context.Context, profile string) error {
 		return err
 	}
 	defer unlock()
-	last, archives, err := s.entries()
+	last, parts, err := s.entries()
 	if err != nil {
 		return err
 	}
@@ -519,9 +528,9 @@ func (s localStore) prune(_ context.Context, profile string) error {
 	}
 	for i, e := range mine {
 		if s.keep > 0 && i >= s.keep {
-			// Its volumes' archives with it: they are its alone.
+			// Its parts with it: they are its alone.
 			base, _ := backupBase(e.name)
-			for _, a := range archives {
+			for _, a := range parts {
 				if strings.HasPrefix(a.name, base+".") {
 					remove(a.name)
 				}
@@ -536,8 +545,8 @@ func (s localStore) prune(_ context.Context, profile string) error {
 			bases = append(bases, base+".")
 		}
 	}
-	// An archive whose backup is gone goes, once old enough not to be a backup's still running.
-	for _, a := range archives {
+	// A part whose backup is gone goes, once old enough not to be a backup's still running.
+	for _, a := range parts {
 		if slices.ContainsFunc(bases, func(b string) bool { return strings.HasPrefix(a.name, b) }) {
 			continue
 		}
@@ -561,25 +570,28 @@ func sweepPartial(dir string) {
 	}
 }
 
-// localObjects is the objects of the backup obj in s, as a backup writes them: the volumes'
-// archives (those of the release's volumes in their order, then any other the store holds, by
-// name), then obj itself.
+// localObjects is the objects of the backup obj in s, as an archive of it carries them: its seal,
+// the volumes' archives (those of the release's volumes in their order, then any other the store
+// holds, by name), then obj itself, so an archive cut short never ends on a whole backup.
 func (s localStore) localObjects(obj string, pg *providers.AgeRclone) ([]localEntry, error) {
 	base, ok := backupBase(obj)
 	if !ok {
 		return nil, fmt.Errorf("%s is no backup's last object", obj)
 	}
-	_, archives, err := s.entries()
+	_, parts, err := s.entries()
 	if err != nil {
 		return nil, err
 	}
 	var mine []localEntry
-	for _, a := range archives {
+	for _, a := range parts {
 		if strings.HasPrefix(a.name, base+".") {
 			mine = append(mine, a)
 		}
 	}
 	order := func(n string) int {
+		if n == sealObject(obj) {
+			return -1
+		}
 		for i, v := range pg.Volumes {
 			if n == volumeObject(obj, v) {
 				return i

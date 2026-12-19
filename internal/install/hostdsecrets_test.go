@@ -820,11 +820,12 @@ func TestAManifestNotOfTheReleaseRestoresNothing(t *testing.T) {
 		return b.Bytes()
 	}
 	good := f.objects["store:backups/notes/"+obj]
-	// Without the backup's records, nothing but the manifest's own checks stands between a
-	// planted manifest and the restore.
+	// Without the backup's records and its seal, nothing but the manifest's own checks stands
+	// between a planted manifest and the restore.
 	if err := os.Remove(BackupDigestsFile(d.O.Dir)); err != nil {
 		t.Fatal(err)
 	}
+	delete(f.objects, "store:backups/notes/"+sealObject(obj))
 	for _, c := range []struct {
 		name, want string
 		identity   string
@@ -935,8 +936,9 @@ func TestARestoreLoadsOnlyWhatTheBackupUploaded(t *testing.T) {
 	if left, err := os.ReadDir(filepath.Join(d.O.Dir, restoreObjects)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the downloads are kept: %v %v", left, err)
 	}
-	// Without a record: refused, naming the override, which loads it.
+	// Without a record or a seal: refused, naming the override, which loads it.
 	f.objects[at] = good
+	delete(f.objects, "store:backups/notes/"+sealObject(obj))
 	if err := os.Remove(BackupDigestsFile(d.O.Dir)); err != nil {
 		t.Fatal(err)
 	}
@@ -946,7 +948,7 @@ func TestARestoreLoadsOnlyWhatTheBackupUploaded(t *testing.T) {
 	if j := restore(false); j.State != "failed" || !strings.Contains(j.Error, "this install recorded no digest of it") || !strings.Contains(j.Error, "with restore --unrecorded, "+trust+"; give it only for a backup you made") || len(composeCalls(e, n)) != 0 {
 		t.Errorf("%+v", j)
 	}
-	if j := restore(true); j.State != "done" || !swapped(e, n) || !strings.Contains(strings.Join(j.Log, "\n"), "no digest recorded (--unrecorded): "+trust) {
+	if j := restore(true); j.State != "done" || !swapped(e, n) || !strings.Contains(strings.Join(j.Log, "\n"), "no digest recorded (--unrecorded), and the backup has no seal (store:backups/notes/"+sealObject(obj)+"): "+trust) {
 		t.Errorf("%+v", j)
 	}
 }
@@ -986,6 +988,10 @@ func TestRestoreUnrecordedConfirmationNamesTheTrust(t *testing.T) {
 		}
 		// The role is the daemon's to name (its log and refusal): the installer the operator runs
 		// may be another release than the one the daemon loads with.
+		at, _ := backupTime("notes", obj)
+		if len(asked) == 1 && !strings.Contains(asked[0], obj+", taken "+at.Format("2006-01-02 15:04")+" UTC?") {
+			t.Errorf("the question does not say when the backup was taken: %q", asked)
+		}
 		if len(asked) != 1 || strings.Contains(asked[0], trust) != unrecorded || strings.Contains(asked[0], "notes's") {
 			t.Errorf("unrecorded %v: asked %q", unrecorded, asked)
 		}
@@ -1057,6 +1063,7 @@ func TestAnUnrecordedVolumesBackupNamesWhatItTrusts(t *testing.T) {
 	if err := os.Remove(BackupDigestsFile(d.O.Dir)); err != nil {
 		t.Fatal(err)
 	}
+	delete(f.objects, "store:backups/notes/"+sealObject(obj))
 	manifest := "its manifest is read unchecked (the release and volumes it names are checked against this install's)"
 	archive := "the archive is unpacked unchecked, its files, owners and modes included, replacing the volume uploads's as they are"
 	req := RestoreRequest{Object: obj, Identity: key.String(), Confirm: &Version{"1.0.0", 1}}
@@ -1068,8 +1075,8 @@ func TestAnUnrecordedVolumesBackupNamesWhatItTrusts(t *testing.T) {
 	call(t, h, "POST", "/v1/restore", req, nil)
 	j := waitJob(t, h)
 	log := strings.Join(j.Log, "\n")
-	if j.State != "done" || !strings.Contains(log, obj+": no digest recorded (--unrecorded): "+manifest) ||
-		!strings.Contains(log, volumeObject(obj, "uploads")+": no digest recorded (--unrecorded): "+archive) || strings.Contains(log, "dump") {
+	if j.State != "done" || !strings.Contains(log, obj+": no digest recorded (--unrecorded), and the backup has no seal (store:backups/notes/"+sealObject(obj)+"): "+manifest) ||
+		!strings.Contains(log, volumeObject(obj, "uploads")+": no digest recorded (--unrecorded), and the backup has no seal (store:backups/notes/"+sealObject(obj)+"): "+archive) || strings.Contains(log, "dump") {
 		t.Errorf("%+v", j)
 	}
 }
@@ -1159,10 +1166,10 @@ func TestADigestIsTheDestinations(t *testing.T) {
 	if err := d.recordDigests(map[string]string{"store:a/o.age": "s"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if sums, err := d.checkDigests(rcloneStore{dest: "store:a"}, []string{"o.age"}, false, func(string) string { return "trusted" }, t.Logf); err != nil || sums["o.age"] != "s" {
+	if sums, err := d.checkDigests(t.Context(), rcloneStore{dest: "store:a"}, t.TempDir(), "o.age", []string{"o.age"}, "", nil, nil, false, func(string) string { return "trusted" }, t.Logf); err != nil || sums["o.age"].stored != "s" {
 		t.Errorf("%v %v", sums, err)
 	}
-	if _, err := d.checkDigests(rcloneStore{dest: "store:b"}, []string{"o.age"}, false, func(string) string { return "trusted" }, t.Logf); err == nil || !strings.Contains(err.Error(), "store:b/o.age: this install recorded no digest of it") {
+	if _, err := d.checkDigests(t.Context(), rcloneStore{dest: "store:b"}, t.TempDir(), "o.age", []string{"o.age"}, "", nil, nil, false, func(string) string { return "trusted" }, t.Logf); err == nil || !strings.Contains(err.Error(), "store:b/o.age: this install recorded no digest of it") {
 		t.Errorf("%v", err)
 	}
 	// One held on the host is recorded by its name alone, whichever of its directories holds it:
@@ -1171,7 +1178,7 @@ func TestADigestIsTheDestinations(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{"/kept", "/input"} {
-		if sums, err := d.checkDigests(localStore{dir: dir}, []string{"o.age"}, false, func(string) string { return "trusted" }, t.Logf); err != nil || sums["o.age"] != "l" {
+		if sums, err := d.checkDigests(t.Context(), localStore{dir: dir}, t.TempDir(), "o.age", []string{"o.age"}, "", nil, nil, false, func(string) string { return "trusted" }, t.Logf); err != nil || sums["o.age"].stored != "l" {
 			t.Errorf("%s: %v %v", dir, sums, err)
 		}
 	}

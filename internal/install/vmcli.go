@@ -846,6 +846,9 @@ func restoreCommand(c *hostClient, name string, noInstall func() error, stderr i
 				if len(args) == 1 {
 					what = args[0]
 				}
+				if at, ok := backupTime(name, what); ok && len(args) == 1 {
+					what += ", taken " + at.Format("2006-01-02 15:04") + " UTC"
+				}
 				title := fmt.Sprintf("Replace %s %s's data with %s?", name, st.Installed, what)
 				if unrecorded {
 					title += " " + unrecordedConfirm
@@ -890,7 +893,7 @@ func restoreCommand(c *hostClient, name string, noInstall func() error, stderr i
 	restore.Flags().StringVar(&identity, "identity", "-", "the age identity file that decrypts the backup; - for standard input")
 	restore.Flags().BoolVarP(&yes, "yes", "y", false, "restore without asking")
 	restore.Flags().BoolVar(&accessible, "accessible", false, "confirm with a plain line prompt")
-	restore.Flags().BoolVar(&unrecorded, "unrecorded", false, "load a backup this install recorded no digest of (one taken on another machine), unchecked. A dump's statements run with the rights of the database's migrate role, and a volume's archive replaces the volume's files as they are, owners and modes included. Give it only for a backup you made. A backup whose bytes differ from its record is refused whatever this says.")
+	restore.Flags().BoolVar(&unrecorded, "unrecorded", false, "load a backup nothing proves, unchecked: this install recorded no digest of it, and it has no seal made under this install's backup key (one taken by an install whose `secrets export` this one was not made from). A dump's statements run with the rights of the database's migrate role, and a volume's archive replaces the volume's files as they are, owners and modes included. Give it only for a backup you made. A backup that differs from its record or its seal is refused whatever this says.")
 	return restore
 }
 

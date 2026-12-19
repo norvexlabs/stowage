@@ -87,7 +87,7 @@ func TestABackupTakesTheFrontsCertificatesInAnACMEMode(t *testing.T) {
 			t.Errorf("%s: uploaded %v", mode, order)
 		}
 		// Its pruning goes with its backup's: the archives' filter holds it.
-		if !matches(ownArchives("notes", "full"), frontObject(obj)) {
+		if !matches(ownParts("notes", "full"), frontObject(obj)) {
 			t.Errorf("the archives' filter misses %s", frontObject(obj))
 		}
 	}
@@ -163,10 +163,23 @@ func TestAMachineMadeAgainGetsTheFrontsCertificatesBack(t *testing.T) {
 	if rm < 0 || up < rm {
 		t.Errorf("the front's container removed at %d, the stack up at %d", rm, up)
 	}
+	// One the backup had, gone since: the restore goes on without it and warns, as its record
+	// says, then as its seal does.
+	delete(f.objects, "store:backups/notes/"+frontObject(obj))
+	for _, by := range []string{"record", "seal"} {
+		awaits()
+		f.volumes[vol], f.frontPut = nil, nil
+		if j := restore(); j.State != "done" || !strings.Contains(strings.Join(j.Log, "\n"), "warning: store:backups/notes/"+frontObject(obj)+" is gone, and the backup had it") {
+			t.Errorf("by its %s: %+v", by, j)
+		}
+		if err := os.Remove(BackupDigestsFile(d.O.Dir)); err != nil && by == "record" {
+			t.Fatal(err)
+		}
+	}
+	req.Unrecorded = true
 	// A backup taken without it (another mode, an older Stowage) restores, putting nothing back.
 	awaits()
-	delete(f.objects, "store:backups/notes/"+frontObject(obj))
-	f.volumes[vol], f.frontPut = nil, nil
+	delete(f.objects, "store:backups/notes/"+sealObject(obj))
 	if j := restore(); j.State != "done" || !strings.Contains(strings.Join(j.Log, "\n"), "holds no archive of the front's certificates") {
 		t.Fatalf("%+v", j)
 	}

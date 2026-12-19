@@ -75,10 +75,10 @@ func (in *Installer) hostAPI() hostAPI {
 	return hostAPI{services: k.HostAPI, dir: AppDir(in.R.Spec.Name)}
 }
 
-// secrets are the secrets an install generates: the spec's, and on a VM whose stack reaches the
-// host daemon, the app socket's token.
+// secrets are the secrets an install generates: the spec's, the backup key of a release that runs
+// backups, and on a VM whose stack reaches the host daemon, the app socket's token.
 func (in *Installer) secrets() []spec.Secret {
-	out := slices.Clone(in.R.Spec.Secrets)
+	out := append(slices.Clone(in.R.Spec.Secrets), in.backupSecret()...)
 	if len(in.hostAPI().services) > 0 {
 		out = append(out, spec.Secret{Key: HostTokenVar, Gen: "hex32"})
 	}

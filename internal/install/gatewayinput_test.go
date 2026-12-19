@@ -382,7 +382,7 @@ func TestTheInputTableJudgesTheHostsOwnBridges(t *testing.T) {
 	}
 	raw, _ = os.ReadFile(in.inputRecord())
 	if !strings.Contains(string(raw), `iifname { "br-0123456789ab", "br-lan", "docker0" } udp dport 53`) || !strings.Contains(string(raw), `iifname != { "stack0" } udp dport 53`) ||
-		strings.Contains(string(raw), "bad") || strings.Contains(string(raw), `"br-x"`) {
+		strings.Contains(string(raw), `"bad`) || strings.Contains(string(raw), `"br-x"`) {
 		t.Errorf("boot: %s", raw)
 	}
 	// A role's device the table would leave alone is refused, naming the role and its fix.

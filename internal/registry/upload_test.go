@@ -818,18 +818,19 @@ func TestAFileBlobGoesUpInChunksAndResumes(t *testing.T) {
 
 	t.Run("a digest refused fails at once", func(t *testing.T) {
 		f, c, _, repo, b := uploadFixture(t)
+		var asked atomic.Int32
 		f.put = func(w http.ResponseWriter, r *http.Request) bool {
+			asked.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"errors":[{"code":"DIGEST_INVALID","message":"no"}]}`))
 			return true
 		}
-		t0 := time.Now()
 		if err := pushed(t, c, repo, b); err == nil || !strings.Contains(err.Error(), "DIGEST_INVALID") || strings.Contains(err.Error(), "no byte acknowledged") {
 			t.Fatalf("err %v", err)
 		}
-		if d := time.Since(t0); d > 200*time.Millisecond {
-			t.Fatalf("failed after %s: retried", d)
+		if n := asked.Load(); n != 1 {
+			t.Fatalf("asked %d times: retried", n)
 		}
 		// A session that holds every byte is left to the registry: its commit may be under way.
 		if f.deletes != 0 {
@@ -839,18 +840,19 @@ func TestAFileBlobGoesUpInChunksAndResumes(t *testing.T) {
 
 	t.Run("a repository the registry refuses fails at once", func(t *testing.T) {
 		f, c, _, repo, b := uploadFixture(t)
+		var asked atomic.Int32
 		f.post = func(w http.ResponseWriter, r *http.Request) bool {
+			asked.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"errors":[{"code":"NAME_UNKNOWN","message":"no"}]}`))
 			return true
 		}
-		t0 := time.Now()
 		if err := pushed(t, c, repo, b); err == nil || !strings.Contains(err.Error(), "NAME_UNKNOWN") {
 			t.Fatalf("err %v", err)
 		}
-		if d := time.Since(t0); d > 200*time.Millisecond {
-			t.Fatalf("failed after %s: retried", d)
+		if n := asked.Load(); n != 1 {
+			t.Fatalf("asked %d times: retried", n)
 		}
 	})
 

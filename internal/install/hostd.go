@@ -696,18 +696,21 @@ func (h *Hostd) Serve(ctx context.Context, path string) error {
 	<-watched
 	<-servicesWatched
 	// A backup cut off by the stop removes its runner and the object it left (each within
-	// rcloneTimeout) and records its failure, and a rollback stopped in its grace journals its
-	// reboot's cancel: the daemon waits for them, up to backupStopWait.
+	// rcloneTimeout) and records its failure, a rollback stopped in its grace journals its reboot's
+	// cancel, and the undo of a change awaiting confirmation (netMu's: the start's, a window's end)
+	// records how it ended: the daemon waits for them, up to backupStopWait.
 	done := make(chan struct{})
 	go func() {
 		h.backups.Wait()
 		h.rollbacks.Wait()
+		h.netMu.Lock()
+		defer h.netMu.Unlock()
 		close(done)
 	}()
 	select {
 	case <-done:
 	case <-time.After(backupStopWait):
-		h.O.logf("a backup or a rollback did not finish within %s", backupStopWait)
+		h.O.logf("a backup, a rollback or a network change did not finish within %s", backupStopWait)
 	}
 	h.closeChanges() // last: a rollback's or a request's end is in it
 	return first

@@ -34,6 +34,14 @@ follow [SemVer](https://semver.org/).
 - While the uplink in use is metered, `upgrade` and `backup run` to a destination are refused, unless
   `--metered`, and the scheduled backup waits for another uplink.
 
+- **A machine made again proves the backups of the one it replaces.** Each backup stores a seal
+  (`<backup>.seal.age`): the SHA-256 of what its objects hold, under a key the install generates
+  (`STOWAGE_BACKUP_KEY`) and `secrets export` carries. `restore` on an install made from that
+  export takes the backup without `--unrecorded`, and refuses a changed one. **After the upgrade, take a
+  new `secrets export`** (an earlier one lacks the key) and a backup; one taken before has no seal
+  and still needs `--unrecorded` elsewhere.
+- The question of `restore OBJECT` says when the backup was taken.
+
 ### Changed
 
 - `lint` warns of a service mounting the host's D-Bus system bus socket (or `/run/dbus`): as
@@ -58,6 +66,8 @@ follow [SemVer](https://semver.org/).
   with the upgrade to a release built with this Stowage.
 - An OS bundle is built again when a Stowage upgrade changes the network files it writes for
   `host.interfaces`; the image of an earlier ship was taken as it was.
+- The VM's host daemon, stopped while it undoes a change left unconfirmed, ends once the undo is
+  recorded and in the event journal.
 - `network set` no longer undoes a static change because another link holds the preferred default
   route.
 - The first boot names the primary NIC by the default route of a wired NIC alone, never a Wi-Fi

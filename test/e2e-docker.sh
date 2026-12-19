@@ -8,8 +8,8 @@
 # installs it → a re-run changes nothing → `--given` replaces an input, a kit issued and taken by --kit too → backups to a WebDAV server through the release's
 # runner (the dump and the uploads volume's archive), and a restore that brings both back → a backup pulled as
 # a tool over SSH would (`backup run --output -` with no settings, given back with `restore --input -`;
-# cut short, refused; another install's, --unrecorded) and one kept on the host, exported and restored → a machine made again
-# (secrets export, install --secrets awaiting its restore, restore --unrecorded running the hook) → ship 2.0.0 (a migration) → `notes-stow upgrade --version
+# cut short, refused; without its record, proven by its seal; another install's, --unrecorded) and one kept on the host, exported and restored → a machine made again
+# (secrets export, install --secrets awaiting its restore, restore proven by the seal and running the hook) → ship 2.0.0 (a migration) → `notes-stow upgrade --version
 # 2.0.0` fetches its installer and upgrades → rollback is allowed (1.0.0 reads the newer schema) →
 # ship 3.0.0 (a migration that is a rollback barrier) → upgrade → going back to 1.0.0 by upgrade
 # is refused, and rollback is refused naming the snapshot → `reset-db` wipes the data volumes and
@@ -317,7 +317,7 @@ jq -e --arg s "$(sha256sum "$WORK/pull.tar" | cut -d' ' -f1)" --argjson b "$(sta
 	<<<"$(tail -n1 "$WORK/pull.log")" >/dev/null || { cat "$WORK/pull.log"; fail "backup run --output --json did not name the archive streamed out"; }
 pulled=$(jq -r .object <<<"$(tail -n1 "$WORK/pull.log")")
 tar -tf "$WORK/pull.tar" >"$WORK/pull.list" || fail "the archive streamed out is no tar"
-[[ $(cat "$WORK/pull.list") == "${pulled%.pgdump.age}.uploads.tar.age"$'\n'"$pulled" ]] || { cat "$WORK/pull.list"; fail "the archive does not hold the uploads volume's archive, then the dump"; }
+[[ $(cat "$WORK/pull.list") == "${pulled%.pgdump.age}.seal.age"$'\n'"${pulled%.pgdump.age}.uploads.tar.age"$'\n'"$pulled" ]] || { cat "$WORK/pull.list"; fail "the archive does not hold the seal, the uploads volume's archive, then the dump"; }
 rc=0; "${CTL[@]}" backup run --dir "$D" --output - >/dev/null 2>"$WORK/pull-none.log" || rc=$?
 [[ $rc == 3 ]] && grep -q 'no recipient to encrypt the backup to' "$WORK/pull-none.log" || { cat "$WORK/pull-none.log"; fail "a backup streamed out without a recipient exited $rc, not refused"; }
 docker exec "$(pg)" psql -U notes -d notes -c 'INSERT INTO e2e_backup VALUES (3)' >/dev/null || fail "a row after the backup streamed out"
@@ -329,11 +329,20 @@ docker exec "$(pg)" psql -U notes -d notes -c 'INSERT INTO e2e_backup VALUES (4)
 rc=0; head -c "$(($(stat -c %s "$WORK/pull.tar") / 2))" "$WORK/pull.tar" | "${CTL[@]}" restore --dir "$D" --input - --identity "$AGE_KEY" --yes >"$WORK/pull-cut.txt" 2>&1 || rc=$?
 [[ $rc == 3 ]] && grep -q 'the archive: .*: nothing restored' "$WORK/pull-cut.txt" || { cat "$WORK/pull-cut.txt"; fail "a truncated archive exited $rc, not refused"; }
 [[ $(docker exec "$(pg)" psql -U notes -d notes -tAc 'SELECT count(*) FROM e2e_backup') == 2 ]] || fail "a truncated archive changed the data"
-# Another install's (its records gone): --unrecorded alone restores it.
+# Without its record, its seal proves it under the install's backup key.
 mv "$D/backup-digests.json" "$WORK/backup-digests.json" || fail "the backups' digests"
+"${CTL[@]}" restore --dir "$D" --input "$WORK/pull.tar" --identity "$AGE_KEY" --yes >"$WORK/pull-sealed.txt" 2>&1 || { cat "$WORK/pull-sealed.txt"; fail "restore --input of a backup its seal proves"; }
+grep -q 'is proven by its seal' "$WORK/pull-sealed.txt" || { cat "$WORK/pull-sealed.txt"; fail "the restore does not say the seal proved the backup"; }
+[[ $(docker exec "$(pg)" psql -U notes -d notes -tAc 'SELECT count(*) FROM e2e_backup') == 1 ]] || fail "the restore its seal proved did not bring the backup's data back"
+# Another install's (another backup key): --unrecorded alone restores it.
+docker exec "$(pg)" psql -U notes -d notes -c 'INSERT INTO e2e_backup VALUES (4)' >/dev/null || fail "a row after the sealed restore"
+cp "$D/.env" "$WORK/backup-key.env" || fail "keep the .env"
+grep -q '^STOWAGE_BACKUP_KEY=' "$D/.env" || fail "the install has no backup key"
+sed -i "s/^STOWAGE_BACKUP_KEY=.*/STOWAGE_BACKUP_KEY='$(printf '0%.0s' {1..64})'/" "$D/.env" || fail "another backup key"
 rc=0; "${CTL[@]}" restore --dir "$D" --input "$WORK/pull.tar" --identity "$AGE_KEY" --yes >"$WORK/pull-unrec.txt" 2>&1 || rc=$?
 [[ $rc != 0 ]] && grep -q 'this install recorded no digest of it' "$WORK/pull-unrec.txt" || { cat "$WORK/pull-unrec.txt"; fail "an archive this install has no record of was restored without --unrecorded"; }
 "${CTL[@]}" restore --dir "$D" --input "$WORK/pull.tar" --identity "$AGE_KEY" --yes --unrecorded >"$WORK/pull-unrec.txt" 2>&1 || { cat "$WORK/pull-unrec.txt"; fail "restore --input --unrecorded"; }
+cp "$WORK/backup-key.env" "$D/.env" || fail "the install's .env back"
 [[ $(docker exec "$(pg)" psql -U notes -d notes -tAc 'SELECT count(*) FROM e2e_backup') == 1 ]] || fail "restore --input --unrecorded did not bring the backup's data back"
 # Kept on the host (no destination): listed as local, exported, restored.
 "${CTL[@]}" backup config --dir "$D" --keep-local 1 --recipient "$AGE_RECIPIENT" >"$WORK/keep-config.txt" 2>&1 || { cat "$WORK/keep-config.txt"; fail "backup config --keep-local"; }
@@ -367,12 +376,11 @@ project=$(project)
 [[ $(jq .restore_awaited "$WORK/again-status.json") == true ]] || { cat "$WORK/again-status.json"; fail "the install given --secrets does not await its restore"; }
 "${OPERATOR[@]}" "$D/notes-stow" backup config --dir "$D" --destination dav:backups --rclone-config "$DAV_CONF" --recipient "$AGE_RECIPIENT" >/dev/null 2>&1 ||
 	fail "backup config on the install made again"
-# Its records went with the old machine: the restore asks for --unrecorded, then loads the backup.
-rc=0; "${OPERATOR[@]}" "$D/notes-stow" restore "$last" --dir "$D" --identity "$AGE_KEY" --yes >"$WORK/again-restore.txt" 2>&1 || rc=$?
-[[ $rc != 0 ]] && grep -q 'this install recorded no digest of it' "$WORK/again-restore.txt" || { cat "$WORK/again-restore.txt"; fail "a backup the install made again has no record of was restored without --unrecorded"; }
+# Its records went with the old machine: the seal proves the backup under the key the export carried.
 touch "$WORK/again-before-restore"
-"${OPERATOR[@]}" "$D/notes-stow" restore "$last" --dir "$D" --identity "$AGE_KEY" --yes --unrecorded >"$WORK/again-restore.txt" 2>&1 ||
-	{ cat "$WORK/again-restore.txt"; fail "restore --unrecorded on the install made again"; }
+"${OPERATOR[@]}" "$D/notes-stow" restore "$last" --dir "$D" --identity "$AGE_KEY" --yes >"$WORK/again-restore.txt" 2>&1 ||
+	{ cat "$WORK/again-restore.txt"; fail "restore on the install made again"; }
+grep -q 'is proven by its seal' "$WORK/again-restore.txt" || { cat "$WORK/again-restore.txt"; fail "the install made again does not say the seal proved the backup"; }
 [[ $(docker exec "$(pg)" psql -U notes -d notes -tAc 'SELECT count(*) FROM e2e_backup') == 2 ]] || fail "the restore did not bring the backup's data to the install made again"
 "${OPERATOR[@]}" "$D/notes-stow" status --dir "$D" --json >"$WORK/again-status.json" 2>/dev/null || fail "status after the restore"
 [[ $(jq '.restore_awaited // false' "$WORK/again-status.json") == false ]] || { cat "$WORK/again-status.json"; fail "the install still awaits a restore after it"; }

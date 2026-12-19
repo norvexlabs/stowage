@@ -449,6 +449,49 @@ func TestTheDaemonStartingUndoesAPendingSSHChange(t *testing.T) {
 	})
 }
 
+// A daemon stopped while its start undoes a change ends once the undo is recorded and journaled.
+func TestTheDaemonsStopWaitsForItsStartsUndo(t *testing.T) {
+	t.Parallel()
+	h, nft := sshDaemon(t, seedRules)
+	withBootID(t, h)
+	if err := os.WriteFile(h.SSHRules, []byte(rulesOf(t, h, []string{"198.51.100.0/24"})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.sshWrite(sshState{Sources: []string{"198.51.100.0/24"}, Pending: &sshPending{ID: "x", Deadline: time.Now().Add(time.Hour), PreviousRules: seedRules}}); err != nil {
+		t.Fatal(err)
+	}
+	loading, release := make(chan struct{}), make(chan struct{})
+	nft.afterLoad = func() { close(loading); <-release }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.Serve(ctx, filepath.Join(shortDir(t), "run", "host.sock")) }()
+	<-loading
+	cancel()
+	eventually(t, "the daemon stopping", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.stopping
+	})
+	select {
+	case err := <-done:
+		close(release)
+		t.Fatalf("stopped amid the undo: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	if st, _, err := h.sshRead(); err != nil || st.Pending != nil {
+		t.Errorf("the record: %+v %v", st, err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(h.O.Dir, "events.jsonl"))
+	if !strings.Contains(string(raw), `"action":"reverted"`) {
+		t.Errorf("the journal: %s", raw)
+	}
+}
+
 // The revert at the window's end failed once, its retry armed: a confirmation meanwhile comes too
 // late, and undoes the change.
 func TestSSHAllowConfirmAfterAFailedRevertIsTooLate(t *testing.T) {

@@ -488,7 +488,7 @@ func TestABackupStreamsTheEncryptedDumpThenChecksAndPrunes(t *testing.T) {
 	delete(f.objects, kept)
 	delete(f.objects, running)
 	delete(f.objects, strings.TrimSuffix(kept, ".uploads.tar.age")+".pgdump.age")
-	if len(f.objects) != 2 {
+	if len(f.objects) != 3 {
 		t.Fatalf("objects %v", f.objects)
 	}
 	var obj string
@@ -537,7 +537,7 @@ func TestABackupStreamsTheEncryptedDumpThenChecksAndPrunes(t *testing.T) {
 	}
 	var st BackupStatus
 	call(t, h, "GET", "/v1/backup/status", nil, &st)
-	if st.Last == nil || st.Last.Object != started.Target || st.Last.Error != "" || st.Last.Bytes != int64(len(f.objects[obj])+len(f.objects[archive])) || st.Last.Release != (Version{"1.0.0", 1}) || st.Running {
+	if st.Last == nil || st.Last.Object != started.Target || st.Last.Error != "" || st.Last.Bytes != int64(len(f.objects[obj])+len(f.objects[archive])+len(f.objects[sealObject(obj)])) || st.Last.Release != (Version{"1.0.0", 1}) || st.Running {
 		t.Errorf("%+v", st.Last)
 	}
 	// No retention, no pruning.
@@ -807,7 +807,7 @@ func TestAnUpgradeBacksUpFirstUnlessSkipped(t *testing.T) {
 	}
 	j := waitJob(t, h)
 	log := strings.Join(j.Log, "\n")
-	if j.State != "done" || !strings.Contains(log, "a backup first: notes-full-") || !strings.Contains(log, "backed up: ") || len(f.objects) != 2 {
+	if j.State != "done" || !strings.Contains(log, "a backup first: notes-full-") || !strings.Contains(log, "backed up: ") || len(f.objects) != 3 {
 		t.Fatalf("%+v", j)
 	}
 	if i, k := strings.Index(log, "backed up: "), strings.Index(log, "next boot runs it"); i > k {
@@ -1145,7 +1145,7 @@ func TestADockerInstallBacksUpThroughItsOwnDaemon(t *testing.T) {
 	}
 	h := d.Handler()
 	call(t, h, "POST", "/v1/backup", nil, nil)
-	if j := waitJob(t, h); j.State != "done" || len(f.objects) != 2 {
+	if j := waitJob(t, h); j.State != "done" || len(f.objects) != 3 {
 		t.Fatalf("%+v %v", j, f.objects)
 	}
 	// Units gone (an uninstall that kept the data), an install writes them again from the settings.
@@ -1883,7 +1883,7 @@ func TestAnInstallAwaitingItsDataTakesNoBackup(t *testing.T) {
 	if code := call(t, h, "POST", "/v1/backup", BackupRequest{IfConfigured: true}, &e); code != 409 || !strings.Contains(e.Error, "awaits its data") {
 		t.Errorf("the timer's run: %d %+v", code, e)
 	}
-	if code := call(t, h, "POST", "/v1/backup", nil, &e); code != 409 || !strings.Contains(e.Error, "awaits its data") || !strings.Contains(e.Fix, "restore OBJECT --unrecorded") {
+	if code := call(t, h, "POST", "/v1/backup", nil, &e); code != 409 || !strings.Contains(e.Error, "awaits its data") || !strings.Contains(e.Fix, "restore OBJECT` loads a backup of it") {
 		t.Errorf("a run asked: %d %+v", code, e)
 	}
 	if len(f.objects) != 0 {

@@ -74,8 +74,8 @@ const (
 	scheduledBackupWait = 10 * 60
 	// backupStopWait is how long the daemon's stop waits for a backup cut off to clean up and,
 	// after it, a rollback stopped in its grace (its cancel journaled at once): the upload's runner
-	// stopped with its grace then removed (runnerCutWait(runnerGrace)), then two runner calls each
-	// bounded by rcloneTimeout and removed when cut (runnerCutWait(0)), then rollbackStopWait. The
+	// stopped with its grace then removed (runnerCutWait(runnerGrace)), then the deletion of what
+	// it left and that of every object sent before it (cleanupContext), each bounded by rcloneTimeout and removed when cut (runnerCutWait(0)), then rollbackStopWait. The
 	// hostd unit's TimeoutStopSec stays above it.
 	backupStopWait = (runnerGrace + removeWait + pipeWait) + (pipeWait + removeWait + pipeWait) + 2*(rcloneTimeout+pipeWait+removeWait+pipeWait) + rollbackStopWait
 	// rollbackStopWait is what a rollback stopped in its grace takes to journal its cancel.
@@ -1002,16 +1002,25 @@ func composeKV(v any) []string {
 	return out
 }
 
-// ownArchives is the rclone filter of a profile's backups' volume archives.
-func ownArchives(name, profile string) string {
-	return name + "-" + profile + `-{{\d{8}T\d{6}Z}}-*.tar.age`
+// archiveSuffix ends the name of a volume's archive (volumeObject) and of the front's.
+const archiveSuffix = ".tar.age"
+
+// isPart reports whether name is an object a backup has beside its last one: an archive, or its
+// seal. It goes with its backup: listed never, pruned once the last object is gone.
+func isPart(name string) bool {
+	return strings.HasSuffix(name, archiveSuffix) || strings.HasSuffix(name, sealSuffix)
+}
+
+// ownParts is the rclone filter of a profile's backups' parts (isPart).
+func ownParts(name, profile string) string {
+	return name + "-" + profile + `-{{\d{8}T\d{6}Z}}-*{{\.(tar|seal)\.age}}`
 }
 
 // volumeObject names the archive of the volume vol beside the backup obj: obj's name, the volume
 // in place of the dump or the manifest.
 func volumeObject(obj, vol string) string {
 	base, _ := backupBase(obj)
-	return base + "." + vol + ".tar.age"
+	return base + "." + vol + archiveSuffix
 }
 
 // frontObject names the archive of the front's ACME account and certificates beside the backup
@@ -1428,11 +1437,11 @@ func (h *Hostd) backupStore(in *Installer, t backupTarget, obj string) (backupSt
 
 // dumpUpload streams each volume's encrypted archive, then the front's ACME account and
 // certificates' (frontACME), then the encrypted dump (a volumes-age-rclone
-// backup's manifest), to the store (the destination, checking the size each reached, or the host),
+// backup's manifest), then the backup's seal, to the store (the destination, checking the size each reached, or the host),
 // then prunes the profile's backups the settings no longer keep (none for a backup streamed out);
 // it returns the bytes written and the pruning's error
-// apart. The dump or the manifest is the backup's last object: one that failed leaves none of
-// them.
+// apart. The dump or the manifest is the last object holding data, the one a backup is listed and
+// kept by: one that failed leaves none of them.
 func (h *Hostd) dumpUpload(ctx context.Context, in *Installer, env *EnvFile, st backupStore, t backupTarget, pg *providers.AgeRclone, profile, obj string, logf func(string, ...any)) (int64, error, error) {
 	recips, keys := t.recips, t.given
 	if recips == nil {
@@ -1468,13 +1477,31 @@ func (h *Hostd) dumpUpload(ctx context.Context, in *Installer, env *EnvFile, st 
 		dump = append(dump, "--exclude-table-data="+t)
 	}
 	var sent []string
+	// The last sent first: the dump, which lists a backup, before the archives it needs, so a
+	// cleanup that does not end leaves parts a later pruning removes, never a backup lacking some:
+	// it stops at an object it could not delete.
+	// All within one cleanupContext, which the daemon's stop waits for (backupStopWait).
 	discard := func() {
-		for _, o := range sent {
-			st.discard(ctx, o, logf)
+		clean, cancel := cleanupContext(ctx)
+		defer cancel()
+		for _, o := range slices.Backward(sent) {
+			if !st.discard(clean, o, logf) {
+				return
+			}
 		}
 	}
 	var total int64
 	sums := map[string]string{}
+	// What each object holds, for the backup's seal, as it is encrypted.
+	sealed := map[string]string{}
+	encrypt := func(o string, produce func(io.Writer) error) func(io.Writer) error {
+		return ageEncrypt(recips, func(w io.Writer) error {
+			sum := sha256.New()
+			err := produce(io.MultiWriter(w, sum))
+			sealed[o] = hex.EncodeToString(sum.Sum(nil))
+			return err
+		})
+	}
 	front := in.frontACME(env)
 	var image string
 	if len(pg.Volumes) > 0 || front {
@@ -1491,7 +1518,7 @@ func (h *Hostd) dumpUpload(ctx context.Context, in *Installer, env *EnvFile, st 
 		}
 		o := volumeObject(obj, v)
 		logf("archiving the volume %s, encrypted to %d recipient(s), to %s", v, len(recips), st.shown(o))
-		n, sum, err := st.put(ctx, o, ageEncrypt(recips, func(w io.Writer) error {
+		n, sum, err := st.put(ctx, o, encrypt(o, func(w io.Writer) error {
 			if vol == "" {
 				// Never created (no service of it ran): an archive of nothing.
 				return tar.NewWriter(w).Close()
@@ -1519,7 +1546,7 @@ func (h *Hostd) dumpUpload(ctx context.Context, in *Installer, env *EnvFile, st 
 		}
 		o := frontObject(obj)
 		logf("archiving the front's ACME account and certificates, encrypted to %d recipient(s), to %s", len(recips), st.shown(o))
-		n, sum, err := st.put(ctx, o, ageEncrypt(recips, func(w io.Writer) error {
+		n, sum, err := st.put(ctx, o, encrypt(o, func(w io.Writer) error {
 			if vol == "" {
 				// Never created (the front never ran): an archive of nothing.
 				return tar.NewWriter(w).Close()
@@ -1559,13 +1586,33 @@ func (h *Hostd) dumpUpload(ctx context.Context, in *Installer, env *EnvFile, st 
 			return err
 		}
 	}
-	n, sum, err := st.put(ctx, obj, ageEncrypt(recips, produce), logf)
+	// Sent whether or not it ends well: what a failed upload may have left goes before the archives.
+	sent = append(sent, obj)
+	n, sum, err := st.put(ctx, obj, encrypt(obj, produce), logf)
 	if err != nil {
 		discard()
 		return 0, nil, err
 	}
-	sent, total = append(sent, obj), total+n
+	total += n
 	sums[st.key(obj)] = sum
+	// The seal, once every object it names is there: what proves the backup to a machine that
+	// replaces this one.
+	if key := backupKey(env); key == nil {
+		logf("%s holds no %s: the backup has no seal, and another machine restores it only with --unrecorded", in.path(envName), BackupKeyVar)
+	} else {
+		raw, err := sealBackup(key, sealed)
+		if err != nil {
+			discard()
+			return 0, nil, err
+		}
+		o := sealObject(obj)
+		n, _, err := st.put(ctx, o, ageEncrypt(recips, func(w io.Writer) error { _, err := w.Write(raw); return err }), logf)
+		if err != nil {
+			discard()
+			return 0, nil, fmt.Errorf("the backup's seal: %w", err)
+		}
+		sent, total = append(sent, o), total+n
+	}
 	// A backup whose digests are not recorded would restore only unchecked: it is no backup.
 	if err := h.recordDigests(sums, time.Now()); err != nil {
 		discard()
@@ -1582,13 +1629,13 @@ func (h *Hostd) dumpUpload(ctx context.Context, in *Installer, env *EnvFile, st 
 	return total, st.prune(ctx, profile), nil
 }
 
-// pruneArchives deletes the profile's volume archives whose dump is gone: retention goes by the
-// dump's age, as an archive, uploaded before its dump, is older than it. An archive younger than
+// pruneParts deletes the profile's archives and seals whose dump is gone: retention goes by the
+// dump's age, as an archive, uploaded before its dump, is older than it. One younger than
 // a backup's limit may be a backup's still running (another install's, in a shared
 // destination): it stays.
-func (h *Hostd) pruneArchives(ctx context.Context, in *Installer, conf, dest, profile string) error {
+func (h *Hostd) pruneParts(ctx context.Context, in *Installer, conf, dest, profile string) error {
 	name := h.R.Spec.Name
-	out, err := h.rclone(ctx, in, conf, nil, "lsjson", "--files-only", "--no-mimetype", "--max-depth", "1", "--include", ownBackups(name, profile), "--include", ownArchives(name, profile), dest)
+	out, err := h.rclone(ctx, in, conf, nil, "lsjson", "--files-only", "--no-mimetype", "--max-depth", "1", "--include", ownBackups(name, profile), "--include", ownParts(name, profile), dest)
 	if err != nil {
 		return err
 	}
@@ -1607,7 +1654,7 @@ func (h *Hostd) pruneArchives(ctx context.Context, in *Installer, conf, dest, pr
 	}
 	var errs []error
 	for _, f := range found {
-		if !strings.HasSuffix(f.Name, ".tar.age") || time.Since(f.ModTime) < 2*backupTimeout ||
+		if !isPart(f.Name) || time.Since(f.ModTime) < 2*backupTimeout ||
 			slices.ContainsFunc(dumps, func(d string) bool { return strings.HasPrefix(f.Name, d) }) {
 			continue
 		}
@@ -1618,14 +1665,24 @@ func (h *Hostd) pruneArchives(ctx context.Context, in *Installer, conf, dest, pr
 	return errors.Join(errs...)
 }
 
-// discard deletes dest, an object a failed backup sent. The run's context may be over (the
-// backup's timeout, the daemon stopping): the cleanup has its own.
-func (h *Hostd) discard(ctx context.Context, in *Installer, conf, dest string, logf func(string, ...any)) {
-	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), rcloneTimeout)
-	defer cancel()
-	if _, err := h.rclone(clean, in, conf, nil, "deletefile", dest); err != nil && !rcloneNotFound(err) {
-		logf("%s may be left incomplete: deleting it failed (%v)", dest, err)
+// cleanupContext is what a failed backup's cleanup runs under, rcloneTimeout for the whole of it:
+// the run's own context may be over (the backup's timeout, the daemon stopping).
+func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), rcloneTimeout)
+}
+
+// discard deletes dest, an object a failed backup sent, under ctx, a cleanupContext; one already
+// over deletes nothing, said. It reports whether dest is gone.
+func (h *Hostd) discard(ctx context.Context, in *Installer, conf, dest string, logf func(string, ...any)) bool {
+	err := ctx.Err()
+	if err == nil {
+		_, err = h.rclone(ctx, in, conf, nil, "deletefile", dest)
 	}
+	if err != nil && !rcloneNotFound(err) {
+		logf("%s may be left incomplete: deleting it failed (%v)", dest, err)
+		return false
+	}
+	return true
 }
 
 // errUploadEnded is what the dump meets when the upload stopped first.

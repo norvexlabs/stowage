@@ -65,7 +65,7 @@ func TestSecretsExportedComeBackOnAMachineMadeAgain(t *testing.T) {
 	}
 	// The generated secrets, the secret input, the hook's record; nothing that is not a secret.
 	if f.Project != "notes" || !f.Export || f.Secrets["SESSION_SECRET"] != get(was, "SESSION_SECRET") || f.Secrets["POSTGRES_PASSWORD"] != get(was, "POSTGRES_PASSWORD") ||
-		f.Secrets["SMTP_PASSWORD"] != "smtp-pw" || f.Provision["ADMIN_PASSWORD"] != "hook-pw" || len(f.Secrets) != 3 {
+		f.Secrets["SMTP_PASSWORD"] != "smtp-pw" || f.Provision["ADMIN_PASSWORD"] != "hook-pw" || f.Secrets[BackupKeyVar] != get(was, BackupKeyVar) || len(f.Secrets) != 4 {
 		t.Fatalf("exported %+v", f)
 	}
 	// The machine made again: a new directory, the secrets given, the environment empty of them.
@@ -215,10 +215,9 @@ func TestASecretsInstallWaitsForItsDataBeforeTheHook(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.dir, restoreAwaitedFile)); err != nil {
 		t.Fatalf("no restore-awaited marker: %v", err)
 	}
-	// Docker's restore, with the install's directory: the records of the digests went with the
-	// old install.
+	// Docker's restore, with the install's directory: the backup key the file gave proves it.
 	if log := e.log.String(); !strings.Contains(log, "notes-stow backup config --dir "+e.dir+"` with the old install's destination, then `") ||
-		!strings.Contains(log, "notes-stow restore OBJECT --unrecorded --dir "+e.dir+"` loads a backup of it") {
+		!strings.Contains(log, "notes-stow restore OBJECT --dir "+e.dir+"` loads a backup of it") {
 		t.Errorf("log: %s", log)
 	}
 	// The install is finished: its stack is up, the hook waits by design.

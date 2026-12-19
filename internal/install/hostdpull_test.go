@@ -100,7 +100,7 @@ func TestABackupKeptOnTheHost(t *testing.T) {
 	// Both within the two hours an orphan archive is kept: the one pruned takes its archive along.
 	at := func(ago time.Duration) string { return time.Now().UTC().Add(-ago).Format("20060102T150405Z") }
 	old := []string{"notes-full-" + at(20*time.Minute) + "-1.0.0-r1", "notes-full-" + at(10*time.Minute) + "-1.0.0-r1"}
-	for _, n := range []string{old[0] + ".pgdump.age", old[0] + ".uploads.tar.age", old[1] + ".pgdump.age", old[1] + ".uploads.tar.age", "notes-full-20191231T000000Z-1.0.0-r1.uploads.tar.age", "notes-full-20991231T000000Z-1.0.0-r1.uploads.tar.age", "notes-full-20200103T000000Z-1.0.0-r1.pgdump.age.partial"} {
+	for _, n := range []string{old[0] + ".pgdump.age", old[0] + ".uploads.tar.age", old[0] + ".seal.age", "notes-full-20191231T000000Z-1.0.0-r1.seal.age", old[1] + ".pgdump.age", old[1] + ".uploads.tar.age", "notes-full-20191231T000000Z-1.0.0-r1.uploads.tar.age", "notes-full-20991231T000000Z-1.0.0-r1.uploads.tar.age", "notes-full-20200103T000000Z-1.0.0-r1.pgdump.age.partial"} {
 		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -120,7 +120,7 @@ func TestABackupKeptOnTheHost(t *testing.T) {
 			names = append(names, de.Name())
 		}
 	}
-	want := []string{old[1] + ".pgdump.age", old[1] + ".uploads.tar.age", strings.TrimSuffix(obj, ".pgdump.age") + ".uploads.tar.age", obj, "notes-full-20991231T000000Z-1.0.0-r1.uploads.tar.age"}
+	want := []string{old[1] + ".pgdump.age", old[1] + ".uploads.tar.age", strings.TrimSuffix(obj, ".pgdump.age") + ".uploads.tar.age", sealObject(obj), obj, "notes-full-20991231T000000Z-1.0.0-r1.uploads.tar.age"}
 	slices.Sort(want)
 	if !slices.Equal(names, want) {
 		t.Errorf("kept %v, not %v", names, want)
@@ -343,7 +343,7 @@ func TestABackupStreamedOutAndGivenBack(t *testing.T) {
 		}
 		members = append(members, hdr.Name)
 	}
-	if want := []string{volumeObject(named.Object, "uploads"), named.Object}; !slices.Equal(members, want) {
+	if want := []string{sealObject(named.Object), volumeObject(named.Object, "uploads"), named.Object}; !slices.Equal(members, want) {
 		t.Errorf("members %v", members)
 	}
 	// Still there, export streams it again: the same bytes.
@@ -368,10 +368,17 @@ func TestABackupStreamedOutAndGivenBack(t *testing.T) {
 	if _, errs, err := run(bytes.NewReader(archive), "restore", "--input", "-", "--identity", id, "--yes"); err != nil || !swapped(e, n) || string(f.volumes[vol]) != "at the backup" {
 		t.Fatalf("%v %s", err, errs)
 	}
-	// An install without its record (another machine's): --unrecorded alone loads it.
+	// An install without its record holding the same backup key (a machine made again): the seal
+	// the archive carries proves it.
 	if err := os.Remove(BackupDigestsFile(d.O.Dir)); err != nil {
 		t.Fatal(err)
 	}
+	n = len(e.docker.ran("compose"))
+	if _, errs, err := run(nil, "restore", "--input", file, "--identity", id, "--yes"); err != nil || !swapped(e, n) || !strings.Contains(errs, "is proven by its seal") {
+		t.Errorf("%v %s", err, errs)
+	}
+	// Another install: --unrecorded alone loads it.
+	setBackupKey(t, d, strings.Repeat("0", 64))
 	n = len(e.docker.ran("compose"))
 	if _, _, err := run(nil, "restore", "--input", file, "--identity", id, "--yes"); err == nil || !strings.Contains(err.Error(), "this install recorded no digest of it") || swapped(e, n) {
 		t.Errorf("%v", err)

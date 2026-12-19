@@ -1,5 +1,5 @@
   archiving the volume uploads, encrypted to 1 recipient(s), to <tmp>
   dumping notes's database (profile full), encrypted to 1 recipient(s), to <tmp>
   warning: this backup is encrypted to classic age keys alone (age1…): a copy taken today opens to a quantum computer later; give post-quantum keys instead (age-keygen -pq makes one, age1pq1…)
-  backed up: <tmp> (419 bytes)
-notes-stow: notes-full-<stamp>-1.0.0-r1.pgdump.age streamed to <tmp> (3072 bytes, <stamp>)
+  backed up: <tmp> (1069 bytes)
+notes-stow: notes-full-<stamp>-1.0.0-r1.pgdump.age streamed to <tmp> (4608 bytes, <stamp>)

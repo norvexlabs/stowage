@@ -493,7 +493,7 @@ real `describe --json`, of [examples/full](../examples/full), is
 `backup run --output FILE|-` and `backup export OBJECT -o FILE|-` (Docker and the VM; the full
 description is [vm.md](vm.md)'s "Backups kept on the host, and pulled over SSH") write one archive
 to FILE or standard output, which then holds the archive alone: a tar of the backup's objects as
-stored, age-encrypted, the volumes' archives first and the dump (or a `volumes-age-rclone`
+stored, age-encrypted, its seal first, then the volumes' archives, and the dump (or a `volumes-age-rclone`
 backup's manifest) last. Under `--json`, standard error ends with one JSON line naming it:
 
 ```json

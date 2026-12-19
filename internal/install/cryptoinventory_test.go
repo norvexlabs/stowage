@@ -50,6 +50,7 @@ func TestTheCryptographyInventoryNamesEveryAlgorithm(t *testing.T) {
 		"seedHostKeyCurve":    curves(seedHostKeyCurve),
 		"sshKeyTypes":         cells(sshKeyTypes),
 		"sigverify.KeyCurves": keyCurves,
+		"sealMAC":             {cell(sealMAC)},
 		"pqRecipientPrefix":   {cell(pqRecipientPrefix + "…")},
 		"registry.MinTLS":     {tls.VersionName(registry.MinTLS)},
 		"defaultKeyFiles":     {"`id_ecdsa.pub`"},

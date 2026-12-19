@@ -356,7 +356,7 @@ jq -e '.restore_awaited == true and .front_waits == true' "$WORK/acme-again.json
 "${CTL[@]}" status --dir "$D" >"$WORK/acme-again-status.txt" 2>&1 || true
 grep -q 'the front waits for the restore' "$WORK/acme-again-status.txt" || { cat "$WORK/acme-again-status.txt"; fail "status does not say the front waits"; }
 "${CTL[@]}" backup config --dir "$D" --destination dav:backups --rclone-config "$DAV_CONF" --recipient "$AGE_RECIPIENT" >/dev/null 2>&1 || fail "backup config on the install made again"
-"${CTL[@]}" restore "$last" --dir "$D" --identity "$AGE_KEY" --yes --unrecorded >"$WORK/acme-restore.txt" 2>&1 || { cat "$WORK/acme-restore.txt"; fail "restore on the install made again"; }
+"${CTL[@]}" restore "$last" --dir "$D" --identity "$AGE_KEY" --yes >"$WORK/acme-restore.txt" 2>&1 || { cat "$WORK/acme-restore.txt"; fail "restore on the install made again"; }
 front_files >"$WORK/front-after.txt" || fail "the restored install's front has no volume"
 # The account key is the old one's (a renewal keeps it); every certificate file is back.
 diff <(grep ' acme/' "$WORK/front-before.txt") <(grep ' acme/' "$WORK/front-after.txt") >&2 || fail "the restore did not bring the front's ACME account back"

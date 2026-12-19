@@ -30,7 +30,7 @@ import (
 //	                                    tar stream: the restore of that backup (a job)
 //
 // The stream (writeArchive) is a tar of the backup's objects as a store holds them, encrypted,
-// the volumes' archives first and the dump (or the manifest) last; any corrupted or truncated
+// the seal first, then the volumes' archives, and the dump (or the manifest) last; any corrupted or truncated
 // object fails its age decryption, and an archive cut before its last object is refused.
 
 // exportBackup streams a backup held on the host as one tar. A failure once the stream started
@@ -124,7 +124,7 @@ const maxRestoreLine = 64 << 10
 // restoreInput restores the backup of the archive its body carries after the request's line: the
 // archive is read into restoreInput (refused unless it is exactly one backup of the release the
 // install runs, whole), then restored from there as a backup kept on the host is, its digests
-// checked against the install's records (`--unrecorded` for one another install took).
+// checked against the install's records or the backup's seal, which the archive carries.
 func (h *Hostd) restoreInput(w http.ResponseWriter, r *http.Request) {
 	br := bufio.NewReaderSize(r.Body, maxRestoreLine)
 	line, err := br.ReadSlice('\n')
@@ -202,25 +202,30 @@ func (h *Hostd) importArchive(ctx context.Context, r io.Reader, dir string, pg *
 	case err != nil:
 		return "", refused("it does not read as a backup's archive (%v)", err)
 	}
-	// Its first object names the backup: the first volume's archive, else the front's (frontObject),
-	// else the backup's last object.
+	// Its first object names the backup: its seal, else the first volume's archive, else the
+	// front's (frontObject), else the backup's last object.
 	obj := first.Name
-	if len(pg.Volumes) > 0 {
-		base, ok := strings.CutSuffix(first.Name, "."+pg.Volumes[0]+".tar.age")
+	if base, ok := strings.CutSuffix(first.Name, sealSuffix); ok {
+		obj = base + lastSuffix(pg)
+	} else if len(pg.Volumes) > 0 {
+		base, ok := strings.CutSuffix(first.Name, "."+pg.Volumes[0]+archiveSuffix)
 		if !ok {
 			return "", refused("it begins with %q, not the archive of the volume %s that a backup of %s begins with", first.Name, pg.Volumes[0], name)
 		}
 		obj = base + lastSuffix(pg)
-	} else if base, ok := strings.CutSuffix(first.Name, "."+FrontDataVolume+".tar.age"); ok {
+	} else if base, ok := strings.CutSuffix(first.Name, "."+FrontDataVolume+archiveSuffix); ok {
 		obj = base + lastSuffix(pg)
 	}
 	if err := ownBackup(name, obj, target, pg); err != nil {
 		return "", err
 	}
-	// The volumes' archives, the front's when the backup took one (its install in an ACME mode),
-	// then the last object.
+	// The seal when it has one, the volumes' archives, the front's when the backup took one (its
+	// install in an ACME mode), then the last object.
 	front := frontObject(obj)
-	want := []string{}
+	var want []string
+	if first.Name == sealObject(obj) {
+		want = append(want, first.Name)
+	}
 	for _, v := range pg.Volumes {
 		want = append(want, volumeObject(obj, v))
 	}

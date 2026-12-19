@@ -182,17 +182,6 @@ Cloud alone proven.
   disk-pressure hook) until someone deletes files by hand. A `backup remove OBJECT` (a local one;
   refused for a destination's) on Docker and the VM, or pruning the kept ones when the mode
   changes, with `status` naming the space they take.
-- **A backup proven on the machine that replaces its own** (beyond parity): a restore checks each
-  object against the digests its install recorded, which go with the machine, so disaster recovery
-  always gives `--unrecorded` and loads the dump unchecked. Each install makes a backup key, kept
-  with its secrets and carried by `secrets export` (the key, not the digests: an export is older
-  than the backups taken after it), and each backup uploads a manifest of its objects (names, sizes,
-  SHA-256, project, release, time) with a MAC under that key, which the app socket never answers.
-  A symmetric MAC needs no new signature algorithm; it goes in DESIGN's cryptography inventory. A
-  machine made with `--secrets` then checks the old one's backups as its own, on every shape that
-  runs backups, and `--unrecorded` is left for a backup older than the key or an export without it.
-  A manifest does not prove a backup is the newest: `backup list` and the restore's question say
-  its time.
 - **Encrypted data on the Kairos shape**: `COS_PERSISTENT` (the app's data, its volumes, the
   install's secrets) encrypted by Kairos's kcrypt — a spec key carried to the install's config,
   the installer ISO's install and the disks' first boot (`kcrypt.encrypt_on_boot`, to prove),
