@@ -816,6 +816,8 @@ func (l *linter) stack() {
 		switch {
 		case MountsDockerSocket(svc.Volumes):
 			l.warnf(w+".volumes", "the Docker socket is mounted, or a directory holding it: the service drives the host's engine, so holds the host")
+		case MountsSystemBus(svc.Volumes) && name == l.radioApp():
+			// Its uid (uplinksApp) is one polkit lets drive the radios, and nothing else of root's.
 		case MountsSystemBus(svc.Volumes):
 			l.warnf(w+".volumes", "the host's system bus socket is mounted, or a directory holding it: as root the service drives systemd and every service on the bus, so holds the host; under another user, polkit and the bus policy decide what it may do")
 		}
@@ -2800,8 +2802,8 @@ func (l *linter) uplinks(h *spec.Host) {
 	l.roleList(at+".order", u.Order, "give the roles the VM reaches the outside through, the preferred first, or leave host.uplinks out", func(w, role string) bool {
 		i := h.Interfaces[role]
 		switch {
-		case i.Kind != "" && i.Kind != spec.InterfaceNIC:
-			l.errf(w, "%s is a tun device, its service's: an uplink is a NIC", role)
+		case i.Kind == spec.InterfaceTUN:
+			l.errf(w, "%s is a tun device, its service's: an uplink is a NIC or a radio", role)
 		default:
 			return false
 		}
@@ -2821,6 +2823,7 @@ func (l *linter) uplinks(h *spec.Host) {
 			}
 		}
 	}
+	l.uplinksApp(h)
 	if len(u.Order) == 1 && h.PrimaryUplink() != "" {
 		l.errf(at+".order", "%s is the primary NIC, the VM's way out as it is: leave host.uplinks out, or add another NIC's role", u.Order[0])
 	}
@@ -2831,6 +2834,52 @@ func (l *linter) uplinks(h *spec.Host) {
 	}
 	if l.s.Shapes.Kairos == nil {
 		l.warnf(at, "only the VM's uplinks are Stowage's (a kairos shape): another host's are its operator's")
+	}
+}
+
+// radioApp is the service host.uplinks.app names; "" for none.
+func (l *linter) radioApp() string {
+	if h := l.s.Host; h != nil && h.Uplinks != nil && h.Uplinks.App != nil {
+		return h.Uplinks.App.Service
+	}
+	return ""
+}
+
+// uplinksApp checks host.uplinks.app, which a radio needs and nothing else does: a service of the
+// stack on the host's system bus, whose user is the uid the OS bundle makes one for.
+func (l *linter) uplinksApp(h *spec.Host) {
+	const at = "host.uplinks.app"
+	a, radios := h.Uplinks.App, h.Radios()
+	switch {
+	case a == nil && len(radios) > 0:
+		l.errf(at, "is missing: %s is a radio, whose network a service of the stack gives NetworkManager: name it, and the uid it runs as (app: { service: radio, uid: 10001 })", radios[0])
+		return
+	case a == nil:
+		return
+	case len(radios) == 0:
+		l.errf(at, "no interface is a radio (kind: wifi or wwan): leave it out")
+		return
+	}
+	if a.UID < spec.MinAppUID || a.UID > spec.MaxAppUID {
+		l.errf(at+".uid", "%d: %d to %d, the uid the service runs as, which no other user of the host has", a.UID, spec.MinAppUID, spec.MaxAppUID)
+	}
+	if l.compose == nil {
+		return
+	}
+	svc, ok := l.compose.Services[a.Service]
+	if !ok {
+		l.errf(at+".service", "%q is not a service of the compose file", a.Service)
+		return
+	}
+	user := ""
+	if svc.User != nil {
+		user = fmt.Sprint(svc.User)
+	}
+	if uid, _, _ := strings.Cut(user, ":"); uid != strconv.Itoa(a.UID) {
+		l.errf(at+".uid", "%d is not the user %s runs as (its user: in the compose file is %q): the host's system bus knows it by its uid", a.UID, a.Service, user)
+	}
+	if !MountsSystemBus(svc.Volumes) {
+		l.errf(at+".service", "%s does not mount the host's system bus, where NetworkManager answers: give it the volume /run/dbus/system_bus_socket:/run/dbus/system_bus_socket", a.Service)
 	}
 }
 
@@ -2873,7 +2922,7 @@ func (l *linter) arpSetting(at string, h *spec.Host, key, value string) {
 // device alone names none). A route or
 // the front that names a role names a declared one.
 func (l *linter) interfaces(ifs map[string]spec.HostInterface) {
-	primaries, nics := 0, 0
+	primaries, nics, radios := 0, 0, map[string]string{}
 	for _, role := range slices.Sorted(maps.Keys(ifs)) {
 		i, at := ifs[role], "host.interfaces."+role
 		switch {
@@ -2899,8 +2948,22 @@ func (l *linter) interfaces(ifs map[string]spec.HostInterface) {
 				l.errf(at+".primary", "a tun device a service opens is not the default route's")
 			}
 			l.tunDevice(at+".device", role, i.Device, ifs)
+		case spec.InterfaceWiFi, spec.InterfaceWWAN:
+			if r, twice := radios[i.Kind]; twice {
+				l.errf(at+".kind", "%s is the %s radio: a machine has one, which the OS bundle names by its type", r, i.Kind)
+			}
+			radios[i.Kind] = role
+			if i.Primary {
+				l.errf(at+".primary", "a radio is not the default route's NIC: the install and its recovery go by a wired one, which may be unplugged afterwards")
+			}
+			if i.Optional {
+				l.errf(at+".optional", "a NIC's: a radio that is not there is reported, and holds nothing")
+			}
+			if !l.s.Host.IsUplink(role) {
+				l.errf(at+".kind", "%s: a radio is an uplink: list %s in host.uplinks.order", i.Kind, role)
+			}
 		default:
-			l.errf(at+".kind", "%q: %s (the default) or %s", i.Kind, spec.InterfaceNIC, spec.InterfaceTUN)
+			l.errf(at+".kind", "%q: %s (the default), %s, %s or %s", i.Kind, spec.InterfaceNIC, spec.InterfaceTUN, spec.InterfaceWiFi, spec.InterfaceWWAN)
 		}
 		if i.Device != "" && i.Kind != spec.InterfaceTUN {
 			l.errf(at+".device", "a tun role's: a NIC role's device is the one the VM names after the role, or the one --interface names on a Docker host")
@@ -2909,11 +2972,25 @@ func (l *linter) interfaces(ifs map[string]spec.HostInterface) {
 			l.errf(at+".mtu", "%d: 1280 to 9216 (IPv6's least, a jumbo frame's most), or none for the network's", i.MTU)
 		}
 		if e := i.Ethtool; e != nil {
-			l.ethtool(at+".ethtool", i.Kind == spec.InterfaceTUN, e)
+			if i.Radio() {
+				l.errf(at+".ethtool", "a wired NIC's: a radio's driver has none of these settings")
+			} else {
+				l.ethtool(at+".ethtool", i.Kind == spec.InterfaceTUN, e)
+			}
 		}
 		l.routing(at+".routing_policy_rules", i.RoutingPolicyRules, spec.RoutingPolicyRuleKeys)
 		l.routing(at+".routes", i.Routes, spec.RouteKeys)
 		l.reason(at+".reason", i.Reason)
+	}
+	if modem, ok := radios[spec.InterfaceWWAN]; ok {
+		for _, role := range slices.Sorted(maps.Keys(ifs)) {
+			if p, closed := spec.ModemLink(ifs[role].DeviceName(role)); closed && !ifs[role].Radio() {
+				l.errf("host.interfaces."+role, "%s is a name a modem's link may have (%s), closed to what names no interface beside the modem %s: name it otherwise", ifs[role].DeviceName(role), p, modem)
+			}
+		}
+	}
+	if len(radios) > 0 && nics == 0 {
+		l.errf("host.interfaces", "a radio beside no NIC: the install goes by a wired one (primary: true), which may be unplugged afterwards")
 	}
 	if nics > 0 && primaries != 1 {
 		l.errf("host.interfaces", "%d NICs are primary: one is the default route's (primary: true)", primaries)
@@ -2926,7 +3003,8 @@ func (l *linter) interfaces(ifs map[string]spec.HostInterface) {
 			l.warnf("front.interfaces", consent)
 		}
 	}
-	held := len(l.s.Front.Interfaces) > 0
+	// With a radio, the VM holds the front to every other interface.
+	held := len(l.s.Front.Interfaces) > 0 || kairos && l.s.HasFront() && len(radios) > 0
 	for i, r := range l.s.L4.Routes {
 		if r.Interfaces == nil {
 			continue
@@ -2982,6 +3060,8 @@ func (l *linter) heldServices() {
 	held := map[string]string{} // service ("" the front): what holds it
 	if len(l.s.Front.Interfaces) > 0 {
 		held[""] = "front.interfaces"
+	} else if r := l.s.Host.Radios(); l.s.Shapes.Kairos != nil && l.s.HasFront() && len(r) > 0 {
+		held[""] = "host.interfaces." + r[0]
 	}
 	docker := l.s.Shapes.Docker != nil
 	for i, r := range l.s.L4.Routes {

@@ -439,9 +439,12 @@ func (p Params) check() error {
 	}
 	if u := p.Uplinks; u != nil {
 		for _, role := range u.Order {
-			if i, ok := p.Interfaces[role]; !ok || i.Kind != "" && i.Kind != spec.InterfaceNIC {
-				return fmt.Errorf("host.uplinks.order: %q: not a NIC role (`stowage lint`)", role)
+			if i, ok := p.Interfaces[role]; !ok || !i.NIC() && !i.Radio() {
+				return fmt.Errorf("host.uplinks.order: %q: neither a NIC role nor a radio (`stowage lint`)", role)
 			}
+		}
+		if a := u.App; (a != nil) != (len(p.Radios()) > 0) || a != nil && (a.UID < spec.MinAppUID || a.UID > spec.MaxAppUID) {
+			return errors.New("host.uplinks.app: not the service and the uid driving the radios (`stowage lint`)")
 		}
 		if len(p.ManagedUplinks()) == 0 {
 			return errors.New("host.uplinks.order: no NIC beside the primary (`stowage lint`)")
@@ -498,7 +501,7 @@ func BundleRecipe() string {
 
 // rendered are the values of Params' constant methods, which the Dockerfile and the files render:
 // a change to one changes the bundle, as a change to a template does. Every such method is here
-// (TestEveryRenderedConstantIsInTheRecipe); those reading the project (Units, Enabled, Absent, ManagedUplinks)
+// (TestEveryRenderedConstantIsInTheRecipe); those reading the project (Units, Enabled, Absent, ManagedUplinks, WiredUplinks, Radios, RadioLinks, Manages, OnlineWait)
 // follow the files and the project, which their node's inputs hold.
 func rendered() []string {
 	var p Params
@@ -506,16 +509,20 @@ func rendered() []string {
 		"BackupSchedule", p.BackupSchedule(), "JournalLimit", p.JournalLimit(), "BackupRetry", p.BackupRetry(),
 		"BackupStartLimit", p.BackupStartLimit(), "Held", p.Held(), "PurgeBeforeInit", strings.Join(p.PurgeBeforeInit(), " "),
 		"PurgeAfterInit", strings.Join(p.PurgeAfterInit(), " "), "Own", strings.Join(p.Own(), " "),
-		"LinkTakers", strings.Join(p.LinkTakers(), " "), "Resolver", p.Resolver(),
+		"LinkTakers", strings.Join(p.LinkTakers(), " "), "Resolver", p.Resolver(), "RadioUser", p.RadioUser(),
 	}
 	// The files rendered from host.interfaces and host.uplinks, for a project of each kind of role.
-	p = Params{Name: "name", Uplinks: &spec.Uplinks{Order: []string{"lan", "wan"}}, Interfaces: map[string]spec.HostInterface{
-		"lan": {Primary: true, MTU: 1500}, "wan": {}, "tun0": {Kind: spec.InterfaceTUN, MTU: 1500},
+	p = Params{Name: "name", Uplinks: &spec.Uplinks{Order: []string{"lan", "wan", "air", "cell"}, App: &spec.UplinksApp{}}, Interfaces: map[string]spec.HostInterface{
+		"lan": {Primary: true, MTU: 1500}, "wan": {}, "air": {Kind: spec.InterfaceWiFi}, "cell": {Kind: spec.InterfaceWWAN}, "tun0": {Kind: spec.InterfaceTUN, MTU: 1500},
 		"edge": {RoutingPolicyRules: []map[string]string{{"Table": "1"}}, Routes: []map[string]string{{"Table": "1"}}}}}
 	own := interfaceFiles(p)
 	maps.Copy(own, uplinkFiles(p))
 	for _, f := range slices.Sorted(maps.Keys(own)) {
 		out = append(out, f, string(own[f]))
+	}
+	out = append(out, "Installed", strings.Join(slices.Sorted(maps.Keys(p.Installed())), " "))
+	for _, u := range slices.Sorted(maps.Keys(p.RadioUnits())) {
+		out = append(out, u, p.RadioUnits()[u])
 	}
 	return out
 }

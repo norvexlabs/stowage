@@ -476,7 +476,8 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   prefix), or `none` (the default: the link up, no address), then `mac=` (a unicast MAC) and, on a
   hypervisor, `attach=` (the platform's network or bridge, default the primary's); an uplink
   (`host.uplinks`) but the primary takes `mac=` and `attach=` alone, NetworkManager giving it its
-  address by DHCP, and `network attach` takes its `--mac` alone; an `optional`
+  address by DHCP, and `network attach` takes its `--mac` alone; a radio (`kind: wifi`, `wwan`) takes
+  none, the OS bundle naming it; an `optional`
   role's NIC is made only when `--interface` names it (`--interface <role>=none` for the default
   addressing), else the machine has none and no MAC is drawn for it; no NIC waits
   for the boot (`RequiredForOnline=no`). Once the system runs, a NIC no role names — one added

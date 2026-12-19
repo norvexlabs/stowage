@@ -694,6 +694,12 @@ func TestARPFollowsEachNICOfSeveralRoles(t *testing.T) {
 	if got := arp(two); len(got) != 2 || got["net.ipv4.conf.all.arp_ignore"] != "1" || got["net.ipv4.conf.all.arp_announce"] != "2" {
 		t.Errorf("two NIC roles: %v", got)
 	}
+	for kind, want := range map[string]int{spec.InterfaceWiFi: 2, spec.InterfaceWWAN: 0, spec.InterfaceTUN: 0} {
+		one := &spec.Spec{Host: &spec.Host{Interfaces: map[string]spec.HostInterface{"lan": {Primary: true}, "other": {Kind: kind}}}}
+		if got := arp(one); len(got) != want {
+			t.Errorf("a NIC beside a %s: %v, want %d settings", kind, got, want)
+		}
+	}
 	two.Host.Sysctls = map[string]spec.HostValue{"net.ipv4.conf.all.arp_ignore": {Value: "2", Reason: "r"}}
 	if got := arp(two); len(got) != 2 || got["net.ipv4.conf.all.arp_ignore"] != "2" || got["net.ipv4.conf.all.arp_announce"] != "2" {
 		t.Errorf("the project's own arp_ignore: %v", got)

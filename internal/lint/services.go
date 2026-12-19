@@ -51,7 +51,7 @@ func (l *linter) serviceHost(at, name string, svc spec.Service) {
 		var nic bool
 		if l.s.Host != nil {
 			i, ok := l.s.Host.Interfaces[svc.Interface]
-			nic = ok && (i.Kind == "" || i.Kind == spec.InterfaceNIC)
+			nic = ok && i.NIC()
 		}
 		if !nic {
 			l.errf(at+".interface", "%q is not a NIC of host.interfaces", svc.Interface)

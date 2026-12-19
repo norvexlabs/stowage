@@ -248,10 +248,27 @@ RUN set -e; fail() { echo "host.uplinks: $*" >&2; exit 1; }; \
     ln -sf /usr/lib/systemd/system/NetworkManager.service /usr/lib/systemd/system/multi-user.target.wants/NetworkManager.service; \
     ln -sf NetworkManager-dispatcher.service /usr/lib/systemd/system/dbus-org.freedesktop.nm-dispatcher.service; \
     left="$(find /etc/systemd/system -lname '*NetworkManager*')"; [ -z "$left" ] || fail "left in the persistent /etc: $left"; \
+{{- if $.WiredUplinks}}
     chown root:root /usr/lib/NetworkManager/system-connections/*; chmod 0600 /usr/lib/NetworkManager/system-connections/*; \
+{{- end}}
+    last="$(find /etc/systemd/system /usr/lib/systemd/system -path '*/systemd-networkd-wait-online.service.d/*.conf' -printf '%f\n' | LC_ALL=C sort | tail -n 1)"; \
+    [ "$last" = "{{$.OnlineWait}}" ] || fail "$last replaces the wait for any uplink ({{$.OnlineWait}})"; \
     c="$(NetworkManager --print-config)"; \
-    for s in{{range $.ManagedUplinks}} 'except:interface-name:{{.}}'{{end}} 'uri={{.CheckURL}}' 'firewall-backend=nftables'; do \
+    for s in{{range $.Manages}} '{{.}}'{{end}} 'uri={{.CheckURL}}' 'firewall-backend=nftables'; do \
         printf '%s\n' "$c" | grep -qF "$s" || fail "NetworkManager does not read $s"; done
+
+{{end}}{{if .Radios}}# The radios (host.interfaces): their services enabled from /usr as NetworkManager is, and the user
+# host.uplinks.app runs as, whom the system bus refuses when the host has none of its uid.
+RUN set -e; fail() { echo "host.uplinks.app: $*" >&2; exit 1; }; \
+    systemctl disable polkit-agent-helper.socket{{range $u, $_ := .RadioUnits}} {{$u}}{{end}}; \
+{{- range $u, $alias := .RadioUnits}}
+    ln -sf /usr/lib/systemd/system/{{$u}} /usr/lib/systemd/system/multi-user.target.wants/{{$u}}; \
+    ln -sf {{$u}} /usr/lib/systemd/system/{{$alias}}; \
+    left="$(find /etc/systemd/system -lname '*{{$u}}')"; [ -z "$left" ] || fail "left in the persistent /etc: $left"; \
+{{- end}}
+    u="$(getent passwd {{.Uplinks.App.UID}} || true)"; [ -z "$u" ] || fail "the OS bundle has a user of uid {{.Uplinks.App.UID}}: $u"; \
+    useradd --uid {{.Uplinks.App.UID}} --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin {{.RadioUser}}; \
+    NetworkManager --print-config | grep -qF 'ipv4.route-metric=' || fail "NetworkManager does not read the radios' ranks"
 
 {{end}}{{with .Firmware}}# The firmware files the project's drivers load (host.firmware). The build fails when one is not
 # under /lib/firmware, as it is or compressed.

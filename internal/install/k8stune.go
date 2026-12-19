@@ -81,6 +81,9 @@ func (in *Installer) K8sTune() error {
 		if i.Kind == spec.InterfaceTUN {
 			what = "a tun device its service opens" + i.AsDevice() + " (the host's network)"
 		}
+		if r := i.Radio(); r != "" {
+			what = r
+		}
 		if n := i.Networkd(); n != "" {
 			what += ", networkd's " + n
 		}

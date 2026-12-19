@@ -76,6 +76,8 @@ type Service struct {
 	Privileged any    `yaml:"privileged"`
 	CapAdd     any    `yaml:"cap_add"`
 	Pid        string `yaml:"pid"`
+	// User is the user its containers run as: UID, UID:GID or a name of the image's.
+	User any `yaml:"user"`
 	// MemLimit, MemReservation, Scale and Deploy are what the service sets of its memory and its
 	// number of containers.
 	MemLimit       any `yaml:"mem_limit"`
@@ -210,6 +212,9 @@ func (c *Compose) inherit() map[string]error {
 		}
 		if svc.Pid == "" {
 			svc.Pid = b.Pid
+		}
+		if svc.User == nil {
+			svc.User = b.User
 		}
 		if svc.ContainerName == "" {
 			svc.ContainerName = b.ContainerName

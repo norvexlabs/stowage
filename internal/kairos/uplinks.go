@@ -16,6 +16,22 @@ import (
 // installs with the project's when it has some.
 const uplinkPackage = "network-manager"
 
+// radioPackages are those a radio of each kind needs beside it, and polkitPackage what judges the
+// requests of the service that drives them (host.uplinks.app).
+var radioPackages = map[string][]string{
+	spec.InterfaceWiFi: {"wireless-regdb", "wpasupplicant"},
+	spec.InterfaceWWAN: {"modemmanager"},
+}
+
+const polkitPackage = "polkitd"
+
+// RadioUser is the host's user of the uid host.uplinks.app runs as.
+const RadioUser = "stowage-radio"
+
+// radioForceMetric is added to the metric of a radio while another uplink is forced: it stays
+// connected, its profile being the app's, behind the default route to nowhere (UnreachableMetric).
+const radioForceMetric = UnreachableMetric + 1000
+
 // The image's files of host.uplinks: NetworkManager's configuration, and a profile for each role.
 const (
 	uplinkConfDir     = "usr/lib/NetworkManager/conf.d"
@@ -143,6 +159,51 @@ func RankPrimary(h *spec.Host, m UplinkMode, down bool) PrimaryRank {
 	return r
 }
 
+// RadioMetric is the route metric of the radio role of h under m: its place in the order, behind the
+// default route to nowhere while another uplink is forced.
+func (m UplinkMode) RadioMetric(h *spec.Host, role string) int {
+	n := m.metric(h.Uplinks.Order, role)
+	if m.Off(role) {
+		n += radioForceMetric
+	}
+	return n
+}
+
+// Ranks reports whether metric, a default route's, is want as NetworkManager ranks it: as it is, or
+// behind every uplink that reaches the check.
+func Ranks(metric, want int) bool { return metric == want || metric == want+uncheckedMetric }
+
+// RadioRankConf is the name of NetworkManager's configuration file of the radios' ranks: in its
+// directory under /run, it takes the place of the image's.
+func RadioRankConf(name string) string { return "91-" + name + "-radios.conf" }
+
+// RadioRanks is NetworkManager's configuration ranking the radios of h under m, as the profiles that
+// connect them are the app's and say nothing of it; nil without a radio. NetworkManager reads it as
+// it connects one.
+func RadioRanks(name string, h *spec.Host, m UplinkMode) []byte {
+	var b []byte
+	for _, role := range h.Radios() {
+		if !h.IsUplink(role) {
+			continue
+		}
+		if b == nil {
+			b = fmt.Appendf(b, "# The ranks of %s's radios (host.uplinks), whose profiles are its app's.\n", name)
+		}
+		b = fmt.Appendf(b, "\n[connection-%s-%s]\nmatch-device=%s\nipv4.route-metric=%d\n", name, role, strings.Join(radioMatch(role, h.Interfaces[role]), ","), m.RadioMetric(h, role))
+	}
+	return b
+}
+
+// radioMatch is how NetworkManager's configuration names the device of the radio role i: a modem's
+// by its type, as NetworkManager names it by its control port. It takes one that has no mode before
+// 4G for no gsm.
+func radioMatch(role string, i spec.HostInterface) []string {
+	if i.Kind == spec.InterfaceWWAN {
+		return []string{"type:gsm", "type:modem"}
+	}
+	return []string{"interface-name:" + role}
+}
+
 // managedUplinks are the uplinks of h NetworkManager configures, in order: every one but the
 // primary.
 func managedUplinks(h *spec.Host) []string {
@@ -152,11 +213,16 @@ func managedUplinks(h *spec.Host) []string {
 	return slices.DeleteFunc(slices.Clone(h.Uplinks.Order), func(role string) bool { return h.Interfaces[role].Primary })
 }
 
+// wiredUplinks are the managed ones whose profile is Stowage's: a radio's is the app's.
+func wiredUplinks(h *spec.Host) []string {
+	return slices.DeleteFunc(managedUplinks(h), func(role string) bool { return h.Interfaces[role].Radio() })
+}
+
 // ModeProfiles are the NetworkManager profiles of the project name's uplinks that mode m changes,
 // by role: each takes the place of the image's, whose UUID it has. Auto changes none.
 func ModeProfiles(name string, h *spec.Host, m UplinkMode) map[string][]byte {
 	out := map[string][]byte{}
-	for _, role := range managedUplinks(h) {
+	for _, role := range wiredUplinks(h) {
 		order := h.Uplinks.Order
 		p := uplinkProfile(name, role, m.metric(order, role), m.Off(role))
 		if !bytes.Equal(p, uplinkProfile(name, role, uplinkMetric(slices.Index(order, role)), false)) {
@@ -195,6 +261,42 @@ method=disabled
 // ManagedUplinks are the uplinks NetworkManager configures (managedUplinks).
 func (p Params) ManagedUplinks() []string { return managedUplinks(p.host()) }
 
+// WiredUplinks are those whose profile is Stowage's (wiredUplinks).
+func (p Params) WiredUplinks() []string { return wiredUplinks(p.host()) }
+
+// Radios are the radio roles, and RadioLinks their devices, as nft matches them.
+func (p Params) Radios() []string     { return p.host().Radios() }
+func (p Params) RadioLinks() []string { return p.host().RadioLinks() }
+
+// Manages are what NetworkManager's configuration excepts from the links it leaves alone: the
+// managed uplinks' devices.
+func (p Params) Manages() []string {
+	var out []string
+	for _, role := range p.ManagedUplinks() {
+		for _, m := range radioMatch(role, p.Interfaces[role]) {
+			out = append(out, "except:"+m)
+		}
+	}
+	return out
+}
+
+// RadioUser renders RadioUser in the recipe.
+func (Params) RadioUser() string { return RadioUser }
+
+// RadioUnits are the services of the radios' packages, which the recipe enables from /usr.
+func (p Params) RadioUnits() map[string]string {
+	out := map[string]string{}
+	for _, role := range p.Radios() {
+		switch p.Interfaces[role].Kind {
+		case spec.InterfaceWiFi:
+			out["wpa_supplicant.service"] = "dbus-fi.w1.wpa_supplicant1.service"
+		case spec.InterfaceWWAN:
+			out["ModemManager.service"] = "dbus-org.freedesktop.ModemManager1.service"
+		}
+	}
+	return out
+}
+
 // host is the part of the project's host the uplinks are read from.
 func (p Params) host() *spec.Host { return &spec.Host{Interfaces: p.Interfaces, Uplinks: p.Uplinks} }
 
@@ -214,6 +316,11 @@ func (p Params) Installed() map[string]spec.HostPackage {
 		return p.Packages
 	}
 	out := map[string]spec.HostPackage{uplinkPackage: {Reason: "host.uplinks"}}
+	for _, role := range p.Radios() {
+		for _, n := range append([]string{polkitPackage}, radioPackages[p.Interfaces[role].Kind]...) {
+			out[n] = spec.HostPackage{Reason: "host.interfaces." + role}
+		}
+	}
 	maps.Copy(out, p.Packages)
 	return out
 }
@@ -226,11 +333,14 @@ func uplinkFiles(p Params) map[string][]byte {
 	if p.Uplinks == nil {
 		return out
 	}
-	managed := "*"
+	managed := strings.Join(append([]string{"*"}, p.Manages()...), ",")
 	for _, role := range p.ManagedUplinks() {
-		managed += ",except:interface-name:" + role
 		out[networkDir+"/"+UplinkUnit(p.Name, role)] = fmt.Appendf(nil,
 			"# %s's uplink %s (host.uplinks) is NetworkManager's.\n[Match]\nName=%s\n\n[Link]\nUnmanaged=yes\n", p.Name, role, role)
+		if i := p.Interfaces[role]; i.Radio() {
+			out[networkDir+"/"+InterfaceLink(p.Name, role)] = radioLink(p.Name, role, i)
+			continue
+		}
 		out[UplinkProfilesDir+"/"+UplinkProfile(p.Name, role)+".nmconnection"] =
 			uplinkProfile(p.Name, role, uplinkMetric(slices.Index(p.Uplinks.Order, role)), false)
 	}
@@ -243,7 +353,7 @@ func uplinkFiles(p Params) map[string][]byte {
 [Service]
 Environment=SYSTEMD_RESOLVED_SYNTHESIZE_HOSTNAME=0
 `)
-	out["usr/lib/systemd/system/systemd-networkd-wait-online.service.d/50-"+p.Name+"-uplinks.conf"] = onlineWait(p)
+	out["usr/lib/systemd/system/systemd-networkd-wait-online.service.d/"+p.OnlineWait()] = onlineWait(p)
 	// 90- is read after the packages' own files (10-), whose values it replaces.
 	out[uplinkConfDir+"/90-"+p.Name+"-uplinks.conf"] = fmt.Appendf(nil, `# %s's uplinks (host.uplinks).
 [main]
@@ -260,12 +370,55 @@ enabled=true
 uri=%s
 interval=30
 `, p.Name, managed, p.Uplinks.CheckURL())
+	if ranks := RadioRanks(p.Name, p.host(), UplinkMode{Mode: UplinksAuto}); ranks != nil {
+		out[uplinkConfDir+"/"+RadioRankConf(p.Name)] = ranks
+		out["usr/share/polkit-1/rules.d/30-"+p.Name+"-radios.rules"] = radioRule(p.Name)
+	}
 	return out
+}
+
+// radioLink is the udev file naming the machine's radio of i's kind after its role: the one it has.
+// Of two, the first found takes the name, and the other keeps the kernel's.
+func radioLink(name, role string, i spec.HostInterface) []byte {
+	devtype := "wlan"
+	if i.Kind == spec.InterfaceWWAN {
+		devtype = "wwan"
+	}
+	return fmt.Appendf(nil, "# %s's radio %s (host.interfaces): %s\n[Match]\nType=%s\n\n[Link]\nName=%s\n", name, role, i.Reason, devtype, role)
+}
+
+// radioRule is polkit's rule of what RadioUser may ask NetworkManager: the connections, and the
+// radios on or off. Every other action of NetworkManager's is refused it: its configuration, the
+// host's name, all networking off. Which links it reaches is NetworkManager's configuration's
+// (unmanaged-devices), which no request changes.
+func radioRule(name string) []byte {
+	return fmt.Appendf(nil, `// What the service driving %s's radios (host.uplinks.app) may ask NetworkManager.
+polkit.addRule(function(action, subject) {
+	var nm = "org.freedesktop.NetworkManager.";
+	if (subject.user != "%s" || action.id.indexOf(nm) != 0) {
+		return polkit.Result.NOT_HANDLED;
+	}
+	switch (action.id.substring(nm.length)) {
+	case "network-control":
+	case "settings.modify.system":
+	case "enable-disable-wifi":
+	case "enable-disable-wwan":
+	case "wifi.scan":
+		return polkit.Result.YES;
+	}
+	return polkit.Result.NO;
+});
+`, name, RadioUser)
 }
 
 // primaryWait is how long a boot waits for the primary's network, in seconds, before any uplink will
 // do: a DHCP lease on a link just up comes well within it.
 const primaryWait = 15
+
+// OnlineWait is the name of the drop-in onlineWait writes. systemd reads a unit's drop-ins by name,
+// whatever their directory, and Kairos's own for this unit, override-yip.conf in /etc, counts the links networkd
+// configures alone: this one comes after it, as the last ExecStart holds. The build fails otherwise.
+func (p Params) OnlineWait() string { return "zz-" + p.Name + "-uplinks.conf" }
 
 // onlineWait is the drop-in by which the network is online, at boot, with any uplink. systemd's own
 // wait counts the links networkd configures alone, so an unplugged primary would hold the boot for
@@ -284,13 +437,24 @@ func onlineWait(p Params) []byte {
 	for _, role := range p.ManagedUplinks() {
 		links += " -i " + role + ":routable"
 	}
+	// A radio is connected by a service of the stack, which starts after the wait: it waits for no radio
+	// alone, so only while a wired link has its cable (an unplugged one's carrier is 0, or does not read).
+	cabled := ""
+	if len(p.Radios()) > 0 {
+		cabled = " || ! grep -qs 1 /sys/class/net/en*/carrier /sys/class/net/eth*/carrier"
+		for _, role := range slices.Sorted(maps.Keys(p.Interfaces)) {
+			if p.Interfaces[role].NIC() {
+				cabled += " /sys/class/net/" + role + "/carrier"
+			}
+		}
+	}
 	const wait = "/usr/lib/systemd/systemd-networkd-wait-online"
 	return fmt.Appendf(nil, `# %s's network is online with the primary's, or after %d s with any uplink (host.uplinks).
 [Service]
 ExecStart=
-ExecStart=/bin/sh -c '%[3]s --timeout=%[2]d || until %[3]s --any --timeout=2%[4]s || %[3]s --timeout=2; do :; done'
+ExecStart=/bin/sh -c '%[3]s --timeout=%[2]d || until %[3]s --any --timeout=2%[4]s || %[3]s --timeout=2%[5]s; do :; done'
 TimeoutStartSec=120
-`, p.Name, primaryWait, wait, links)
+`, p.Name, primaryWait, wait, links, cabled)
 }
 
 // profileUUID is the UUID NetworkManager knows the profile id by, the same in every build: RFC

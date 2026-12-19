@@ -117,7 +117,7 @@ func (in *Installer) interfaceVars(env *EnvFile) error {
 		switch {
 		case in.O.Firewall != "":
 			return fmt.Errorf("--interface: the VM names its NICs by their roles (vm create --interface)")
-		case !ok || i.Kind == spec.InterfaceTUN:
+		case !ok || !i.NIC():
 			return fmt.Errorf("--interface %s: not one of %s's NICs (host.interfaces)", role, in.R.Spec.Name)
 		case nic == "":
 			env.Delete(InterfaceVar(role))

@@ -1520,6 +1520,49 @@ func TestThePortsOfAnInterfaceAreOpenedOnItAlone(t *testing.T) {
 	}
 }
 
+// What names no interface is open on every one but the radios, the front's ports Docker translates
+// held the same; what names a radio is open on it.
+func TestARadioIsOpenedByItsNameAlone(t *testing.T) {
+	t.Parallel()
+	r, _ := testInstallerWith(t, "1.0.0", func(s *spec.Spec) {
+		s.Host = &spec.Host{Interfaces: map[string]spec.HostInterface{"lan": {Primary: true}, "air": {Kind: spec.InterfaceWiFi}, "cell": {Kind: spec.InterfaceWWAN}},
+			Uplinks: &spec.Uplinks{Order: []string{"air", "cell"}, App: &spec.UplinksApp{Service: "api", UID: 10001}}}
+		s.L4.Routes = []spec.L4Route{
+			{Name: "db", Protocol: "tcp", Port: 5432, Upstream: "postgres:5432"},
+			{Name: "feed", Protocol: "udp", Port: 17007, Upstream: "api:17007", Interfaces: []string{"air"}},
+		}
+	})
+	in := &Installer{R: r, O: Options{Dir: t.TempDir(), Firewall: filepath.Join(t.TempDir(), "nftables.d"), Host: &nftHost{}, Log: io.Discard}}
+	env := NewEnvFile()
+	env.Set("STOWAGE_TLS_MODE", "internal")
+	env.Set(HTTPPortVar, "80")
+	env.Set(HTTPSPortVar, "443")
+	files := func() (string, string) {
+		t.Helper()
+		if err := in.openPorts(context.Background(), env, hostNet{}); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(filepath.Join(in.O.Firewall, "notes-ports.nft"))
+		hold, _ := os.ReadFile(filepath.Join(in.O.Dir, ForwardRules, "notes-front.hold"))
+		return string(b), string(hold)
+	}
+	ports, hold := files()
+	for _, want := range []string{"\niifname != { \"air\", \"cell\", \"ccmni*\", \"mbimmux*\", \"mhi_*\", \"ppp*\", \"qmapmux*\", \"qmimux*\", \"rmnet*\", \"ww*\" } tcp dport { 80, 443 } accept\n", "\niifname != { \"air\", \"cell\", \"ccmni*\", \"mbimmux*\", \"mhi_*\", \"ppp*\", \"qmapmux*\", \"qmimux*\", \"rmnet*\", \"ww*\" } tcp dport 5432 accept\n", "\niifname \"air\" udp dport 17007 accept\n"} {
+		if !strings.Contains(ports, want) {
+			t.Errorf("no %q in:\n%s", want, ports)
+		}
+	}
+	for _, out := range []string{"br-*", "docker0"} {
+		if want := "{ 80, 443 } oifname \"" + out + "\" iifname { \"air\", \"cell\", \"ccmni*\", \"mbimmux*\", \"mhi_*\", \"ppp*\", \"qmapmux*\", \"qmimux*\", \"rmnet*\", \"ww*\" } drop\n"; !strings.Contains(hold, want) {
+			t.Errorf("no %q in:\n%s", want, hold)
+		}
+	}
+	r.Spec.Front.Interfaces = []string{"lan", "air"}
+	if ports, hold = files(); !strings.Contains(ports, "\niifname { \"lan\", \"air\" } tcp dport { 80, 443 } accept\n") || !strings.Contains(hold, "iifname != { \"lan\", \"air\" } drop\n") {
+		t.Errorf("the front on a radio it names:\n%s%s", ports, hold)
+	}
+}
+
 // A VM made by a release that named no NIC has none named by its role: after an upgrade to one
 // that names them, a port on a NIC role keeps its match, which no interface meets (fail closed),
 // warned; the network override keeps matching what the VM's cloud-config named.

@@ -1523,9 +1523,20 @@ Rules:
   route to nowhere before the primary's, networkd's so that no reload drops it: forced means no
   traffic elsewhere, dead uplink included. `network-online.target`, which the stack's start follows, is
   reached with any uplink: networkd's wait-online counts the links it configures alone, unless one is
-  named to it, so a drop-in names them (`--any -i`), after 15 s of its own wait, which goes on beside it, as the stack takes
+  named to it, so a drop-in names them (`--any -i`), read after the one kairos-init writes for the same unit, after 15 s of its own wait, which goes on beside it, as the stack takes
   the primary's MTU and may take its address. NetworkManager's wait-online stays masked: the target waits for every
-  such service, so it would add a wait and end none. No connection tracking is flushed on a change: the kernel
+  such service, so it would add a wait and end none. A radio's connection is the app's, which alone knows its network and secret, so its rank cannot be in
+  a profile of ours: it is a default of NetworkManager's configuration (`[connection-…]`, a copy under `/run` for a mode), which
+  a new connection takes, and the daemon changes a live one in place (`nmcli device modify`: `device
+  reapply` does not read a default again, and a metric the app's profile sets comes before it). So `force`
+  ranks a radio behind the route to nowhere instead of disconnecting it: autoconnect is the app's
+  too, and the two would race. The radio is named by its type in a `.link` of the image: no MAC to
+  learn, and the firewall, the masquerade and the boot's wait name a radio as they name a NIC.
+  NetworkManager matches a modem by type under two names, `gsm` and, with no mode before 4G,
+  `modem` (Ubuntu's own file lists the first alone). The app's uid is declared in the spec, as three
+  files of the image need it (the host's user, without which the bus refuses the uid, and through it polkit's rule) and the compose
+  file is not the bundle's input. No bus policy narrows the app further: `unmanaged-devices` is
+  strict, and no request over the bus, root's included, changes it. No connection tracking is flushed on a change: the kernel
   drops a masqueraded flow whose route moved to another link. An upgrade on a metered uplink is
   refused, not queued: queued, it would reboot the VM at an hour nobody chose; a scheduled backup,
   which disturbs nothing, is. A container

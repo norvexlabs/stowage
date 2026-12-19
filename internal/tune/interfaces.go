@@ -123,6 +123,9 @@ func (s System) inspectInterfaces(ctx context.Context) []Item {
 			if i.NIC != nil {
 				want += "; " + strings.Join(i.NIC.commands("<its NIC>"), "; ")
 			}
+			if r := i.Radio(); r != "" {
+				want = r + ", which this host's own network service configures"
+			}
 			if i.Kind == "tun" {
 				want = "its service opens it" + i.AsDevice() + " (the host's network, /dev/net/tun)"
 				if set != "" {
@@ -148,6 +151,8 @@ func (s System) inspectInterfaces(ctx context.Context) []Item {
 		switch {
 		case !ok && i.Kind == "tun":
 			items = append(items, Item{NA, "interface", i.Role, "absent: its service opens it", "present" + why})
+		case !ok && i.Radio() != "":
+			items = append(items, Item{NA, "interface", i.Role, "absent: no radio of its kind is there", "present where the machine has it" + why})
 		case !ok && i.Optional:
 			items = append(items, Item{NA, "interface", i.Role, "absent: optional", "present where the machine has it" + why})
 		case !ok:
@@ -162,4 +167,15 @@ func (s System) inspectInterfaces(ctx context.Context) []Item {
 		}
 	}
 	return items
+}
+
+// Radio says what a radio role is, for a host whose network is not Stowage's; "" for any other kind.
+func (i Interface) Radio() string {
+	switch i.Kind {
+	case "wifi":
+		return "a Wi-Fi client plays it"
+	case "wwan":
+		return "a cellular modem plays it"
+	}
+	return ""
 }

@@ -68,7 +68,8 @@ func sshRules(head string, ps []netip.Prefix) string {
 }
 
 // readSSHRules are the sources SSH's rule file text accepts, as sshRules writes them, every
-// source for the image's own rule (`tcp dport 22 accept`); false when a line is neither.
+// source for the image's own rule (`tcp dport 22 accept`, after the radios it leaves out, if any);
+// false when a line is neither.
 func readSSHRules(text string) ([]string, bool) {
 	var out []string
 	sc := bufio.NewScanner(strings.NewReader(text))
@@ -78,6 +79,11 @@ func readSSHRules(text string) ([]string, bool) {
 			continue
 		}
 		f := strings.Fields(line)
+		if rest, ok := strings.CutPrefix(line, "iifname != {"); ok {
+			if _, rest, _ = strings.Cut(rest, "}"); len(strings.Fields(rest)) == 4 {
+				f = strings.Fields(rest)
+			}
+		}
 		switch {
 		case slices.Equal(f, []string{"tcp", "dport", "22", "accept"}):
 			out = append(out, "0.0.0.0/0", "::/0")

@@ -32,7 +32,7 @@ func TestUplinksAreNetworkManagers(t *testing.T) {
 		"usr/lib/systemd/network/08-notes-alt-uplink.network",
 		"usr/lib/systemd/network/08-notes-wan-uplink.network",
 		"usr/lib/systemd/resolved.conf.d/50-notes-uplinks.conf",
-		"usr/lib/systemd/system/systemd-networkd-wait-online.service.d/50-notes-uplinks.conf",
+		"usr/lib/systemd/system/systemd-networkd-wait-online.service.d/zz-notes-uplinks.conf",
 		"usr/lib/systemd/system/systemd-resolved.service.d/50-notes-uplinks.conf",
 	}
 	if files := slices.Sorted(maps.Keys(got)); !slices.Equal(files, want) {
@@ -60,6 +60,10 @@ func TestUplinksAreNetworkManagers(t *testing.T) {
 				t.Errorf("%s sorts after %s, which networkd would take", UplinkUnit(p.Name, role), u)
 			}
 		}
+	}
+	// Kairos's own drop-in of the wait, as kairos-init writes it, is read before ours, which then holds.
+	if p.OnlineWait() <= "override-yip.conf" {
+		t.Errorf("%s is read before Kairos's override", p.OnlineWait())
 	}
 	if a, b := profileUUID("notes-wan"), profileUUID("notes-alt"); a == b || len(a) != 36 || a[14] != '8' || !strings.ContainsRune("89ab", rune(a[19])) {
 		t.Errorf("uuids %s, %s", a, b)
@@ -139,7 +143,7 @@ func TestThePrimaryAmongTheUplinks(t *testing.T) {
 	if f := string(got[UplinkProfilesDir+"/notes-alt.nmconnection"]); !strings.Contains(f, "\nroute-metric=200\n") {
 		t.Errorf("the second uplink:\n%s", f)
 	}
-	if f := string(got["usr/lib/systemd/system/systemd-networkd-wait-online.service.d/50-notes-uplinks.conf"]); !strings.Contains(f, " --any --timeout=2 -i lan:routable -i alt:routable || ") {
+	if f := string(got["usr/lib/systemd/system/systemd-networkd-wait-online.service.d/zz-notes-uplinks.conf"]); !strings.Contains(f, " --any --timeout=2 -i lan:routable -i alt:routable || ") {
 		t.Errorf("the boot's wait for the network:\n%s", f)
 	}
 	if f := string(got[uplinkConfDir+"/90-notes-uplinks.conf"]); !strings.Contains(f, "unmanaged-devices=*,except:interface-name:alt\n") {
@@ -278,6 +282,105 @@ func TestTheRolesFilesAreInTheRecipe(t *testing.T) {
 	for _, want := range []string{"interval=30", "autoconnect-retries=0", "Unmanaged=yes", "DNSStubListenerExtra=" + ResolverAddr, "KeepConfiguration=yes", "[RoutingPolicyRule]"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q", want)
+		}
+	}
+}
+
+func radioParams() Params {
+	p := uplinkParams()
+	p.Interfaces["air"] = spec.HostInterface{Kind: spec.InterfaceWiFi, Reason: "r"}
+	p.Interfaces["cell"] = spec.HostInterface{Kind: spec.InterfaceWWAN, Reason: "r"}
+	p.Uplinks = &spec.Uplinks{Order: []string{"wan", "air", "cell"}, App: &spec.UplinksApp{Service: "radio", UID: 10001}}
+	return p
+}
+
+// A radio is named after its role by its type, is NetworkManager's with no profile of Stowage's,
+// ranked by its configuration, and driven by one user of the host's.
+func TestRadiosAreTheApps(t *testing.T) {
+	t.Parallel()
+	p := radioParams()
+	got := uplinkFiles(p)
+	for f, want := range map[string]string{
+		"usr/lib/systemd/network/10-notes-air.link":           "\n[Match]\nType=wlan\n\n[Link]\nName=air\n",
+		"usr/lib/systemd/network/10-notes-cell.link":          "\n[Match]\nType=wwan\n\n[Link]\nName=cell\n",
+		"usr/lib/NetworkManager/conf.d/90-notes-uplinks.conf": "\nunmanaged-devices=*,except:interface-name:wan,except:interface-name:air,except:type:gsm,except:type:modem\n",
+		"usr/lib/NetworkManager/conf.d/91-notes-radios.conf": "\n[connection-notes-air]\nmatch-device=interface-name:air\nipv4.route-metric=200\n" +
+			"\n[connection-notes-cell]\nmatch-device=type:gsm,type:modem\nipv4.route-metric=300\n",
+		"usr/share/polkit-1/rules.d/30-notes-radios.rules":     `subject.user != "stowage-radio"`,
+		"usr/lib/systemd/network/08-notes-cell-uplink.network": "Unmanaged=yes",
+		"usr/lib/systemd/system/systemd-networkd-wait-online.service.d/zz-notes-uplinks.conf": " -i air:routable -i cell:routable || /usr/lib/systemd/systemd-networkd-wait-online --timeout=2" +
+			" || ! grep -qs 1 /sys/class/net/en*/carrier /sys/class/net/eth*/carrier /sys/class/net/alt/carrier /sys/class/net/lan/carrier /sys/class/net/wan/carrier; do :; done'\n",
+	} {
+		if !strings.Contains(string(got[f]), want) {
+			t.Errorf("%s lacks %q:\n%s", f, want, got[f])
+		}
+	}
+	for _, role := range []string{"air", "cell"} {
+		if f, ok := got[UplinkProfilesDir+"/notes-"+role+".nmconnection"]; ok {
+			t.Errorf("a profile of the radio %s:\n%s", role, f)
+		}
+	}
+	df, err := Dockerfile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{
+		" modemmanager network-manager polkitd ", " wireless-regdb wpasupplicant ", "useradd --uid 10001 ", " stowage-radio; ",
+		"ln -sf ModemManager.service /usr/lib/systemd/system/dbus-org.freedesktop.ModemManager1.service", "system-connections/*; chmod 0600",
+	} {
+		if !strings.Contains(string(df), s) {
+			t.Errorf("the Dockerfile lacks %q", s)
+		}
+	}
+	dir := t.TempDir()
+	if err := WriteContext(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	ssh, err := os.ReadFile(filepath.Join(dir, "files/etc/nftables.d/ssh.nft"))
+	if err != nil || !strings.HasSuffix(string(ssh), "\niifname != { \"air\", \"cell\", \"ccmni*\", \"mbimmux*\", \"mhi_*\", \"ppp*\", \"qmapmux*\", \"qmimux*\", \"rmnet*\", \"ww*\" } tcp dport 22 accept\n") {
+		t.Errorf("SSH (%v):\n%s", err, ssh)
+	}
+	nft, err := os.ReadFile(filepath.Join(dir, "files/etc/nftables.conf"))
+	if err != nil || !strings.Contains(string(nft), "ip daddr "+ResolverAddr+" iifname { \"air\", \"cell\", \"ccmni*\", ") {
+		t.Errorf("the resolver (%v):\n%s", err, nft)
+	}
+	// Wi-Fi alone: nothing of a modem's, nor of a wired uplink's.
+	delete(p.Interfaces, "cell")
+	p.Uplinks.Order = []string{"air"}
+	if df, err = Dockerfile(p); err != nil || strings.Contains(strings.ToLower(string(df)), "modemmanager") || strings.Contains(string(df), "system-connections") {
+		t.Errorf("Wi-Fi alone (%v) has a modem's service or profiles", err)
+	}
+	// Wired uplinks alone: nothing of a radio's.
+	if df, err = Dockerfile(uplinkParams()); err != nil || strings.Contains(string(df), "polkit") || strings.Contains(string(df), "useradd --uid") {
+		t.Errorf("wired uplinks (%v) have a radio's", err)
+	}
+	for name, a := range map[string]*spec.UplinksApp{"none": nil, "root": {Service: "radio"}, "too high": {Service: "radio", UID: 60000}} {
+		p.Uplinks.App = a
+		if _, err := Dockerfile(p); err == nil || !strings.Contains(err.Error(), "host.uplinks.app") {
+			t.Errorf("app %s: %v", name, err)
+		}
+	}
+}
+
+// A radio keeps its place while it may be used, and goes behind the route to nowhere while another
+// is forced, reaching the check or not.
+func TestRadioMetrics(t *testing.T) {
+	t.Parallel()
+	h := radioParams().host()
+	for _, c := range []struct {
+		m    UplinkMode
+		role string
+		want int
+	}{
+		{UplinkMode{Mode: UplinksAuto}, "air", 200}, {UplinkMode{UplinksPrefer, "cell"}, "cell", 50}, {UplinkMode{UplinksPrefer, "cell"}, "air", 200},
+		{UplinkMode{UplinksForce, "cell"}, "cell", 300}, {UplinkMode{UplinksForce, "cell"}, "air", 26200}, {UplinkMode{UplinksForce, "wan"}, "cell", 26300},
+	} {
+		got := c.m.RadioMetric(h, c.role)
+		if got != c.want || c.m.Off(c.role) != (got > UnreachableMetric) {
+			t.Errorf("%s, %s: %d, want %d", c.m, c.role, got, c.want)
+		}
+		if !Ranks(got, c.want) || !Ranks(got+uncheckedMetric, c.want) || Ranks(got+1, c.want) || Ranks(7, c.want) {
+			t.Errorf("%d: its ranks", got)
 		}
 	}
 }

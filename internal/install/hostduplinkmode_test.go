@@ -33,6 +33,8 @@ type fakeNM struct {
 	fail    string            // the command, joined, that fails
 	domains map[string]string // each link's, as systemd-resolved has them
 	stuck   bool              // a disconnect leaves the NIC connected
+	goes    bool              // the device fail names goes as it fails
+	modem   map[string]string // a modem's network device, by its control port
 	ran     []string
 }
 
@@ -60,6 +62,9 @@ func (f *fakeNM) Run(ctx context.Context, c Cmd) ([]byte, error) {
 			f.ran = append(f.ran, line)
 		}
 		if line == f.fail {
+			if f.goes {
+				f.up[c.Args[3]] = false
+			}
 			return nil, errors.New("failed")
 		}
 	}
@@ -84,11 +89,17 @@ func (f *fakeNM) Run(ctx context.Context, c Cmd) ([]byte, error) {
 	case strings.HasPrefix(line, "nmcli -t "):
 		var b strings.Builder
 		for _, n := range f.nics {
+			fmt.Fprintf(&b, "GENERAL.DEVICE:%s\n", n)
 			state, addr := "30 (disconnected)", ""
 			if f.up[n] {
 				state, addr = "100 (connected)", "IP4.ADDRESS[1]:192.0.2.9/24\n"
 			}
-			fmt.Fprintf(&b, "GENERAL.DEVICE:%s\nGENERAL.STATE:%s\nGENERAL.METERED:%s\nGENERAL.IP4-CONNECTIVITY:4 (full)\n%s\n", n, state, map[bool]string{true: "yes (guessed)", false: "no (guessed)"}[n == f.metered], addr)
+			typ, iface := "ethernet", n
+			if d, ok := f.modem[n]; ok {
+				typ, iface = "gsm", d
+			}
+			fmt.Fprintf(&b, "GENERAL.TYPE:%s\nGENERAL.IP-IFACE:%s\n", typ, iface)
+			fmt.Fprintf(&b, "GENERAL.STATE:%s\nGENERAL.METERED:%s\nGENERAL.IP4-CONNECTIVITY:4 (full)\n%s\n", state, map[bool]string{true: "yes (guessed)", false: "no (guessed)"}[n == f.metered], addr)
 		}
 		return []byte(b.String()), nil
 	}
@@ -486,7 +497,7 @@ func TestUplinksAreTold(t *testing.T) {
 		}
 	}
 	h, nm := modeDaemon(t, "wan")
-	nm.fail = "nmcli -t -f GENERAL.DEVICE,GENERAL.STATE,GENERAL.METERED,GENERAL.IP4-CONNECTIVITY,IP4.ADDRESS device show"
+	nm.fail = "nmcli -t -f GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.METERED,GENERAL.IP4-CONNECTIVITY,GENERAL.IP-IFACE,IP4.ADDRESS device show"
 	if u := h.uplinksNow(context.Background()); !strings.Contains(u.Error, "nmcli device show") || u.Mode != "auto" {
 		t.Errorf("unread: %+v", u)
 	}
@@ -616,5 +627,213 @@ func TestUplinksCommand(t *testing.T) {
 	}
 	if out, err := ctl(e, sock, "uplinks", "--json"); err != nil || !strings.Contains(out, `"active": "lte"`) {
 		t.Errorf("--json: %v\n%s", err, out)
+	}
+}
+
+// radioDaemon is a daemon of a wired uplink, a Wi-Fi radio and a modem, all connected.
+func radioDaemon(t *testing.T) (*Hostd, *fakeNM) {
+	t.Helper()
+	h, nm := modeDaemon(t, "wan", "air", "cell")
+	i := h.R.Spec.Host.Interfaces
+	i["air"], i["cell"] = spec.HostInterface{Kind: spec.InterfaceWiFi}, spec.HostInterface{Kind: spec.InterfaceWWAN}
+	h.R.Spec.Host.Uplinks.App = &spec.UplinksApp{Service: "radio", UID: 10001}
+	h.RunNMConf = filepath.Join(t.TempDir(), "conf.d")
+	nm.nics, nm.modem = []string{"wan", "air", "cdc-wdm0"}, map[string]string{"cdc-wdm0": "cell"}
+	nm.up = map[string]bool{"wan": true, "air": true, "cdc-wdm0": true}
+	nm.routes = radioRoutes(200, 300)
+	return h, nm
+}
+
+func radioRoutes(air, cell int) string {
+	return fmt.Sprintf(`[{"dst":"default","gateway":"192.0.2.1","dev":"wan","metric":100},{"dst":"default","gateway":"192.0.2.1","dev":"air","metric":%d},{"dst":"default","gateway":"192.0.2.1","dev":"cell","metric":%d}]`, air, cell)
+}
+
+// Forcing another uplink ranks a radio behind the route to nowhere, for its next connection and in
+// place, and leaves it connected: its profile is the app's.
+func TestForcingPastTheRadios(t *testing.T) {
+	t.Parallel()
+	h, nm := radioDaemon(t)
+	conf := filepath.Join(h.RunNMConf, "91-notes-radios.conf")
+	n := len(nm.calls())
+	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "force", Role: "cell"}); err != nil {
+		t.Fatal(err)
+	}
+	if c := nm.calls()[n:]; !slices.Contains(c, "nmcli general reload conf") || !slices.Contains(c, "nmcli device modify air ipv4.route-metric 26200") ||
+		slices.ContainsFunc(c, func(l string) bool { return strings.Contains(l, "cdc-wdm0") || strings.Contains(l, "disconnect air") }) {
+		t.Errorf("ran %v", c)
+	}
+	raw, _ := os.ReadFile(conf)
+	if !strings.Contains(string(raw), "interface-name:air\nipv4.route-metric=26200\n") || !strings.Contains(string(raw), "type:modem\nipv4.route-metric=300\n") {
+		t.Errorf("the ranks:\n%s", raw)
+	}
+	if profile(h, "air") != "" || profile(h, "cell") != "" || !nm.up["air"] {
+		t.Errorf("a radio has a profile of Stowage's, or is disconnected: %v", nm.up)
+	}
+	if u := h.uplinksNow(context.Background()); u.Uplinks[1].State != uplinkOff || u.Uplinks[2].State != uplinkOnline {
+		t.Errorf("told %+v", u.Uplinks)
+	}
+	// The modem is changed by its control port, as NetworkManager names it.
+	nm.mu.Lock()
+	nm.routes = radioRoutes(26200, 7)
+	nm.mu.Unlock()
+	n = len(nm.calls())
+	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "auto"}); err != nil {
+		t.Fatal(err)
+	}
+	if c := nm.calls()[n:]; !slices.Contains(c, "nmcli device modify cdc-wdm0 ipv4.route-metric 300") || !slices.Contains(c, "nmcli device modify air ipv4.route-metric 200") || fileExists(conf) {
+		t.Errorf("auto ran %v; the ranks are left: %t", c, fileExists(conf))
+	}
+	// A radio that keeps its rank, still connected, is no mode applied; the modem is ranked all the same.
+	nm.mu.Lock()
+	nm.routes, nm.fail = radioRoutes(200, 300), "nmcli device modify air ipv4.route-metric 26200"
+	nm.mu.Unlock()
+	n = len(nm.calls())
+	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "force", Role: "wan"}); err == nil || h.mode().Mode != "auto" || !slices.Contains(nm.calls()[n:], "nmcli device modify cdc-wdm0 ipv4.route-metric 26300") {
+		t.Errorf("a radio that stays: %v, in %s, ran %v", err, h.mode(), nm.calls()[n:])
+	}
+	// The wired uplinks have the mode all the same: a daemon starting applies it once.
+	force := kairos.UplinkMode{Mode: "force", Role: "cell"}
+	if err := h.applyProfiles(context.Background(), force); err == nil || !strings.Contains(profile(h, "wan"), "autoconnect=false") {
+		t.Errorf("a radio that stays: %v, wan %q", err, profile(h, "wan"))
+	}
+	// One that goes as it is ranked leaves the mode, and the wired uplinks, applied.
+	nm.mu.Lock()
+	nm.goes = true
+	nm.mu.Unlock()
+	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "force", Role: "cell"}); err != nil || h.mode().Mode != "force" || !strings.Contains(profile(h, "wan"), "autoconnect=false") {
+		t.Errorf("a radio going: %v, in %s, wan %q", err, h.mode(), profile(h, "wan"))
+	}
+	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "auto"}); err != nil {
+		t.Fatal(err)
+	}
+	// A reload that fails leaves the mode before it.
+	nm.fail = "nmcli general reload conf"
+	if err := h.setUplinkMode(kairos.UplinkMode{Mode: "prefer", Role: "air"}); err == nil || h.mode().Mode != "auto" {
+		t.Errorf("a failed reload: %v, in %s", err, h.mode())
+	}
+}
+
+// The watch takes back a metric of the app's own, and leaves alone a radio ranked as it should be
+// (failing the check included), one that is down, and a route that is not its.
+func TestTheRadiosKeepTheirRanks(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		air, cell int
+		down      bool
+		want      []string
+	}{
+		"ranked":            {air: 200, cell: 300},
+		"failing the check": {air: 20200, cell: 20300},
+		"the app's own":     {air: 7, cell: 300, want: []string{"nmcli device modify air ipv4.route-metric 200"}},
+		"both":              {air: 7, cell: 20007, want: []string{"nmcli device modify air ipv4.route-metric 200", "nmcli device modify cdc-wdm0 ipv4.route-metric 300"}},
+		"going down":        {air: 7, cell: 300, down: true},
+	} {
+		h, nm := radioDaemon(t)
+		nm.routes, nm.up["air"] = radioRoutes(c.air, c.cell), !c.down
+		n := len(nm.calls())
+		if err := h.rankRadios(context.Background(), h.mode()); err != nil || !slices.Equal(nm.calls()[n:], c.want) {
+			t.Errorf("%s: %v, ran %v", name, err, nm.calls()[n:])
+		}
+	}
+	h, nm := radioDaemon(t)
+	nm.routes = radioRoutes(7, 300)
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); h.radioWatch(ctx) }()
+	eventually(t, "the watch ranking", func() bool { return slices.Contains(nm.calls(), "nmcli device modify air ipv4.route-metric 200") })
+	stop()
+	<-done
+}
+
+// A modem is told by its role whatever its control port is; one whose traffic goes by another device
+// is told so, and one that is not there is absent, its network device listed or not.
+func TestTheModemIsTold(t *testing.T) {
+	t.Parallel()
+	h, nm := radioDaemon(t)
+	state := func() string { return h.uplinksNow(context.Background()).Uplinks[2].State }
+	if got := state(); got != uplinkOnline {
+		t.Errorf("connected: %s", got)
+	}
+	nm.modem["cdc-wdm0"] = "qmimux0"
+	if got := state(); got != uplinkUnnamed {
+		t.Errorf("by another device: %s", got)
+	}
+	// It is the way out, metered, steered and ranked all the same.
+	nm.metered = "cdc-wdm0"
+	nm.routes = `[{"dst":"default","gateway":"192.0.2.1","dev":"qmimux0","metric":7}]`
+	if u := h.uplinksNow(context.Background()); u.Active != "cell" || !u.Metered {
+		t.Errorf("in use by another device: %+v", u)
+	}
+	if link, _, err := h.resolverLink(context.Background()); err != nil || link != "qmimux0" {
+		t.Errorf("the resolver's link: %q, %v", link, err)
+	}
+	// NetworkManager silent, the way out is still found.
+	nm.routes, nm.fail = radioRoutes(200, 300), "nmcli -t -f GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.METERED,GENERAL.IP4-CONNECTIVITY,GENERAL.IP-IFACE,IP4.ADDRESS device show"
+	if link, _, err := h.resolverLink(context.Background()); err != nil || link != "wan" {
+		t.Errorf("the resolver's link without NetworkManager: %q, %v", link, err)
+	}
+	nm.routes, nm.fail = `[{"dst":"default","gateway":"192.0.2.1","dev":"qmimux0","metric":7}]`, ""
+	// Its link is never the primary's.
+	if p := h.primaryLink([]ipRoute{{ipHop: ipHop{Dev: "qmimux0"}}}, nil); p != "" {
+		t.Errorf("the modem's link taken for the primary's: %q", p)
+	}
+	// Forced, it is the link whose servers are asked at every look, with its route or without.
+	h.uplinkMode.Store(&kairos.UplinkMode{Mode: "force", Role: "cell"})
+	for _, routes := range []string{"[]", nm.routes} {
+		nm.routes = routes
+		for range 20 {
+			if link, _, err := h.resolverLink(context.Background()); err != nil || link != "qmimux0" {
+				t.Fatalf("forced, routes %s: the resolver's link %q, %v", routes, link, err)
+			}
+		}
+	}
+	h.uplinkMode.Store(&kairos.UplinkMode{Mode: "auto"})
+	if err := h.rankRadios(context.Background(), h.mode()); err != nil || !slices.Contains(nm.calls(), "nmcli device modify cdc-wdm0 ipv4.route-metric 300") {
+		t.Errorf("not ranked: %v, %v", err, nm.calls())
+	}
+	nm.routes = radioRoutes(200, 300)
+	nm.nics, nm.modem["cdc-wdm1"], nm.up["cdc-wdm0"], nm.up["cdc-wdm1"] = append(nm.nics, "cdc-wdm1"), "cell", false, true
+	if got := state(); got != uplinkOnline {
+		t.Errorf("the second of two connected: %s", got)
+	}
+	// Two connected are both ranked, and ways out.
+	nm.up["cdc-wdm0"] = true
+	nm.routes = `[{"dst":"default","gateway":"192.0.2.1","dev":"qmimux0","metric":7},{"dst":"default","gateway":"192.0.2.1","dev":"cell","metric":8}]`
+	n := len(nm.calls())
+	if err := h.rankRadios(context.Background(), h.mode()); err != nil || !slices.Equal(nm.calls()[n:], []string{"nmcli device modify cdc-wdm0 ipv4.route-metric 300", "nmcli device modify cdc-wdm1 ipv4.route-metric 300"}) {
+		t.Errorf("two modems: %v, ran %v", err, nm.calls()[n:])
+	}
+	nm.metered = "cdc-wdm1"
+	if u := h.uplinksNow(context.Background()); u.Active != "cell" || !u.Metered {
+		t.Errorf("two modems, one metered: in use %q, metered %t", u.Active, u.Metered)
+	}
+	h.uplinkMode.Store(&kairos.UplinkMode{Mode: "force", Role: "cell"})
+	nm.routes = `[{"dst":"default","gateway":"192.0.2.1","dev":"qmimux0","metric":300}]`
+	if link, _, err := h.resolverLink(context.Background()); err != nil || link != "qmimux0" {
+		t.Errorf("two modems, forced: the resolver's link %q, %v", link, err)
+	}
+	h.uplinkMode.Store(&kairos.UplinkMode{Mode: "auto"})
+	nm.routes = radioRoutes(200, 300)
+	nm.nics, nm.modem, nm.up["cell"] = []string{"wan", "air", "cell"}, nil, true
+	if got := state(); got != uplinkAbsent {
+		t.Errorf("no modem: %s", got)
+	}
+}
+
+func TestNetBootRendersTheRadiosRanks(t *testing.T) {
+	t.Parallel()
+	h, _ := radioDaemon(t)
+	dir, host := t.TempDir(), h.R.Spec.Host
+	file := filepath.Join(dir, "91-notes-radios.conf")
+	for _, c := range []struct {
+		m             kairos.UplinkMode
+		changed, kept bool
+	}{
+		{kairos.UplinkMode{Mode: "auto"}, false, false}, {kairos.UplinkMode{Mode: "prefer", Role: "air"}, true, true},
+		{kairos.UplinkMode{Mode: "prefer", Role: "air"}, false, true}, {kairos.UplinkMode{Mode: "auto"}, true, false},
+	} {
+		if changed, err := renderRadioRanks(dir, "notes", host, c.m); err != nil || changed != c.changed || fileExists(file) != c.kept {
+			t.Errorf("%s: changed %t, file %t (%v)", c.m, changed, fileExists(file), err)
+		}
 	}
 }

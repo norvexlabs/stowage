@@ -1163,7 +1163,8 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   declared, the primary last when it is none of them (`(last resort)`), with its state — `online`
   (it reaches the check), `no-internet` (up, but it does not), `up` (the last resort, which is not
   checked), `connecting`, `down` (no cable or no address), `off` (another is forced), `absent` (no
-  NIC is named so) —, whether it is metered, and its addresses; then the one in use. The IPv4
+  NIC is named so, or no radio is there), `unnamed` (a modem is connected by a device that is not its role's: see
+  below) —, whether it is metered, and its addresses; then the one in use. The IPv4
   default routes' metrics rank them: 100, 200, … by position, 20000 more for one that does not
   reach the check, 30000 for the last resort; an uplink's own subnet ranks with it, so two on the
   same network do not take each other's traffic. NetworkManager checks its uplinks every 30 s; the
@@ -1183,7 +1184,7 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
     them), and `prefer` and `force` are refused, until `network set` gives it one.
   - `uplinks auto` (the default) follows the order; `uplinks prefer ROLE` puts ROLE first while it
     reaches the check (metric 50), then the others; `uplinks force ROLE` uses ROLE alone, **even
-    while it reaches nothing**, until `uplinks auto` or `prefer`: every other uplink is
+    while it reaches nothing**, until `uplinks auto` or `prefer`: every other wired uplink is
     disconnected, and a default route to nowhere (metric 25000) keeps traffic off the primary, whose
     address stays and answers on its own link. Force an uplink only with another way in: a client
     beyond the primary's link no longer gets an answer through it. ROLE is one of the order (400
@@ -1209,6 +1210,40 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
     networks keep the primary's MTU, whichever uplink is in use.
   - The daemon's API: `GET /v1/uplinks`; `POST /v1/uplinks` with `{"mode": "auto"|"prefer"|"force",
     "role": …}` (both sockets); 409 on a release without `host.uplinks`.
+- **A radio among the uplinks** (`kind: wifi`, the machine's Wi-Fi as a client; `kind: wwan`, its
+  cellular modem). Install the machine over a cable, which may go once the stack's service has
+  connected the radio: the VM then boots and runs by the radio, and the primary comes back with its
+  cable. Its driver is `host.modules`' to load only when the kernel does not find it by itself, and its firmware
+  `linux-firmware`'s, which the bundle has.
+  - The service `host.uplinks.app` names drives NetworkManager over the system bus, so it holds the
+    networks and their secrets, and stores them: what it adds in memory (`save no`,
+    `AddConnection2` with the flag `in-memory`) goes with a reboot, as does what it saves, `/etc`
+    being the image's, so it adds its connections again at each start. A Wi-Fi one names the role's
+    interface (`interface-name`), a modem's none (NetworkManager knows a modem by its control port,
+    such as `cdc-wdm0`). Give each `ipv6.method=disabled`: an uplink carries IPv4 alone, and an IPv6 route by a
+    radio is ranked by no mode.
+  - The bus refuses a uid the host has no user of: the OS bundle makes the user `stowage-radio` with
+    the one declared. Polkit lets it add, change, delete, connect and disconnect connections, scan,
+    and turn the radios on and off, and refuses it NetworkManager's other actions (its
+    configuration, the host's name, all networking off). It cannot take the primary or any NIC that is no uplink,
+    which NetworkManager is told to leave alone, whatever is asked of it. It can change or delete the
+    connection of a wired uplink too, until the next boot: give the service no more than the radios' job.
+  - A radio's rank is the order's and the mode's, whatever metric its connection has: the daemon puts
+    it back within seconds. `force` of another uplink leaves a radio connected, behind the default
+    route to nowhere (metric 26000 and more), so the service may scan and connect meanwhile; `uplinks` shows it `off`.
+  - Nothing is open on a radio unless something names it: SSH open to every source, the front and the
+    routes without `interfaces` leave it out. `front.interfaces` or a route's `interfaces` naming the
+    role opens them there; SSH is open there to the sources `--ssh-allow` or `ssh-allow set`
+    gave, which are accepted on every interface (`ssh-allow` shows the image's rule as every source).
+  - A machine has one radio of each kind: of two, the first found takes the role's name; a second Wi-Fi
+    stays unused, and a second modem, if the service connects it, is ranked and closed as the first. A modem is the role's when its traffic goes by the network device the kernel gives it
+    (QMI and MBIM do, without multiplexing); one that dials (`ppp0`), multiplexes (`qmimux0`) or is a PCIe one speaking QMI (`mhi_hwip0`) is
+    shown `unnamed`: it is ranked and metered as the role, closed as it is, but the firewall masquerades nothing by it and
+    opens nothing there. With a `wwan` role, what names no interface is closed on every link a modem may
+    make, `ppp*` and `ww*` among them, a VPN's too; `lint` refuses a NIC or tun role of such a name there.
+  - A boot waits for no radio: 15 s after networkd, with no cable in any wired NIC, the stack starts,
+    and its service connects the radio then. With a cable in that gives no address, the boot waits
+    systemd's 2 minutes.
 - **A VPN the stack runs on the VM's only NIC** (Tailscale, for one): no `uplinks` are needed. Declare
   the NIC and the VPN's device, and forward one to the other: `interfaces: { wan: { primary: true,
   reason: … }, ts: { kind: tun, device: tailscale0, forward: [wan], reason: … } }`. What the VPN's

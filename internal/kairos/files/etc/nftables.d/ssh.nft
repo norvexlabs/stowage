@@ -1,2 +1,3 @@
 # SSH, open to all: `vm create --ssh-allow` (at each boot) and `ssh-allow set` replace this file with their sources.
-tcp dport 22 accept
+{{with .RadioLinks}}# A radio (host.interfaces) is none of the "all": its network is whichever it joined. Sources given are accepted on every interface.
+iifname != { {{- range $i, $r := .}}{{if $i}},{{end}} "{{$r}}"{{end}} } {{end}}tcp dport 22 accept

@@ -40,7 +40,7 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
     `/run/dbus/system_bus_socket` or `/var/run/dbus/system_bus_socket`, or a directory holding it
     (`/run/dbus`, `/var/run/dbus`, `/run`, `/var/run`, `/`; a service mounting the Docker socket
     too is warned once, as the engine's) (`as root the service drives systemd and every service on the
-    bus, so holds the host; under another user, polkit and the bus policy decide what it may do`);
+    bus, so holds the host; under another user, polkit and the bus policy decide what it may do`; not the service `host.uplinks.app` names, which must mount it);
     a service extending another takes its `privileged`, `pid` and `cap_add` too;
   - where Stowage adds a front (the project has one, with a `docker` or `kairos` shape), services
     whose `logging:` differ, one at least setting it, are warned (`services log differently (api:

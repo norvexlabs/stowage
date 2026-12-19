@@ -1531,6 +1531,20 @@ func TestAHeldServiceTheHoldsWouldNotJudgeIsRefused(t *testing.T) {
 	if err := in.heldNetworks(context.Background(), bad, env); err != nil {
 		t.Errorf("not consented: %v", err)
 	}
+	// The VM holds a front that names no interface off its radios.
+	vm := *in
+	r, s := *in.R, *in.R.Spec
+	s.Front.Interfaces, s.Host = nil, &spec.Host{Interfaces: map[string]spec.HostInterface{"air": {Kind: spec.InterfaceWiFi}}}
+	r.Spec, vm.R, vm.O.Firewall = &s, &r, t.TempDir()
+	external := model("", `"default": {"external": true, "name": "shared"}`)
+	vm.O.Docker = netDocker{"shared": "macvlan|{}"}
+	if err := vm.heldNetworks(context.Background(), external, env); err == nil || !strings.Contains(err.Error(), "the front (stowage-front)") {
+		t.Errorf("a radio, the front on an external macvlan network: %v", err)
+	}
+	s.Host = nil
+	if err := vm.heldNetworks(context.Background(), external, env); err != nil {
+		t.Errorf("no radio: %v", err)
+	}
 	if err := in.writeGateway(gatewayRecord{Digest: dirDigest(in.gatewayDir()), Dir: in.gatewayDir()}); err != nil {
 		t.Fatal(err)
 	}

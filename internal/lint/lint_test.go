@@ -745,7 +745,7 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"interface named as a USB network link", []edit{{sp, "    vpn0: { kind: tun", "    usb0: { kind: tun"}}, nil, "host.interfaces.usb0: a name the kernel, udev or Docker gives"},
 		{"a tun device a modem's", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: tun, device: rmnet0,"}}, nil, `host.interfaces.vpn0.device: "rmnet0" is a name the kernel, udev or Docker gives (rmnet<n>)`},
 		{"a tun device a modem's multiplexed link", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: tun, device: mbimmux0.1,"}}, nil, `host.interfaces.vpn0.device: "mbimmux0.1" is a name the kernel, udev or Docker gives (mbimmux<n>)`},
-		{"interface kind", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: wifi,"}}, nil, `host.interfaces.vpn0.kind: "wifi": nic (the default) or tun`},
+		{"interface kind", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: bond,"}}, nil, `host.interfaces.vpn0.kind: "bond": nic (the default), tun, wifi or wwan`},
 		{"no primary interface", []edit{{sp, "    uplink: { primary: true, ", "    uplink: { "}}, nil, "host.interfaces: 0 NICs are primary"},
 		{"a primary tun", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: tun, primary: true,"}}, nil, "host.interfaces.vpn0.primary: a tun device a service opens is not the default route's"},
 		{"an optional primary", []edit{{sp, "    uplink: { primary: true, ", "    uplink: { primary: true, optional: true, "}}, nil, "host.interfaces.uplink.optional: the primary NIC, the default route's, is every machine's"},
@@ -3737,6 +3737,92 @@ func TestUplinksDeclared(t *testing.T) {
 		})
 		if errs := errorsOf(res); len(errs) > 0 || got != warned {
 			t.Errorf("%s: warned %t, want %t; %v", name, got, warned, errs)
+		}
+	}
+}
+
+// A radio is an uplink beside a wired primary, given its network by one service of the stack, on the
+// host's system bus under the uid declared: every way around it is refused, and that service is not
+// warned of the bus.
+func TestRadios(t *testing.T) {
+	t.Parallel()
+	const nic, air, cell = "    lan: { primary: true, reason: r }\n", "    air: { kind: wifi, reason: r }\n", "    cell: { kind: wwan, reason: r }\n"
+	const app, order = "    app: { service: web, uid: 10001 }\n", "    order: [air]\n"
+	const user, bus = "    user: \"10001:10001\"\n", "    volumes: [\"/run/dbus/system_bus_socket:/run/dbus/system_bus_socket\"]\n"
+	for name, c := range map[string]struct{ nics, uplinks, compose, want string }{
+		"clean":                  {nic + air, order + app, user + bus, ""},
+		"both radios":            {nic + air + cell, "    order: [lan, air, cell]\n" + app, user + bus, ""},
+		"a uid alone":            {nic + air, order + app, "    user: 10001\n" + bus, ""},
+		"no app":                 {nic + air, order, user + bus, "host.uplinks.app: is missing: air is a radio"},
+		"an app without a radio": {nic + "    wan: { reason: r }\n", "    order: [wan]\n" + app, user + bus, "host.uplinks.app: no interface is a radio"},
+		"no such service":        {nic + air, order + "    app: { service: none, uid: 10001 }\n", user + bus, `host.uplinks.app.service: "none" is not a service`},
+		"the lowest uid":         {nic + air, order + "    app: { service: web, uid: 10000 }\n", "    user: \"10000\"\n" + bus, ""},
+		"a uid below":            {nic + air, order + "    app: { service: web, uid: 9999 }\n", "    user: \"9999\"\n" + bus, "host.uplinks.app.uid: 9999: 10000 to 59999"},
+		"the highest uid":        {nic + air, order + "    app: { service: web, uid: 59999 }\n", "    user: \"59999\"\n" + bus, ""},
+		"a uid above":            {nic + air, order + "    app: { service: web, uid: 60000 }\n", "    user: \"60000\"\n" + bus, "host.uplinks.app.uid: 60000: 10000 to 59999"},
+		"root":                   {nic + air, order + app, bus, `host.uplinks.app.uid: 10001 is not the user web runs as (its user: in the compose file is "")`},
+		"another user":           {nic + air, order + app, "    user: \"100010\"\n" + bus, "host.uplinks.app.uid: 10001 is not the user web runs as"},
+		"no bus":                 {nic + air, order + app, user, "host.uplinks.app.service: web does not mount the host's system bus"},
+		"a radio no uplink":      {nic + air + "    wan: { reason: r }\n", "    order: [wan]\n" + app, user + bus, "host.interfaces.air.kind: wifi: a radio is an uplink: list air in host.uplinks.order"},
+		"a modem link's name":    {"    pppoe: { primary: true, reason: r }\n" + cell, "    order: [cell]\n" + app, user + bus, "host.interfaces.pppoe: pppoe is a name a modem's link may have (ppp*)"},
+		"a tun device's":         {nic + cell + "    ts: { kind: tun, device: pppvpn, reason: r }\n", "    order: [cell]\n" + app, user + bus, "host.interfaces.ts: pppvpn is a name a modem's link may have"},
+		"that name without one":  {"    pppoe: { primary: true, reason: r }\n" + air, order + app, user + bus, ""},
+		"two of a kind":          {nic + air + "    sky: { kind: wifi, reason: r }\n", "    order: [air, sky]\n" + app, user + bus, "host.interfaces.sky.kind: air is the wifi radio"},
+		"a primary radio":        {nic + "    air: { kind: wifi, primary: true, reason: r }\n", order + app, user + bus, "host.interfaces.air.primary: a radio is not"},
+		"an optional radio":      {nic + "    air: { kind: wifi, optional: true, reason: r }\n", order + app, user + bus, "host.interfaces.air.optional: a NIC's"},
+		"a radio's device":       {nic + "    air: { kind: wifi, device: wlp3s0, reason: r }\n", order + app, user + bus, "host.interfaces.air.device: a tun role's"},
+		"a radio's MTU":          {nic + "    air: { kind: wifi, mtu: 1400, reason: r }\n", order + app, user + bus, "host.interfaces.air.mtu: networkd's"},
+		"a radio's ethtool":      {nic + "    air: { kind: wifi, ethtool: { eee: off }, reason: r }\n", order + app, user + bus, "host.interfaces.air.ethtool: a wired NIC's"},
+		"a radio beside no NIC":  {air, order + app, user + bus, "host.interfaces: a radio beside no NIC"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := testutil.CopyExample(t, "minimal")
+			sp := filepath.Join(root, specFile)
+			raw, err := os.ReadFile(sp)
+			if err == nil {
+				err = os.WriteFile(sp, append(raw, "\nhost:\n  interfaces:\n"+c.nics+"  uplinks:\n"+c.uplinks...), 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			testutil.Edit(t, root, composeFile, "  web:\n", "  web:\n"+c.compose)
+			res := run(t, root)
+			errs := errorsOf(res)
+			if c.want == "" {
+				if len(errs) > 0 || slices.ContainsFunc(res.Findings, func(f Finding) bool { return strings.Contains(f.String(), "system bus") }) {
+					t.Errorf("%v", res.Findings)
+				}
+			} else if !slices.ContainsFunc(errs, func(e string) bool { return strings.Contains(e, c.want) }) {
+				t.Errorf("no %q in %q", c.want, errs)
+			}
+		})
+	}
+}
+
+// With a radio the VM holds the front's ports off it, so the front's network is one the hold judges, as with
+// front.interfaces; without one, any is left to the project.
+func TestARadioHoldsTheFrontsNetwork(t *testing.T) {
+	t.Parallel()
+	for nics, want := range map[string]bool{
+		"    lan: { primary: true, reason: r }\n    air: { kind: wifi, reason: r }\n  uplinks: { order: [air], app: { service: web, uid: 10001 } }\n": true,
+		"    lan: { primary: true, reason: r }\n    air: { reason: r }\n  uplinks: { order: [air] }\n":                                                false,
+	} {
+		root := testutil.CopyExample(t, "minimal")
+		for file, add := range map[string]string{specFile: "\nhost:\n  interfaces:\n" + nics, composeFile: "\nnetworks:\n  default: { driver: macvlan }\n"} {
+			raw, err := os.ReadFile(filepath.Join(root, file))
+			if err == nil {
+				err = os.WriteFile(filepath.Join(root, file), append(raw, add...), 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		errs := errorsOf(run(t, root))
+		if got := slices.ContainsFunc(errs, func(e string) bool {
+			return strings.Contains(e, "the front is on it while host.interfaces.air holds its ports")
+		}); got != want {
+			t.Errorf("a radio %t: refused %t: %q", want, got, errs)
 		}
 	}
 }

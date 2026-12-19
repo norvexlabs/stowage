@@ -90,7 +90,7 @@ with `tune` and neither a `docker` nor a `kairos` shape.
   is then not confined. Its `host.sysctls` are settings like the profile's (`sysctl <key>`, its
   reason as the why): judged exactly, written by `--apply` into `60-stowage-net.conf` after the
   profile's and applied, put back by `--revert`, written by the VM's boot. On the VM, a project of more than one
-  NIC role (`host.interfaces`, `kind: nic`, an optional one included) adds two such settings,
+  NIC role (`host.interfaces`, `kind: nic` or `wifi`, an optional one included) adds two such settings,
   `net.ipv4.conf.all.arp_ignore = 1` and `net.ipv4.conf.all.arp_announce = 2` (each NIC answers ARP
   for its own addresses alone, so a client on an L2 two roles share caches each address with its
   own NIC's MAC; the kernel takes the larger of `all`'s and a NIC's value, so they cover every

@@ -32,8 +32,12 @@ import (
 //	GET  /v1/uplinks   {mode, role, active, metered, uplinks, backup_waits}
 //	POST /v1/uplinks   {mode, role}: auto, prefer or force
 
-// nmRunDir is NetworkManager's directory of profiles kept until the reboot.
-const nmRunDir = "/run/NetworkManager/system-connections"
+// nmRunDir is NetworkManager's directory of profiles kept until the reboot, and nmRunConfDir that of
+// its configuration, whose files take the place of the image's of the same name.
+const (
+	nmRunDir     = "/run/NetworkManager/system-connections"
+	nmRunConfDir = "/run/NetworkManager/conf.d"
+)
 
 // UplinksFile is the record of the uplinks' mode in the VM's install dir dir; absent, it is auto.
 func UplinksFile(dir string) string { return filepath.Join(dir, "uplinks.yaml") }
@@ -67,6 +71,10 @@ const (
 	uplinkDown       = "down"   // no cable, or no address
 	uplinkOff        = "off"    // another is forced
 	uplinkAbsent     = "absent" // no NIC is named so
+	// uplinkUnnamed is a modem connected whose traffic goes by a device that is not its role's: it is
+	// ranked and told metered as any, and the firewall masquerades nothing by it, nor opens the
+	// ports of a role it names.
+	uplinkUnnamed = "unnamed"
 )
 
 // Uplink is one way out of the VM.
@@ -146,12 +154,12 @@ func uplinkProfileFile(dir, name, role string) string {
 	return filepath.Join(dir, kairos.UplinkProfile(name, role)+".nmconnection")
 }
 
-// uplinksChanged are the uplinks NetworkManager configures whose profile in dir is not the one mode
-// m gives, sorted.
+// uplinksChanged are the wired uplinks NetworkManager configures whose profile in dir is not the one
+// mode m gives, sorted.
 func uplinksChanged(dir, name string, host *spec.Host, m kairos.UplinkMode) []string {
 	want := kairos.ModeProfiles(name, host, m)
 	var out []string
-	for _, role := range (kairos.Params{Interfaces: host.Interfaces, Uplinks: host.Uplinks}).ManagedUplinks() {
+	for _, role := range (kairos.Params{Interfaces: host.Interfaces, Uplinks: host.Uplinks}).WiredUplinks() {
 		if got, _ := os.ReadFile(uplinkProfileFile(dir, name, role)); !bytes.Equal(got, want[role]) {
 			out = append(out, role)
 		}
@@ -181,6 +189,29 @@ func renderUplinkProfiles(dir, name string, host *spec.Host, m kairos.UplinkMode
 		errs = append(errs, writePrivate(file, want[role]))
 	}
 	return errors.Join(errs...)
+}
+
+// renderRadioRanks writes into dir the radios' ranks under mode m, or removes them where they are the
+// image's, and reports whether it changed them.
+func renderRadioRanks(dir, name string, host *spec.Host, m kairos.UplinkMode) (bool, error) {
+	if host == nil || host.Uplinks == nil {
+		return false, nil
+	}
+	want := kairos.RadioRanks(name, host, m)
+	if bytes.Equal(want, kairos.RadioRanks(name, host, kairos.UplinkMode{Mode: kairos.UplinksAuto})) {
+		want = nil
+	}
+	file := filepath.Join(dir, kairos.RadioRankConf(name))
+	if got, err := os.ReadFile(file); bytes.Equal(got, want) && (err == nil) == (want != nil) {
+		return false, nil
+	}
+	if want == nil {
+		return true, os.Remove(file)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false, err
+	}
+	return true, writeAtomic(file, bytes.NewReader(want), 0o644, nil)
 }
 
 // uplinksResume reads the mode recorded, as the daemon starts, and gives NetworkManager its profiles
@@ -251,6 +282,10 @@ func (h *Hostd) applyUplinkMode(m kairos.UplinkMode) error {
 // uplink up takes its metric in place; one m keeps out of use is disconnected, and one back in use
 // connects, at once or when its cable is in.
 func (h *Hostd) applyProfiles(ctx context.Context, m kairos.UplinkMode) error {
+	return errors.Join(h.applyRadios(ctx, m), h.applyWired(ctx, m))
+}
+
+func (h *Hostd) applyWired(ctx context.Context, m kairos.UplinkMode) error {
 	name, host, dir := h.R.Spec.Name, h.R.Spec.Host, cmp.Or(h.RunNM, nmRunDir)
 	changed := uplinksChanged(dir, name, host, m)
 	if len(changed) == 0 {
@@ -291,10 +326,121 @@ func (h *Hostd) applyProfiles(ctx context.Context, m kairos.UplinkMode) error {
 	return nil
 }
 
+// applyRadios gives NetworkManager the radios' ranks under m, for the connections to come, and ranks
+// those that are up.
+func (h *Hostd) applyRadios(ctx context.Context, m kairos.UplinkMode) error {
+	host := h.R.Spec.Host
+	if len(host.Radios()) == 0 {
+		return nil
+	}
+	changed, err := renderRadioRanks(cmp.Or(h.RunNMConf, nmRunConfDir), h.R.Spec.Name, host, m)
+	if err != nil {
+		return err
+	}
+	if changed {
+		if _, err := h.Host.Run(ctx, Cmd{Args: []string{"nmcli", "general", "reload", "conf"}}); err != nil {
+			return fmt.Errorf("nmcli general reload conf: %w", err)
+		}
+	}
+	return h.rankRadios(ctx, m)
+}
+
+// rankRadios gives the default route of each radio that is up its rank under m: NetworkManager reads
+// the configuration's as it connects one alone, and a metric of the app's own profile comes before
+// it. It changes the connection in place, never the profile. One that goes meanwhile is no error.
+func (h *Hostd) rankRadios(ctx context.Context, m kairos.UplinkMode) error {
+	routes, err := h.defaultRoutes(ctx, "-4")
+	if err != nil {
+		return err
+	}
+	host := h.R.Spec.Host
+	var links map[string]nmLink
+	if h.hasModem() { // its traffic's device is NetworkManager's to tell
+		if links, err = h.nmLinks(ctx); err != nil {
+			return err
+		}
+	}
+	unranked := func(dev string, want int) bool {
+		return slices.ContainsFunc(routes, func(r ipRoute) bool { return r.Dev == dev && !kairos.Ranks(r.Metric, want) })
+	}
+	var errs []error
+	for _, role := range host.Radios() {
+		want := m.RadioMetric(host, role)
+		if links == nil {
+			if !unranked(role, want) {
+				continue
+			}
+			if links, err = h.nmLinks(ctx); err != nil {
+				return err
+			}
+		}
+		for _, l := range connected(links, role, host.Interfaces[role]) {
+			if !unranked(l.device(role), want) {
+				continue
+			}
+			_, err := h.Host.Run(ctx, Cmd{Args: []string{"nmcli", "device", "modify", l.dev, "ipv4.route-metric", strconv.Itoa(want)}})
+			if err == nil {
+				continue
+			}
+			if now, left := h.nmLinks(ctx); left != nil || now[l.dev].num == 100 {
+				errs = append(errs, fmt.Errorf("nmcli device modify %s: %w", l.dev, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// connected are the links of the radio role i that are up: every modem's, as NetworkManager connects
+// any the app asks it to.
+func connected(links map[string]nmLink, role string, i spec.HostInterface) []nmLink {
+	var out []nmLink
+	for _, name := range slices.Sorted(maps.Keys(links)) {
+		if l := links[name]; l.num == 100 && name == l.dev && (l.gsm && i.Kind == spec.InterfaceWWAN || name == role && !l.gsm) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// radioWatch keeps the radios at their ranks: the app that connects one may give its profile a metric.
+// An error is logged once while it stays. It leaves a look to the next while the mode changes.
+func (h *Hostd) radioWatch(ctx context.Context) {
+	if !h.hasUplinks() || len(h.R.Spec.Host.Radios()) == 0 {
+		return
+	}
+	logged := ""
+	for {
+		if h.netMu.TryLock() {
+			err := h.rankRadios(ctx, h.mode())
+			h.netMu.Unlock()
+			if ctx.Err() != nil {
+				return
+			}
+			switch {
+			case err == nil:
+				logged = ""
+			case err.Error() != logged:
+				logged = err.Error()
+				h.O.logf("the radios may not be ranked as host.uplinks.order has them: %v", err)
+			}
+		}
+		t := time.NewTimer(resolverEvery * h.unit())
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
+}
+
 // nmLink is a NIC as NetworkManager tells it.
 type nmLink struct {
-	num       int // its device state
-	reach     int // what it reaches: 4 is the check
+	dev       string // its name there: a modem's is its control port
+	gsm       bool   // a modem
+	iface     string // the device its traffic goes by, once connected
+	num       int    // its device state
+	reach     int    // what it reaches: 4 is the check
 	metered   bool
 	addresses []string
 }
@@ -313,13 +459,48 @@ func (l nmLink) state() string {
 	return uplinkDown
 }
 
-// nmLinks are the NICs NetworkManager knows, by name.
+// device is the device the traffic of l, role's, goes by: a connected modem's is the one
+// NetworkManager tells, any other's is named after its role.
+func (l nmLink) device(role string) string {
+	if l.gsm && l.num == 100 && l.iface != "" {
+		return l.iface
+	}
+	return role
+}
+
+// hasModem reports whether one of the uplinks is a modem.
+func (h *Hostd) hasModem() bool {
+	host := h.R.Spec.Host
+	return slices.ContainsFunc(host.Radios(), func(role string) bool { return host.Interfaces[role].Kind == spec.InterfaceWWAN })
+}
+
+// nmLinks are the NICs NetworkManager knows, by name; the modem's, by its role too: the one
+// connected, else the first.
 func (h *Hostd) nmLinks(ctx context.Context) (map[string]nmLink, error) {
-	out, err := h.Host.Run(ctx, Cmd{Args: []string{"nmcli", "-t", "-f", "GENERAL.DEVICE,GENERAL.STATE,GENERAL.METERED,GENERAL.IP4-CONNECTIVITY,IP4.ADDRESS", "device", "show"}})
+	out, err := h.Host.Run(ctx, Cmd{Args: []string{"nmcli", "-t", "-f", "GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.METERED,GENERAL.IP4-CONNECTIVITY,GENERAL.IP-IFACE,IP4.ADDRESS", "device", "show"}})
 	if err != nil {
 		return nil, fmt.Errorf("nmcli device show: %w", err)
 	}
-	return parseNMLinks(string(out)), nil
+	links := parseNMLinks(string(out))
+	for _, role := range h.R.Spec.Host.Radios() {
+		if h.R.Spec.Host.Interfaces[role].Kind != spec.InterfaceWWAN {
+			continue
+		}
+		delete(links, role) // its network device, if NetworkManager lists it beside the modem
+		metered := false
+		for _, dev := range slices.Sorted(maps.Keys(links)) {
+			l := links[dev]
+			if have, ok := links[role]; l.gsm && (!ok || have.num != 100 && l.num == 100) {
+				links[role] = l
+			}
+			metered = metered || l.gsm && l.num == 100 && l.metered
+		}
+		if l, ok := links[role]; ok {
+			l.metered = l.metered || metered // whichever of several the traffic goes by
+			links[role] = l
+		}
+	}
+	return links, nil
 }
 
 // parseNMLinks reads `nmcli -t device show`: a KEY:value a line, a NIC's lines from its
@@ -334,7 +515,7 @@ func parseNMLinks(out string) map[string]nmLink {
 		}
 		if key == "GENERAL.DEVICE" {
 			dev = v
-			links[dev] = nmLink{}
+			links[dev] = nmLink{dev: v}
 			continue
 		}
 		l, ok := links[dev]
@@ -345,6 +526,10 @@ func parseNMLinks(out string) map[string]nmLink {
 		switch {
 		case key == "GENERAL.STATE":
 			l.num, _ = strconv.Atoi(word)
+		case key == "GENERAL.TYPE":
+			l.gsm = v == "gsm" // whatever it speaks: its "modem" is a type of the configuration's alone
+		case key == "GENERAL.IP-IFACE":
+			l.iface = v
 		case key == "GENERAL.METERED":
 			l.metered = word == "yes"
 		case key == "GENERAL.IP4-CONNECTIVITY":
@@ -371,7 +556,7 @@ func (h *Hostd) uplinksNow(ctx context.Context) Uplinks {
 	}
 	host := h.R.Spec.Host
 	primary := h.primaryLink(routes, ls)
-	dev := h.waysOut(primary)
+	dev := h.waysOut(primary, nm)
 	for _, role := range host.Uplinks.Order {
 		if role == host.PrimaryUplink() {
 			u.Uplinks = append(u.Uplinks, h.primaryUplink(role, primary, routes, ls))
@@ -384,6 +569,8 @@ func (h *Hostd) uplinksNow(ctx context.Context) Uplinks {
 			up.State = uplinkOff
 		case !there:
 			up.State = uplinkAbsent
+		case l.gsm && l.num == 100 && l.iface != role:
+			up.State = uplinkUnnamed
 		}
 		u.Uplinks = append(u.Uplinks, up)
 	}
@@ -405,13 +592,20 @@ func (h *Hostd) lastResortRole(link string) string {
 	return cmp.Or(role, link, "primary")
 }
 
-// waysOut are the roles of the uplinks and of the primary, on the link primary, by their links.
-func (h *Hostd) waysOut(primary string) map[string]string {
+// waysOut are the roles of the uplinks and of the primary, on the link primary, by their links; nm
+// tells a modem's.
+func (h *Hostd) waysOut(primary string, nm map[string]nmLink) map[string]string {
 	host := h.R.Spec.Host
 	dev := map[string]string{}
 	for _, role := range host.Uplinks.Order {
 		if role != host.PrimaryUplink() {
-			dev[role] = role
+			up := connected(nm, role, host.Interfaces[role])
+			for _, l := range up {
+				dev[l.device(role)] = role
+			}
+			if len(up) == 0 {
+				dev[role] = role
+			}
 		}
 	}
 	role := cmp.Or(host.PrimaryUplink(), h.lastResortRole(primary))
@@ -481,12 +675,19 @@ func (h *Hostd) resolverLink(ctx context.Context) (string, map[string]string, er
 	if err != nil {
 		return "", nil, err
 	}
-	dev := h.waysOut(h.primaryLink(routes, ls))
+	var nm map[string]nmLink
+	if h.hasModem() {
+		nm, _ = h.nmLinks(ctx) // unread, a modem's link is its role's
+	}
+	dev := h.waysOut(h.primaryLink(routes, ls), nm)
 	if m := h.mode(); m.Mode == kairos.UplinksForce {
-		for link, role := range dev {
-			if role == m.Role {
-				return link, dev, nil
-			}
+		forced := maps.Clone(dev)
+		maps.DeleteFunc(forced, func(_, role string) bool { return role != m.Role })
+		if link := linkInUse(routes, forced); link != "" {
+			return link, dev, nil
+		}
+		if links := slices.Sorted(maps.Keys(forced)); len(links) > 0 {
+			return links[0], dev, nil
 		}
 	}
 	return linkInUse(routes, dev), dev, nil

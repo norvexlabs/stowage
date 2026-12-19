@@ -67,8 +67,8 @@ fi
 # those, the steps they need (NEEDS, the state they leave) and the ones every run needs (the
 # project, its ship and its mirror, the VM, its install, and its destroy unless E2E_KEEP_VM keeps
 # it); a step checks what an earlier one left only when that one ran (ran <id>). Unset, every step.
-STEPS=(docker-k8s kit-vm vm install firewall listen tune retune l4 app-socket mirror-login disk seed audit front kits reset-db backups restore allow sshallow upgrade nic rollback fallback barrier cross network uplinks recovery destroy)
-declare -A NEEDS=([kit-vm]=docker-k8s [kits]=docker-k8s [restore]=backups [upgrade]="retune backups allow" [nic]=upgrade [rollback]=upgrade [fallback]=rollback [barrier]=fallback [cross]=barrier [uplinks]=nic)
+STEPS=(docker-k8s kit-vm vm install firewall listen tune retune l4 app-socket mirror-login disk seed audit front kits reset-db backups restore allow sshallow upgrade nic rollback fallback barrier cross network uplinks radio recovery destroy)
+declare -A NEEDS=([kit-vm]=docker-k8s [kits]=docker-k8s [restore]=backups [upgrade]="retune backups allow" [nic]=upgrade [rollback]=upgrade [fallback]=rollback [barrier]=fallback [cross]=barrier [uplinks]=nic [radio]=uplinks)
 declare -A WANT=() RAN=()
 # want <id>: the step is asked for, with the steps it needs.
 want() {
@@ -1396,28 +1396,6 @@ PY
 	[[ $(way_out) == uplink ]] || { on_vm ip route; fail "the traffic does not leave by the first uplink"; }
 	on_vm nmcli -t -f DEVICE,STATE device >"$WORK/nm.txt" && grep -qx 'edge:connected' "$WORK/nm.txt" && grep -qx 'uplink:unmanaged' "$WORK/nm.txt" ||
 		{ cat "$WORK/nm.txt"; fail "NetworkManager does not have edge alone"; }
-	# The primary unplugged, the boot's wait for the network ends by edge, which networkd's own does not
-	# count: run on the VM by itself, as this host reaches it by the link taken down, which comes back.
-	on_vm sudo tee /run/online.sh >/dev/null <<'SH'
-ip link set uplink down
-sleep 2
-/usr/lib/systemd/systemd-networkd-wait-online --timeout=3; own=$?
-from=$(cut -d. -f1 /proc/uptime)
-systemctl restart systemd-networkd-wait-online.service; rc=$?
-to=$(cut -d. -f1 /proc/uptime)
-ip link set uplink up
-echo "$own $rc $((to - from))" >/run/online.part && mv /run/online.part /run/online.txt
-SH
-	on_vm sudo systemd-run --quiet --collect sh /run/online.sh || fail "running the wait for the network"
-	local own= online= secs= until=$((SECONDS + 240))
-	until on_vm cat /run/online.txt >"$WORK/online.txt" 2>/dev/null; do
-		((SECONDS < until)) || fail "the wait for the network with the primary unplugged tells nothing in 4 minutes"
-		sleep 3
-	done
-	read -r own online secs <"$WORK/online.txt" || true
-	[[ $own == 1 ]] || { cat "$WORK/online.txt"; fail "networkd's own wait ended with the primary unplugged: the check proves nothing"; }
-	[[ $online == 0 && $secs -ge 14 && $secs -le 40 ]] || { cat "$WORK/online.txt"; fail "with the primary unplugged, the boot's wait for the network does not end by edge within 40 s"; }
-	uplinks_are "$both" "the primary plugged in again is not the uplink in use"
 	# Its address is its DHCP's: the override and the attach's static one, of the releases before, set nothing.
 	on_vm ip -4 -o addr show dev edge | lacks -q ' 192\.0\.2\.' || fail "edge keeps the address networkd gave it before it was an uplink"
 	# The containers ask names at the VM's own resolver: one on the stack's bridge reaches it through
@@ -1548,6 +1526,155 @@ SH
 	uplinks_are "$both" "auto does not bring the first uplink back"
 	[[ -z $(on_vm sudo ls /run/NetworkManager/system-connections) ]] && ! on_vm sudo test -e /usr/local/notes/uplinks.yaml || fail "auto leaves a mode's files"
 	kill "$pid" 2>/dev/null || true
+}
+
+# The access point on the VM (its second simulated radio in a namespace of its own, /tmp/ap.sh <radio>):
+# a WPA2 network with a DHCP server, its way out the tunnel device the release forwards out of its uplinks.
+AP_SH=$(cat <<'SH'
+set -e
+radio=$1
+ip netns add ap
+iw phy "$(cat "/sys/class/net/$radio/phy80211/name")" set netns name ap
+ip link add tailscale0 type veth peer name c0 netns ap
+ip addr add 100.64.0.1/24 dev tailscale0
+ip link set tailscale0 up
+ip -n ap addr add 100.64.0.2/24 dev c0
+ip -n ap link set c0 up
+ip -n ap link set lo up
+ip -n ap route add default via 100.64.0.1
+ip -n ap addr add 10.91.0.1/24 dev "$radio"
+ip netns exec ap sysctl -qw net.ipv4.ip_forward=1
+ip netns exec ap nft 'add table ip out; add chain ip out nat { type nat hook postrouting priority srcnat; }; add rule ip out nat oifname c0 masquerade'
+printf 'network={\n ssid="probe"\n mode=2\n frequency=2412\n key_mgmt=WPA-PSK\n proto=RSN\n pairwise=CCMP\n psk="probe-passphrase"\n}\n' >/run/ap.conf
+ip netns exec ap wpa_supplicant -B -D nl80211 -i "$radio" -c /run/ap.conf -P /run/ap.pid
+ip netns exec ap dnsmasq --interface="$radio" --bind-interfaces --port=0 --dhcp-range=10.91.0.10,10.91.0.20,1h --dhcp-leasefile=/run/ap.leases --pid-file=/run/ap-dhcp.pid
+SH
+)
+
+step_radio() {
+	step "a release with a Wi-Fi radio among its uplinks: the stack's service connects it over the system bus under its own uid, which reaches no more than the uplinks; it is ranked whatever metric its profile has, closed to what names no interface; the VM boots and is up with its primary down"
+	python3 - "$P" <<'PY'
+import sys
+root = sys.argv[1]
+def edit(path, *pairs):
+    s = open(path).read()
+    for old, new in pairs:
+        assert s.count(old) == 1, (path, old)
+        s = s.replace(old, new)
+    open(path, "w").write(s)
+edit(root + "/stowage.yaml",
+    ("    edge: { reason: \"the second uplink\" }\n", "    edge: { reason: \"the second uplink\" }\n    air: { kind: wifi, reason: \"the third uplink\" }\n"),
+    ("  uplinks: { order: [uplink, edge], ", "  modules:\n    mac80211_hwsim: { load: true, options: { radios: \"2\" }, reason: \"the VM has no radio: two simulated ones, the second the access point's\" }\n  uplinks: { order: [uplink, edge, air], app: { service: radio, uid: 10001 }, "),
+    ("    tcpdump: {", "    iw: { reason: \"the access point's radio\" }\n    dnsmasq-base: { reason: \"the access point's DHCP\" }\n    tcpdump: {"))
+# The service: the host's own nmcli, under the host's loader, in a container of Docker's defaults.
+edit(root + "/deploy/compose.yaml", ("\nservices:\n", """
+services:
+  radio:
+    image: ${STOWAGE_IMAGE_POSTGRES}
+    user: "10001:10001"
+    entrypoint: ["sleep", "infinity"]
+    healthcheck: { disable: true }
+    volumes:
+      - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket
+      - /usr:/host/usr:ro
+    restart: unless-stopped
+"""))
+PY
+	release 1.0.6
+	local boot rc=0 app
+	boot=$(boot_id)
+	on_vm sudo notes-stow upgrade --yes --skip-backup >"$WORK/radio-upgrade.txt" 2>&1 || rc=$?
+	[[ $rc == 0 || $rc == 255 ]] || { cat "$WORK/radio-upgrade.txt"; fail "the upgrade to the release with a radio exited $rc"; }
+	back_on 1.0.6 active "with a radio" "$boot"
+	# The check's page is gone with the step before: the uplinks are up and reach nothing, which ranks them as well.
+	uplinks_are '[.uplinks[] | .role] == ["uplink", "edge", "air"] and .uplinks[2].state == "down"' "the radio no one connected is not told down"
+	local radio
+	radio=$(on_vm 'for d in /sys/class/net/*; do [ ! -e $d/phy80211 ] || echo ${d##*/}; done' | grep -v '^air$')
+	[[ $radio == wlan[0-9] ]] || { on_vm ip -br link; fail "of the two radios, one named air and the other by the kernel: '$radio'"; }
+	on_vm "cat >/tmp/ap.sh" <<<"$AP_SH"
+	on_vm sudo sh /tmp/ap.sh "$radio" || fail "the access point on the VM"
+	app=$(on_vm sudo docker ps -q --filter label=com.docker.compose.service=radio)
+	[[ -n $app ]] || { on_vm notes-stow ps || true; fail "the radio's service does not run"; }
+	# app_nm <args>: nmcli in the service's container.
+	app_nm() { on_vm sudo docker exec "$app" /host/usr/lib64/ld-linux-x86-64.so.2 --library-path /host/usr/lib/x86_64-linux-gnu /host/usr/bin/nmcli "$@"; }
+	app_nm -t general permissions >"$WORK/radio-perm.txt" 2>&1 || {
+		cat "$WORK/radio-perm.txt"; on_vm 'sudo docker info --format "{{.SecurityOptions}}"; sudo journalctl -b -k --no-pager | grep -i apparmor | tail -5; sudo journalctl -b -u dbus -u polkit --no-pager | tail -20' || true
+		fail "the service does not reach NetworkManager on the host's bus"
+	}
+	[[ $(sed -n 's/^org\.freedesktop\.NetworkManager\.\(.*\):yes$/\1/p' "$WORK/radio-perm.txt" | sort | tr '\n' ' ') == "enable-disable-wifi enable-disable-wwan network-control settings.modify.system wifi.scan " ]] ||
+		{ cat "$WORK/radio-perm.txt"; fail "what polkit lets the service do"; }
+	app_nm connection add save no type wifi con-name app ifname air ssid probe wifi-sec.key-mgmt wpa-psk wifi-sec.psk probe-passphrase ipv4.route-metric 5 ipv6.method disabled >"$WORK/radio-add.txt" 2>&1 ||
+		{ cat "$WORK/radio-add.txt"; fail "the service adds no connection"; }
+# NetworkManager connects it by itself, and tries again when the access point answers no scan in its
+	# 25 s, as one just started may.
+	uplinks_are '.uplinks[2] | (.state == "online" or .state == "no-internet") and (.addresses | length > 0)' "the radio the service gave a connection is not up"
+	# air_metric <most> <least>: the radio's default route is ranked between them within 30 s.
+	air_metric() {
+		local m until=$((SECONDS + 30))
+		until m=$(on_vm ip -4 route show default dev air | sed -n 's/.* metric \([0-9]*\).*/\1/p') && [[ -n $m ]] && ((m == $1 || m == $1 + 20000)); do
+			((SECONDS < until)) || { on_vm ip route show default; fail "the radio's default route has the metric '$m' $2, not $1"; }
+			sleep 2
+		done
+	}
+	air_metric 300 "with one of its profile's own"
+	# The primary is out of the service's reach, as is what is no connection's.
+	app_nm device set uplink managed yes >/dev/null 2>&1 || true
+	app_nm connection add save no type ethernet con-name grab ifname uplink ipv4.method manual ipv4.addresses 203.0.113.9/24 ipv6.method disabled >/dev/null 2>&1 || fail "adding a connection for the primary, the check's control"
+	! app_nm -w 20 connection up grab >"$WORK/radio-grab.txt" 2>&1 || { cat "$WORK/radio-grab.txt"; fail "the service takes the primary"; }
+	on_vm nmcli -t -f DEVICE,STATE device | drained -qx 'uplink:unmanaged' || fail "NetworkManager manages the primary"
+	app_nm connection delete grab >/dev/null 2>&1 || true
+	! app_nm networking off >/dev/null 2>&1 || fail "the service turns all networking off"
+	! app_nm general hostname other >/dev/null 2>&1 || fail "the service changes the host's name"
+	# Closed on the radio, as nothing names it: SSH open to all is the image's rule, and this VM's has sources.
+	local at
+	at=$(on_vm ip -4 -o addr show dev air | sed -n 's/.* inet \([0-9.]*\)\/.*/\1/p')
+	on_vm sudo ip netns exec ap ping -c 2 -W 3 "$at" >/dev/null || fail "the access point does not reach the radio: the check's control"
+	timeout 10 bash -c "exec 3<>/dev/tcp/$ADDR/443" || fail "the front is not open on the primary: the check's control"
+	! on_vm sudo ip netns exec ap timeout 5 bash -c "'exec 3<>/dev/tcp/$at/443'" 2>/dev/null || fail "the front is open on the radio"
+	on_vm sudo nft list chain inet notes input | drained -q 'iifname != "air" tcp dport' || { on_vm sudo nft list chain inet notes input; fail "the front's ports are not held off the radio"; }
+	# prefer and force move it, its connection kept.
+	on_vm notes-stow uplinks prefer air >"$WORK/uplinks.txt" 2>&1 || { cat "$WORK/uplinks.txt"; fail "uplinks prefer air"; }
+	air_metric 50 "preferred"
+	uplinks_are '.active == "air"' "the radio preferred is not in use"
+	[[ $(way_out) == air ]] || { on_vm ip route; fail "the traffic does not leave by the radio"; }
+	on_vm notes-stow uplinks force edge >"$WORK/uplinks.txt" 2>&1 || { cat "$WORK/uplinks.txt"; fail "uplinks force edge"; }
+	air_metric 26300 "with another forced"
+	uplinks_are '.active == "edge" and .uplinks[2].state == "off"' "edge forced is not in use beside the radio"
+	on_vm nmcli -t -f DEVICE,STATE device | drained -qx 'air:connected' || fail "the radio is disconnected with another forced"
+	app_nm -w 60 connection up app >/dev/null 2>&1 || fail "the service connects the radio again"
+	air_metric 26300 "connected again, with another forced"
+	on_vm notes-stow uplinks auto >"$WORK/uplinks.txt" 2>&1 || { cat "$WORK/uplinks.txt"; fail "uplinks auto"; }
+	air_metric 300 "back in auto"
+	# A boot with the primary down, its link kept so from before networkd starts: this host reaches the VM at edge's address.
+	local file edge started
+	file=$(on_vm networkctl status uplink | sed -n 's/^ *Network File: *//p'); file=${file##*/}
+	edge=$(on_vm ip -4 -o addr show dev edge | sed -n 's/.* inet \([0-9.]*\)\/.*/\1/p')
+	[[ -n $file && -n $edge ]] || fail "the primary's network file '$file' and edge's address '$edge'"
+	on_vm sudo tee /etc/systemd/system/cable-out.service >/dev/null <<UNIT
+[Unit]
+DefaultDependencies=no
+Before=systemd-networkd.service
+After=local-fs.target
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'mkdir -p "/run/systemd/network/$file.d" && printf "[Link]\\\\nActivationPolicy=always-down\\\\nRequiredForOnline=yes\\\\n" >"/run/systemd/network/$file.d/99-cable.conf"'
+[Install]
+WantedBy=systemd-networkd.service
+UNIT
+	on_vm sudo systemctl enable --quiet cable-out.service || fail "taking the primary down at the next boot"
+	boot=$(boot_id)
+	rc=0; on_vm sudo notes-stow reboot --drain-secs 0 >"$WORK/radio-reboot.txt" 2>&1 || rc=$?
+	[[ $rc == 0 || $rc == 255 ]] || { cat "$WORK/radio-reboot.txt"; fail "the reboot with the primary down exited $rc"; }
+	local VM_IP=$edge
+	back_on 1.0.6 active "with its primary down" "$boot"
+	healthy_postgres "with its primary down"
+	on_vm ip -br link show uplink | drained -q '^uplink .*DOWN' || { on_vm ip -br addr; fail "the primary is up: the check proves nothing"; }
+	uplinks_are '.active == "edge" and .uplinks[0].state == "down"' "with the primary down, edge is not in use"
+	started=$(on_vm systemctl show -P ExecMainExitTimestampMonotonic systemd-networkd-wait-online.service)
+	started=$((started / 1000000 - $(on_vm systemctl show -P ExecMainStartTimestampMonotonic systemd-networkd-wait-online.service) / 1000000))
+	((started >= 14 && started <= 60)) || fail "the boot waited $started s for the network with the primary down"
+	on_vm "sudo systemctl disable --quiet cable-out.service; sudo rm -rf /etc/systemd/system/cable-out.service '/run/systemd/network/$file.d/99-cable.conf'; sudo networkctl reload; sudo networkctl up uplink" || fail "bringing the primary back"
+	uplinks_are '.uplinks[0] | .state != "down" and (.addresses | length > 0)' "the primary does not come back"
 }
 
 step_recovery() {

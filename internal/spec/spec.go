@@ -894,13 +894,31 @@ type Host struct {
 }
 
 // Uplinks are the VM's ways out, the first of Order that reaches Check carrying the traffic: NIC
-// roles NetworkManager configures, but the primary, which stays networkd's wherever it is listed.
+// roles and radios NetworkManager configures, but the primary, which stays networkd's wherever it is listed.
 type Uplinks struct {
 	// Order are the roles, the preferred first.
 	Order []string `yaml:"order"`
 	// Check is the http URL each uplink is judged by; empty, UplinkCheck.
 	Check string `yaml:"check"`
+	// App is the service that gives the radios (kind wifi, wwan) their connections.
+	App *UplinksApp `yaml:"app"`
 }
+
+// UplinksApp is the service of the stack that drives NetworkManager over the host's system bus:
+// the one that knows the radios' networks and secrets.
+type UplinksApp struct {
+	Service string `yaml:"service"`
+	// UID is the user its container runs as (its compose user), which the OS bundle has a user of
+	// its own for: the bus refuses one the host does not know, and polkit allows it by name.
+	UID int `yaml:"uid"`
+}
+
+// MinAppUID and MaxAppUID bound UplinksApp.UID: past the distribution's users and those it adds,
+// and before systemd's own ranges.
+const (
+	MinAppUID = 10000
+	MaxAppUID = 59999
+)
 
 // UplinkCheck is the URL an uplink is judged by when the project declares none: Canonical's, the
 // one Ubuntu's own NetworkManager check asks.
@@ -952,8 +970,9 @@ func (h *Host) IsUplink(role string) bool {
 }
 
 // HostInterface is one of host.interfaces: a NIC the host has (kind nic, the default), named by its
-// role from its MAC address where the install knows it, or a device a service of the stack opens
-// (kind tun), which only the routing and the firewall name; its MTU, and its policy routing in
+// role from its MAC address where the install knows it, a device a service of the stack opens
+// (kind tun), which only the routing and the firewall name, or a radio (kind wifi, wwan), which is
+// an uplink alone; its MTU, and its policy routing in
 // networkd's own terms, each entry a [RoutingPolicyRule] or [Route] section's settings.
 type HostInterface struct {
 	Kind string `yaml:"kind"`
@@ -985,6 +1004,49 @@ func (i HostInterface) DeviceName(role string) string {
 	return role
 }
 
+// NIC reports whether i is a wired NIC (kind nic), which the machine attaches and names by its MAC.
+func (i HostInterface) NIC() bool { return i.Kind == "" || i.Kind == InterfaceNIC }
+
+// Radio reports whether i is a radio (kind wifi or wwan), which the OS bundle names by its type.
+func (i HostInterface) Radio() bool { return i.Kind == InterfaceWiFi || i.Kind == InterfaceWWAN }
+
+// Radios are the radio roles of host.interfaces, sorted.
+func (h *Host) Radios() []string {
+	if h == nil {
+		return nil
+	}
+	var out []string
+	for _, role := range slices.Sorted(maps.Keys(h.Interfaces)) {
+		if h.Interfaces[role].Radio() {
+			out = append(out, role)
+		}
+	}
+	return out
+}
+
+// ModemLinks are the names, as nft matches them, of the devices a modem's traffic may go by when it is
+// not the one named after its role: a dialled one, a multiplexed one, a second modem's.
+var ModemLinks = []string{"ccmni*", "mbimmux*", "mhi_*", "ppp*", "qmapmux*", "qmimux*", "rmnet*", "ww*"}
+
+// ModemLink reports the entry of ModemLinks dev is closed as beside a modem, if any.
+func ModemLink(dev string) (string, bool) {
+	for _, p := range ModemLinks {
+		if strings.HasPrefix(dev, strings.TrimSuffix(p, "*")) {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// RadioLinks are the devices of h's radios, as nft matches them: each role's, and a modem's others.
+func (h *Host) RadioLinks() []string {
+	out := h.Radios()
+	if slices.ContainsFunc(out, func(role string) bool { return h.Interfaces[role].Kind == InterfaceWWAN }) {
+		out = append(out, ModemLinks...)
+	}
+	return out
+}
+
 // TunDevice is a tun device's name as a service gives it: the kernel's rule (1 to 15 bytes),
 // narrowed to letters, digits and _ . -, starting with a letter or digit, as it goes into
 // networkd's files, the firewall's rules and iptables's arguments (never an option there).
@@ -995,11 +1057,12 @@ func ValidTunDevice(name string) bool {
 	return TunDevice.MatchString(name)
 }
 
-// NICRoles counts host.interfaces' NIC roles (kind nic), an optional one included.
+// NICRoles counts host.interfaces' roles on an Ethernet link (kind nic, an optional one included, and
+// wifi): those that answer ARP.
 func (h *Host) NICRoles() int {
 	n := 0
 	for _, i := range h.Interfaces {
-		if i.Kind == "" || i.Kind == InterfaceNIC {
+		if i.NIC() || i.Kind == InterfaceWiFi {
 			n++
 		}
 	}
@@ -1182,10 +1245,13 @@ func NftKeyword(name string) bool { return slices.Contains(nftKeywords, name) }
 // EthtoolFeature is a feature's name as ethtool -k lists it.
 var EthtoolFeature = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
-// The kinds of host.interfaces.
+// The kinds of host.interfaces: a wired NIC, a device a service opens, a Wi-Fi client, a modem's
+// network device.
 const (
-	InterfaceNIC = "nic"
-	InterfaceTUN = "tun"
+	InterfaceNIC  = "nic"
+	InterfaceTUN  = "tun"
+	InterfaceWiFi = "wifi"
+	InterfaceWWAN = "wwan"
 )
 
 // ReservedInterface reports the reserved form name has, if any: a prefix of

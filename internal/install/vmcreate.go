@@ -1120,7 +1120,7 @@ func machineInterfaces(s *spec.Spec, given []string, p Platform) ([]MachineInter
 	primary := ""
 	if s.Host != nil {
 		for _, r := range slices.Sorted(maps.Keys(s.Host.Interfaces)) {
-			if i := s.Host.Interfaces[r]; i.Kind == "" || i.Kind == spec.InterfaceNIC {
+			if i := s.Host.Interfaces[r]; i.NIC() {
 				roles = append(roles, r)
 				if i.Primary {
 					primary = r

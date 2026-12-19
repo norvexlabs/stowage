@@ -599,6 +599,10 @@ func (in *Installer) heldServices(get func(string) string) []string {
 			svcs = append(svcs, h.service)
 		}
 	}
+	// The VM holds the front off its radios when it names no interface (frontHolds).
+	if in.O.Firewall != "" && len(in.R.Spec.Host.Radios()) > 0 && in.R.Spec.HasFront() && get("STOWAGE_TLS_MODE") != Loopback && !slices.Contains(svcs, FrontService) {
+		svcs = append(svcs, FrontService)
+	}
 	return svcs
 }
 

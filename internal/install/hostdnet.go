@@ -999,7 +999,7 @@ func secondaryNICs(s *spec.Spec) ([]string, string) {
 	}
 	for _, k := range slices.Sorted(maps.Keys(s.Host.Interfaces)) {
 		switch i := s.Host.Interfaces[k]; {
-		case i.Kind != "" && i.Kind != spec.InterfaceNIC:
+		case !i.NIC():
 		case i.Primary:
 			primary = k
 		case s.Host.IsUplink(k):
@@ -1037,7 +1037,8 @@ func NetBoot(name, ctl, dir string, roles []string, host *spec.Host, log io.Writ
 	f := newNetFiles(name, ctl, dir, "", "", "", roles)
 	mode, err := readUplinkMode(dir, host)
 	f.rank = kairos.RankPrimary(host, mode, false)
-	errs := []error{err, renderUplinkProfiles(nmRunDir, name, host, mode)}
+	_, radios := renderRadioRanks(nmRunConfDir, name, host, mode)
+	errs := []error{err, renderUplinkProfiles(nmRunDir, name, host, mode), radios}
 	for _, r := range roles {
 		errs = append(errs, f.forRole(r).boot(log))
 	}
@@ -1093,6 +1094,14 @@ func (h *Hostd) primaryLink(rs []ipRoute, ls []ipLink) string {
 		for role, i := range h.R.Spec.Host.Interfaces {
 			if !i.Primary {
 				other[i.DeviceName(role)] = true
+			}
+		}
+	}
+	modem := h.hasModem()
+	for _, r := range rs {
+		for _, n := range r.hops() {
+			if _, is := spec.ModemLink(n.Dev); is && modem {
+				other[n.Dev] = true // a modem's, whose traffic may go by a link not named after its role
 			}
 		}
 	}
@@ -1219,7 +1228,8 @@ func (h *Hostd) links(ctx context.Context) ([]ipLink, error) {
 type ipRoute struct {
 	Dst string `json:"dst"`
 	// Type is empty for a route to somewhere; "unreachable" is one to nowhere.
-	Type string `json:"type"`
+	Type   string `json:"type"`
+	Metric int    `json:"metric"`
 	ipHop
 	// Nexthops are a multipath route's, which has no gateway of its own: the kernel merges IPv6
 	// default routes of one metric (a static one and an advertised one) into one.

@@ -2813,15 +2813,18 @@ func (in *Installer) frontHolds(env *EnvFile, bridges []string) []byte {
 	}
 	var rules []byte
 	hold := func(ports []string, roles []string) {
-		if len(roles) == 0 || len(ports) == 0 {
+		radios := in.radioNames()
+		if len(roles)+len(radios) == 0 || len(ports) == 0 {
 			return
 		}
 		// The input chain's rule (iif) warned of a role without its NIC already.
 		names := in.roleNames(false, roles...)
 		var from string
-		switch len(names) {
-		case 0: // no role named: closed
-		case 1:
+		switch {
+		case len(roles) == 0: // every interface but the radios
+			from = "iifname { " + strings.Join(radios, ", ") + " } "
+		case len(names) == 0: // no role named: closed
+		case len(names) == 1:
 			from = "iifname != " + names[0] + " "
 		default:
 			from = "iifname != { " + strings.Join(names, ", ") + " } "
@@ -3099,11 +3102,25 @@ func (in *Installer) iif(roles ...string) string {
 	names := in.roleNames(true, roles...)
 	switch len(names) {
 	case 0:
+		if radios := in.radioNames(); len(radios) > 0 {
+			return "iifname != { " + strings.Join(radios, ", ") + " } "
+		}
 		return ""
 	case 1:
 		return "iifname " + names[0] + " "
 	}
 	return "iifname { " + strings.Join(names, ", ") + " } "
+}
+
+// radioNames are the devices of the VM's radios (spec.RadioLinks), quoted for nft: what is open on every interface
+// leaves them out, as the network each is on is whichever it joined; a port is opened on one by a
+// list of interfaces that names it.
+func (in *Installer) radioNames() []string {
+	var names []string
+	for _, role := range in.R.Spec.Host.RadioLinks() {
+		names = append(names, strconv.Quote(role))
+	}
+	return names
 }
 
 // roleNames are the interfaces' names of the host.interfaces roles given, quoted for nft, as iif
@@ -3123,7 +3140,7 @@ func (in *Installer) roleNames(warn bool, roles ...string) []string {
 		dev := role
 		if h := in.R.Spec.Host; h != nil {
 			dev = h.Interfaces[role].DeviceName(role)
-			if i, ok := h.Interfaces[role]; warn && ok && i.Kind != spec.InterfaceTUN && !i.Optional && !u.warned[role] && !roleNamed(role) {
+			if i, ok := h.Interfaces[role]; warn && ok && i.NIC() && !i.Optional && !u.warned[role] && !roleNamed(role) {
 				u.warned[role] = true
 				in.unnamedRoleWarning(role, i.Primary, u.there)
 			}

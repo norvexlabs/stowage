@@ -17,7 +17,6 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/norvexlabs/stowage/internal/kairos"
-	"github.com/norvexlabs/stowage/internal/spec"
 )
 
 // A NIC attached to an installed VM (`network attach`) is recorded in the install
@@ -90,7 +89,7 @@ func AttachNIC(r *Release, dir string, a NetAttach, out io.Writer) error {
 	primary := ""
 	if h := r.Spec.Host; h != nil {
 		for _, k := range slices.Sorted(maps.Keys(h.Interfaces)) {
-			if i := h.Interfaces[k]; i.Kind == "" || i.Kind == spec.InterfaceNIC {
+			if i := h.Interfaces[k]; i.NIC() {
 				roles = append(roles, k)
 				if i.Primary {
 					primary = k

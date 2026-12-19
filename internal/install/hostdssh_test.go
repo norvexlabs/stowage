@@ -364,6 +364,10 @@ func TestReadSSHRules(t *testing.T) {
 		{"ip saddr 2001:db8::/32 tcp dport 22 accept\n", nil, false},
 		{"ip saddr 192.0.2.0/24 tcp dport 2222 accept\n", nil, false},
 		{"ip saddr { 192.0.2.0/24 } tcp dport 22 accept\n", nil, false},
+		{"iifname != { \"air\", \"cell\" } tcp dport 22 accept\n", []string{"0.0.0.0/0", "::/0"}, true},
+		{"iifname != { \"air\" } tcp dport 2222 accept\n", nil, false},
+		{"iifname != { \"air\" tcp dport 22 accept\n", nil, false},
+		{"iifname != { \"air\" } ip saddr 192.0.2.0/24 tcp dport 22 accept\n", nil, false},
 	} {
 		got, ok := readSSHRules(c.text)
 		if ok != c.ok || !slices.Equal(got, c.want) {

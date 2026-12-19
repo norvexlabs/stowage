@@ -16,6 +16,12 @@ follow [SemVer](https://semver.org/).
 - `<short>-stow uplinks`: each uplink's state and the one in use, also in `status` (`uplinks` in
   JSON, additive); `uplinks auto`, `uplinks prefer ROLE` and `uplinks force ROLE` change which comes
   first, kept across reboots.
+- `host.interfaces` kinds `wifi` and `wwan`: the machine's Wi-Fi radio or cellular modem, as an
+  uplink, named by its role without a MAC to give. The OS bundle installs what each needs; the
+  service `host.uplinks.app` names gives NetworkManager its connections (the network and its secret)
+  over the system bus, under a uid that reaches the uplinks alone. A radio is closed to SSH open to
+  all, the front and every route that names no interface. The machine keeps a wired primary NIC,
+  which may be unplugged once it is installed.
 - While the uplink in use is metered, `upgrade` and `backup run` to a destination are refused, unless
   `--metered`, and the scheduled backup waits for another uplink.
 

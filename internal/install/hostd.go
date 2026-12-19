@@ -112,6 +112,8 @@ type Hostd struct {
 	Networkd, Issue string
 	// RunNM is where the profiles the uplinks' mode changes are rendered; empty is nmRunDir.
 	RunNM string
+	// RunNMConf is where the radios' ranks are rendered; empty is nmRunConfDir.
+	RunNMConf string
 	// RunNetworkd is where the secondary NICs' overrides are rendered; empty is
 	// /run/systemd/network.
 	RunNetworkd string
@@ -661,6 +663,7 @@ func (h *Hostd) Serve(ctx context.Context, path string) error {
 		go h.uplinkWatch(wctx)
 		go h.backupWaitWatch(wctx)
 		go h.resolverWatch(wctx)
+		go h.radioWatch(wctx)
 	}
 	// One server failing stops the others: the daemon is restarted whole.
 	var first error
