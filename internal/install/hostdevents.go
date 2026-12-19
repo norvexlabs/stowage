@@ -62,6 +62,11 @@ const (
 	evBackupConfig    = "backup.config"
 	evServiceDown     = "service.down"
 	evNoRoute6        = "network.no_ipv6_route"
+	evNetworkChanged  = "network.changed"
+	evSSHChanged      = "ssh.changed"
+	evUplinksChanged  = "uplinks.changed"
+	evServiceAction   = "service.action"
+	evSetChanged      = "set.changed"
 )
 
 // Why a job was lost, and a reboot cancelled at the daemon's start.
@@ -118,6 +123,15 @@ type Event struct {
 	Reboots *bool `json:"reboots,omitempty"`
 	// Reboot, on a job's end, is the reboot or power-off the job scheduled as its last step.
 	Reboot *EventReboot `json:"reboot,omitempty"`
+	// Via, on a change a request made, is the socket it came by: app or operator.
+	Via string `json:"via,omitempty"`
+	// Deadline, on a change awaiting confirmation, is when it is undone without one.
+	Deadline *time.Time `json:"deadline,omitempty"`
+	// Changes is how many requests an entry that counts the same change counts (counted); Added and
+	// Deleted, on a set.changed, the elements they gave.
+	Changes int `json:"changes,omitempty"`
+	Added   int `json:"added,omitempty"`
+	Deleted int `json:"deleted,omitempty"`
 }
 
 // EventReboot is the reboot a job scheduled: the same action and drain as its reboot.scheduled.
@@ -154,6 +168,8 @@ type journal struct {
 	dir string
 	// keep and max are the rotation's bounds; 0 is eventsKeep and eventsMax.
 	keep, max int64
+	// wait, when set, bounds an append's wait for the writers' lock.
+	wait time.Duration
 	// notify, when set, is told of each append.
 	notify func()
 	// boot, when set, is the boot.started of the boot the writer runs in (nil: its id cannot be
@@ -196,9 +212,15 @@ func (j *journal) update(read bool, f func(held []Event) []Event) (int64, error)
 	if err := os.MkdirAll(j.dir, 0o755); err != nil {
 		return 0, err
 	}
-	unlock, err := flockWait(context.Background(), j.statePath(), true)
+	ctx := context.Background()
+	if j.wait > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, j.wait)
+		defer cancel()
+	}
+	unlock, err := flockWait(ctx, j.statePath(), true)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("the journal's lock: %w", err)
 	}
 	defer unlock()
 	cur := j.boot
@@ -270,11 +292,16 @@ func (j *journal) update(read bool, f func(held []Event) []Event) (int64, error)
 	}
 	if st.Last-st.Dropped > cmp.Or(j.max, eventsMax) {
 		if err := j.rotate(&st); err != nil {
-			return st.Last, fmt.Errorf("rotating %s: %w", j.path(), err)
+			return st.Last, notRotated{fmt.Errorf("rotating %s: %w", j.path(), err)}
 		}
 	}
 	return st.Last, nil
 }
+
+// notRotated is an append whose entries the journal holds, only its rotation having failed.
+type notRotated struct{ error }
+
+func (e notRotated) Unwrap() error { return e.error }
 
 // write appends lines to the journal, after a line feed when a crash left its last line cut.
 func (j *journal) write(lines []byte) error {
@@ -646,6 +673,7 @@ func (h *Hostd) startJournal() {
 	if err != nil {
 		h.O.logf("the event journal: %v", err)
 	}
+	h.settleLeft()
 }
 
 // events answers the entries after ?after=N (default 0), waiting up to ?wait=S seconds (0 to
@@ -786,6 +814,17 @@ func printEvent(w io.Writer, e Event) {
 	field("target", e.Target)
 	field("state", e.State)
 	field("action", e.Action)
+	field("via", e.Via)
+	if e.Deadline != nil {
+		field("deadline", e.Deadline.UTC().Format(time.RFC3339))
+	}
+	if e.Changes > 0 {
+		field("changes", strconv.Itoa(e.Changes))
+	}
+	if e.Kind == evSetChanged {
+		field("added", strconv.Itoa(e.Added))
+		field("deleted", strconv.Itoa(e.Deleted))
+	}
 	if e.DrainSecs != nil {
 		field("drain_secs", strconv.Itoa(*e.DrainSecs))
 	}

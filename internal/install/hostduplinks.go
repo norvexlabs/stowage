@@ -234,8 +234,8 @@ func (h *Hostd) uplinksResume() {
 	}
 }
 
-// setUplinkMode runs the uplinks in mode m and records it; on an error the mode before it is back.
-func (h *Hostd) setUplinkMode(m kairos.UplinkMode) error {
+// setUplinkMode runs the uplinks in mode m, as asked on by's socket, and records it; on an error the mode before it is back.
+func (h *Hostd) setUplinkMode(m kairos.UplinkMode, by string) error {
 	h.netMu.Lock()
 	defer h.netMu.Unlock()
 	if m.Mode != kairos.UplinksAuto {
@@ -255,6 +255,9 @@ func (h *Hostd) setUplinkMode(m kairos.UplinkMode) error {
 		err = h.writeUplinkMode(m)
 	}
 	if err == nil {
+		if was != m {
+			h.change(Event{Kind: evUplinksChanged, Action: changeSet, Reason: m.String(), Via: by}, true, nil)
+		}
 		return nil
 	}
 	if back := h.applyUplinkMode(was); back != nil {
@@ -779,7 +782,7 @@ func (h *Hostd) setUplinks(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, refuseRequest(err))
 		return
 	}
-	if err := h.setUplinkMode(m); err != nil {
+	if err := h.setUplinkMode(m, via(r)); err != nil {
 		replyErr(w, err)
 		return
 	}

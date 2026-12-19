@@ -193,20 +193,6 @@ Cloud alone proven.
   runs backups, and `--unrecorded` is left for a backup older than the key or an export without it.
   A manifest does not prove a backup is the newest: `backup list` and the restore's question say
   its time.
-- **The backup settings that can lose the backups kept for the operator by default** (beyond
-  parity: the console's parity opens them, and `backup config --lock` is opt-in and locks all of
-  them): through the app socket the destination, the recipients and the retention are refused
-  unless the operator opens them (`backup config` over SSH), while the schedule, the profile, the
-  test and a run stay the app's. Changes the contract of the app socket: a project whose console
-  saves those three needs a release that handles the 403, and an install upgraded from an earlier
-  release keeps what its operator chose (an existing `--lock` still locks everything).
-- **What changes the VM through the host daemon, in the event journal**: the journal holds jobs,
-  reboots, backup settings and services going down, but not a network change (set, confirmed,
-  reverted, reset), a change of SSH's sources, a service stopped, started or restarted by request,
-  or a set's elements replaced through the app socket. Each gets an entry naming what changed and
-  the socket it came by (the app's or the operator's), as `backup.config` does, never a value that
-  is secret. A feeder may replace its sets often: those entries are coalesced (one per set and
-  period, with a count), so they never push the others out of the journal's bound.
 - **Encrypted data on the Kairos shape**: `COS_PERSISTENT` (the app's data, its volumes, the
   install's secrets) encrypted by Kairos's kcrypt — a spec key carried to the install's config,
   the installer ISO's install and the disks' first boot (`kcrypt.encrypt_on_boot`, to prove),

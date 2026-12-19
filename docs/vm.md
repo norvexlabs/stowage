@@ -59,7 +59,8 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
 <short>-stow backup config [--json] [--destination REMOTE:PATH] [--rclone-config FILE|-] [--recipient age1…]…
           [--retention-days N] [--schedule CALENDAR] [--profile P] [--remove]   # show, change or drop the backup settings
           [--keep-local N]   # instead of a destination: keep the profile's N latest backups on the host
-          [--lock | --unlock]   # the app socket may (not) change the settings
+          [--lock | --unlock]   # the app socket may change none of the settings, or (unlocked) the schedule and the profile
+          [--open | --close]    # unlocked: the app socket may also change the destination, recipients and retention, or (the default) not
 <short>-stow backup run [--profile P] [--if-configured] [--metered]   # back up now, and wait for it
 <short>-stow backup run --output FILE|- [--recipient age1…]… [--profile P] [--json]   # back up now and stream it out as one archive, no settings needed
 <short>-stow backup export OBJECT -o FILE|- [--json]   # stream a backup kept on the host out as one archive
@@ -1784,7 +1785,35 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
     `health` answer the services as they are (`not ready: api exited with code 137`; a verdict is reused for 5 s).
   - `backup.config` — `reason`: `changed through the app socket: <the settings changed>`
     (`destination`, `rclone_config`, `recipients`, `retention_days`, `schedule`, `profile`; the
-    values never), each time a service `host_api` names saves the backup settings.
+    values never), and `via`: `app`, each time a service `host_api` names saves the backup settings.
+  - `network.changed`, `ssh.changed` — a change of the VM's network or of SSH's sources: `action`,
+    `target` (the NIC's role; absent for the primary NIC and for SSH), `via` (the socket the
+    request came by: `app` or `operator`). `set` and `reset` carry `reason`, the new settings (a
+    reset's none; SSH's first 20 sources), and, when the change awaits confirmation, `deadline`,
+    when it is undone without one. `confirmed` and `reverted` settle it; a `reverted` no request
+    asked has no `via` and a `reason`: `not confirmed in time`, `the host daemon restarted before
+    it was confirmed`, or `the VM restarted before it was confirmed`. How a change ends is kept
+    in `/usr/local/<name>/.stowage-settled-*` until the journal holds it, so the daemon's next start
+    writes what one stopped before that, or the boot, left. A request that changes nothing, and a
+    change that could not be applied, undone at once, write none.
+  - `uplinks.changed` — `uplinks auto`, `prefer` or `force`: `action` (`set`), `reason` (`auto`, `prefer
+    ROLE`, `force ROLE`), `via`; none when the mode is the one in force.
+  - `service.action` — a service stopped, started or restarted by request: `target`, `action`,
+    `state` (`done` or `failed`, the request's answer saying why), `via`. The action runs to its
+    end (10 minutes at most) though its client goes away.
+  - `set.changed` — elements of a nftables set changed through the sockets: `target`
+    (`<table>/<set>`), `via`, `added` and `deleted` (the elements the requests gave that nft
+    took, held already or not).
+    These three, and a `network.changed` without a `deadline`, are written at once the first time;
+    the same `action`, `state` and `via` on the same target within the hour are counted, and one
+    entry at the hour's end, as the daemon stops, or before any other entry of that target
+    says how many (`changes`; a first's is 1) with the last's `reason`, and so on each hour that has any. A
+    target's last entry is its last change. A daemon killed loses the count under way. The
+    daemon writes every change's entry just after making it, `at` the time it was made; one the journal
+    refuses (a full disk) is kept and written a minute later, or with the next.
+    The journal tells the operator what happened; it is no proof against a service whose token
+    leaked, which can ask for enough other changes and jobs to push older entries out: `events
+    --follow` run from another machine keeps them.
   - `<short>-stow events` prints the entries after `--after` (default 0), one per line (`--json`:
     the daemon's JSON), and says when entries asked for are no longer kept. `--follow` then waits
     for more until interrupted; a daemon it cannot reach (a restart) is asked again from the same
@@ -1829,18 +1858,25 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   backup a failed migration is restored from) or with `inputs` (values the install records,
   secrets among them). `network` stays the app's, `revert_secs` 0
   included: a service holding the token can move the VM to an address nothing reaches, which
-  the console undoes. The backup settings stay the app's to change —
-  destination (a remote of the operator's rclone config, and a path), recipients, retention,
-  schedule and profile, as a console sets them, so a service whose token leaked can send the
-  backups to another of those remotes, to its own keys, or stop them —
-  unless the operator locks them (`backup config --lock`, kept in `<dir>/backup-settings.lock`,
-  which removing the settings keeps, and a lock file that cannot be read counts as one): the app
-  then saves them unchanged alone (its whole form, recipients in any order), and every change is
-  the operator's, over SSH. A lock is written before the settings and an unlock after them, so a
-  refused or interrupted request leaves the settings locked; while they are locked the app's
-  `backup verify` tries the saved settings alone (proposed ones answer 403: `the backup settings
-  are locked: verify the saved ones …`). The rclone config — the remotes and their credentials —
-  is the operator's, locked or not: an `rclone_config` from the app, saved or verified, is
+  the console undoes. Of the backup settings, the app changes the schedule and the profile. The ones
+  that can lose the backups, or hand them to another — the destination (a remote of the
+  operator's rclone config, and a path), the recipients and the retention — are the operator's:
+  from the app, saved or tried by `backup verify`, each answers 403 (`destination: the operator's
+  to change, backup config over SSH (backup config --open lets the app change …)`), the whole
+  request with it. A console saving its whole form passes when they are unchanged (the recipients in any order). `backup
+  config --open` (kept in `<dir>/backup-settings.open`) lets the app change those three too, as a
+  console that sets them needs: a service whose token leaked can then send the backups to another
+  of the operator's remotes, to its own keys, or have them deleted. `--close` takes it back.
+  `backup config --lock` (kept in `<dir>/backup-settings.lock`; a lock file that cannot be read
+  counts as one) leaves the app none, opened or not: it then saves and verifies the settings unchanged
+  alone; `--unlock` takes the lock off and opens nothing. Removing the settings keeps both marks.
+  What keeps the app from more (`--lock`, `--close`) is written before the settings, what lets it
+  change more after them, so a refused or interrupted request never leaves it more than it had. Kept
+  on the host (`keep_local`), one more backup deletes the oldest: the schedule and `POST backup`
+  are then the operator's too, until `--open`; an `upgrade`, which the app may still ask for,
+  takes its own backup first, which deletes the oldest too. The
+  schedule can still postpone the backups sent to a destination: each change is journaled. The rclone config — the remotes and their credentials —
+  is the operator's, open or locked, as is `keep_local`: an `rclone_config` from the app, saved or verified, is
   refused, the saved one too (GET never shows it, and an answer to whether a config is it would
   let the app test guesses of its secrets) (403, `rclone_config is the operator's: rclone runs the
   programs its options name, as root on the host; backup config over SSH`), so before the
@@ -1923,11 +1959,11 @@ showed another plan: look again`), `GET updates?channel=&version=` (`left_by_rol
   "dns", "revert_secs"}`; `ipv6` absent is off), `POST network/confirm`, `POST network/revert`, `POST network/reset`
   (`{"revert_secs"}`), each answering `{"message", "override", "pending"}`, `GET backup/config`
   (`{"configured", "destination", "rclone_config_set", "rclone_config_from" (`operator`, or `unknown`: not run), "recipients", "retention_days", "schedule",
-  "profile", "profiles", "locked"}`), `POST backup/config` (`{"destination", "rclone_config", "recipients",
-  "retention_days", "schedule", "profile", "lock"}`: a field left out, or an empty `recipients`, keeps its
-  value; answers the settings; `lock`, which `backup config --lock` / `--unlock` set, alone or
-  with other settings, is the operator's: on the app socket it is refused (403), and while it is
-  on, so is any change of the settings there; `POST backup/verify` refuses it, 400), `DELETE backup/config`, `POST backup` (`{"profile",
+  "profile", "profiles", "locked", "open"}`), `POST backup/config` (`{"destination", "rclone_config", "recipients",
+  "retention_days", "schedule", "profile", "lock", "open"}`: a field left out, or an empty `recipients`, keeps its
+  value; answers the settings; `lock`, which `backup config --lock` / `--unlock` set, and `open`,
+  which `--open` / `--close` set, alone or with other settings, are the operator's: refused on the
+  app socket (403); `POST backup/verify` refuses them, 400), `DELETE backup/config`, `POST backup` (`{"profile",
   "if_configured"}`: 202, a job, the target the backup's file name; with
   `if_configured`, 200 `{"skipped"}` without settings, before the install, or when the release
   has no `pg-age-rclone` backup or the OS no runner), `GET backup/status` (`{"settings", "next",

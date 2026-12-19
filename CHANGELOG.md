@@ -65,6 +65,15 @@ follow [SemVer](https://semver.org/).
 
 ### Security
 
+- **On the VM, an app given the host daemon's socket no longer changes where the backups go, who
+  decrypts them or how long they are kept** (`destination`, `recipients`, `retention_days`: 403).
+  It keeps the schedule and the profile (with `keep_local`, the profile alone: one more backup
+  deletes the oldest, so it starts none either). An operator whose console sets those three runs `sudo
+  <short>-stow backup config --open` once, after the upgrade; `--close` takes it back, and
+  `--lock` still locks every setting. An install that was locked stays so.
+- The VM's event journal (`events`) names each change of the network, SSH's sources, the uplinks,
+  a service (stopped, started, restarted) and a nftables set's elements, with the socket it came
+  by (`via`): `network.changed`, `ssh.changed`, `uplinks.changed`, `service.action`, `set.changed`.
 - The front and the VM's backup runner take BusyBox 1.37.0-r35 (CVE-2026-124747, CVE-2026-38755,
   CVE-2025-60876).
 - The OS bundle's build fails when Docker's apt repository serves another signing key than the one

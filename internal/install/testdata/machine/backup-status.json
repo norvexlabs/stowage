@@ -12,6 +12,7 @@
     "profile": "profile",
     "keep_local": 1,
     "locked": true,
+    "open": true,
     "profiles": [
       "profiles"
     ]

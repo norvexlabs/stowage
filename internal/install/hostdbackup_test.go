@@ -1459,8 +1459,8 @@ func TestTheVolumeScripts(t *testing.T) {
 
 // Through the app socket the rclone config — remotes, credentials, the programs rclone's options
 // name — is the operator's: one given is refused, saved or verified, the operator's own included,
-// and so is a destination carrying a connection string; while the settings are locked, the app
-// verifies the saved ones alone.
+// and so, in settings the operator opened, is a destination carrying a connection string; while
+// they are locked, the app verifies the saved ones alone.
 func TestTheRcloneConfigIsTheOperators(t *testing.T) {
 	t.Parallel()
 	_, d, _, key := backupVM(t)
@@ -1480,7 +1480,9 @@ func TestTheRcloneConfigIsTheOperators(t *testing.T) {
 			t.Errorf("the app verifying its config: %d %s", code, e.Error)
 		}
 	}
-	configure(t, d, validConfig(key))
+	opened := validConfig(key)
+	opened.Open = ptr(true)
+	configure(t, d, opened)
 	var s BackupSettings
 	if code := call(t, app, "POST", "/v1/backup/config", validConfig(key), &e); code != 403 {
 		t.Errorf("the operator's config posted back through the app: %d", code)
@@ -1501,7 +1503,7 @@ func TestTheRcloneConfigIsTheOperators(t *testing.T) {
 	}
 	// Locked: verifying proposed settings is refused, the saved ones pass.
 	configure(t, d, BackupConfigRequest{Lock: ptr(true)})
-	if code := call(t, app, "POST", "/v1/backup/verify", BackupConfigRequest{Destination: ptr("store:x")}, &e); code != 403 || !strings.Contains(e.Error, "verify the saved ones") {
+	if code := call(t, app, "POST", "/v1/backup/verify", BackupConfigRequest{Destination: ptr("store:x")}, &e); code != 403 || !strings.Contains(e.Error, "verify the saved settings") {
 		t.Errorf("the app verifying a proposed destination, locked: %d %s", code, e.Error)
 	}
 	if j := verifyJob(t, app, nil); j.State != "done" {
@@ -1548,6 +1550,7 @@ func TestAnRcloneConfigNotKnownToBeTheOperatorsIsNotRun(t *testing.T) {
 	if j := verifyJob(t, h, nil); j.State != "failed" || !strings.Contains(j.Error, refused) {
 		t.Errorf("verify of the saved settings: %+v", j)
 	}
+	configure(t, d, BackupConfigRequest{Open: ptr(true)})
 	if j := verifyJob(t, app, BackupConfigRequest{Destination: ptr("store:elsewhere")}); j.State != "failed" || !strings.Contains(j.Error, refused) {
 		t.Errorf("the app verifying a destination in it: %+v", j)
 	}
@@ -1589,7 +1592,114 @@ func TestAnRcloneConfigNotKnownToBeTheOperatorsIsNotRun(t *testing.T) {
 	}
 }
 
-// Through the app socket the settings change as through the operator's, unless the operator locked
+// Through the app socket the schedule and the profile change alone; each other setting can lose the
+// backups, so the app changes it, or verifies another, only once the operator opened them.
+func TestTheAppLosesNoBackupUnlessTheOperatorOpens(t *testing.T) {
+	t.Parallel()
+	_, d, _, key := backupVM(t)
+	app := d.routes(true)
+	other, _ := age.GenerateX25519Identity()
+	var s BackupSettings
+	var e errOf
+	// None saved: nothing to refuse the app but settings of its own.
+	if code := call(t, app, "POST", "/v1/backup/config", BackupConfigRequest{Schedule: ptr("monthly")}, &e); code != 400 {
+		t.Errorf("a schedule, nothing configured: %d %s", code, e.Error)
+	}
+	if code := call(t, app, "POST", "/v1/backup/config", BackupConfigRequest{Destination: ptr("store:x"), Recipients: []string{other.Recipient().String()}}, &e); code != 403 || e.Error != "destination, recipients: the operator's to change, backup config over SSH (backup config --open lets the app change the destination, the recipients and the retention too)" {
+		t.Errorf("the app's own settings, none configured: %d %s", code, e.Error)
+	}
+	if s := configure(t, d, validConfig(key)); s.Locked || s.Open {
+		t.Fatalf("the operator's first settings: %+v", s)
+	}
+	guarded := []BackupConfigRequest{
+		{Destination: ptr("store:elsewhere")},
+		{Recipients: []string{other.Recipient().String()}},
+		{Recipients: []string{key.Recipient().String(), other.Recipient().String()}},
+		{RetentionDays: ptr(1)},
+		{Schedule: ptr("monthly"), RetentionDays: ptr(1)}, // one it may not change refuses the whole
+	}
+	refused := func(when string) {
+		t.Helper()
+		for _, req := range guarded {
+			for _, path := range []string{"/v1/backup/config", "/v1/backup/verify"} {
+				if code := call(t, app, "POST", path, req, &e); code != 403 || !strings.Contains(e.Error, "the operator's to change") {
+					t.Errorf("%s, %s %+v: %d %s", when, path, req, code, e.Error)
+				}
+			}
+		}
+		if call(t, app, "GET", "/v1/backup/config", nil, &s); s.Destination != "store:backups/notes" || s.RetentionDays != 30 || len(s.Recipients) != 1 || s.KeepLocal != 0 {
+			t.Errorf("%s, the settings after the refusals: %+v", when, s)
+		}
+	}
+	refused("by default")
+	same := validConfig(key)
+	same.RcloneConfig, same.Schedule = nil, ptr("monthly") // a console's whole form, the schedule changed
+	if code := call(t, app, "POST", "/v1/backup/config", same, &s); code != 200 || s.Schedule != "monthly" {
+		t.Errorf("the app's schedule: %d %+v", code, s)
+	}
+	// Opening is the operator's, alone or with settings; a request refused opens nothing.
+	for _, req := range []BackupConfigRequest{{Open: ptr(true)}, {Lock: ptr(false)}} {
+		if code := call(t, app, "POST", "/v1/backup/config", req, &e); code != 403 {
+			t.Errorf("the app sending %+v: %d", req, code)
+		}
+	}
+	if code := call(t, d.Handler(), "POST", "/v1/backup/config", BackupConfigRequest{Open: ptr(true), RetentionDays: ptr(-3)}, &e); code != 400 || d.settingsOpen() {
+		t.Errorf("a refused opening: %d, open %v", code, d.settingsOpen())
+	}
+	// Unlocking opens nothing.
+	configure(t, d, BackupConfigRequest{Lock: ptr(true)})
+	configure(t, d, BackupConfigRequest{Lock: ptr(false)})
+	refused("unlocked")
+	if s := configure(t, d, BackupConfigRequest{Open: ptr(true)}); !s.Open || s.Locked {
+		t.Fatalf("opened: %+v", s)
+	}
+	if code := call(t, app, "POST", "/v1/backup/config", BackupConfigRequest{RetentionDays: ptr(7)}, &s); code != 200 || s.RetentionDays != 7 {
+		t.Errorf("the app's retention, open: %d %+v", code, s)
+	}
+	// The lock wins over the opening, and gives it back when taken off.
+	configure(t, d, BackupConfigRequest{Lock: ptr(true)})
+	if code := call(t, app, "POST", "/v1/backup/config", BackupConfigRequest{RetentionDays: ptr(8)}, &e); code != 403 || !strings.Contains(e.Error, "locked") {
+		t.Errorf("open and locked: %d %s", code, e.Error)
+	}
+	configure(t, d, BackupConfigRequest{Lock: ptr(false)})
+	if code := call(t, app, "POST", "/v1/backup/config", BackupConfigRequest{RetentionDays: ptr(30)}, &s); code != 200 {
+		t.Errorf("unlocked, still open: %d", code)
+	}
+	// Closed again, with a setting.
+	if code := call(t, d.Handler(), "POST", "/v1/backup/config", BackupConfigRequest{Open: ptr(false), Schedule: ptr("*-*-* 03:00:00 UTC")}, &s); code != 200 || s.Open {
+		t.Errorf("closed: %d %+v", code, s)
+	}
+	refused("closed")
+	// A save the timer fails is closed already, and not opened yet: the app is left no more than it
+	// had.
+	d.Host = noReload{d.Host}
+	if code := call(t, d.Handler(), "POST", "/v1/backup/config", BackupConfigRequest{Open: ptr(true), Schedule: ptr("monthly")}, &e); code != 500 || d.settingsOpen() {
+		t.Errorf("opening, the save failing: %d, open %v", code, d.settingsOpen())
+	}
+	if err := d.setOpen(true); err != nil {
+		t.Fatal(err)
+	}
+	if code := call(t, d.Handler(), "POST", "/v1/backup/config", BackupConfigRequest{Open: ptr(false), Schedule: ptr("weekly")}, &e); code != 500 || d.settingsOpen() {
+		t.Errorf("closing, the save failing: %d, open %v", code, d.settingsOpen())
+	}
+	// An odd mark opens nothing.
+	if err := os.Mkdir(BackupOpenFile(d.O.Dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	refused("a directory for a mark")
+}
+
+// noReload is a host whose systemd does not reload.
+type noReload struct{ Tool }
+
+func (f noReload) Run(ctx context.Context, c Cmd) ([]byte, error) {
+	if strings.Join(c.Args, " ") == "systemctl daemon-reload" {
+		return nil, errors.New("no reload")
+	}
+	return f.Tool.Run(ctx, c)
+}
+
+// In settings the operator opened, the app's changes are the operator's, unless the operator locked
 // them: then the app saves them unchanged alone, and the lock is the operator's. Each change the
 // app makes is in the journal, and a request refused leaves the lock as it was.
 func TestTheAppChangesTheBackupSettingsUnlessLocked(t *testing.T) {
@@ -1599,13 +1709,15 @@ func TestTheAppChangesTheBackupSettingsUnlessLocked(t *testing.T) {
 	other, _ := age.GenerateX25519Identity()
 	var s BackupSettings
 	var e errOf
-	if s := configure(t, d, validConfig(key)); s.Locked {
+	first := validConfig(key)
+	first.Open = ptr(true)
+	if s := configure(t, d, first); s.Locked || !s.Open {
 		t.Fatalf("the operator's first settings: %+v", s)
 	}
 	if code := call(t, app, "POST", "/v1/backup/config", BackupConfigRequest{Destination: ptr("store:elsewhere")}, &s); code != 200 || s.Destination != "store:elsewhere" {
 		t.Errorf("the app's change, unlocked: %d %+v", code, s)
 	}
-	if code := call(t, app, "POST", "/v1/backup/config", BackupConfigRequest{Lock: ptr(true)}, &e); code != 403 || !strings.Contains(e.Error, "lock is the operator's") {
+	if code := call(t, app, "POST", "/v1/backup/config", BackupConfigRequest{Lock: ptr(true)}, &e); code != 403 || !strings.Contains(e.Error, "is the operator's to say") {
 		t.Errorf("the app locking: %d %s", code, e.Error)
 	}
 	// A request refused (by validation, or by systemd's calendar) sets no lock, nor drops one;

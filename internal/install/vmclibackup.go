@@ -73,7 +73,7 @@ func backupCommand(c *hostClient, name string, stdout, stderr io.Writer) *cobra.
 	var dest, rcloneFile, schedule, profile string
 	var recipients []string
 	var retention, keepLocal int
-	var remove, lock, unlock bool
+	var remove, lock, unlock, open, shut bool
 	config := &cobra.Command{
 		Use:   "config",
 		Short: "Show the backup settings, or change them (the flags given; the others keep their value)",
@@ -86,7 +86,10 @@ func backupCommand(c *hostClient, name string, stdout, stderr io.Writer) *cobra.
 			if lock && unlock {
 				return fmt.Errorf("--lock or --unlock, not both")
 			}
-			for _, n := range []string{"destination", "rclone-config", "recipient", "retention-days", "schedule", "profile", "keep-local", "lock", "unlock"} {
+			if open && shut {
+				return fmt.Errorf("--open or --close, not both")
+			}
+			for _, n := range []string{"destination", "rclone-config", "recipient", "retention-days", "schedule", "profile", "keep-local", "lock", "unlock", "open", "close"} {
 				changed = changed || f.Changed(n)
 			}
 			switch {
@@ -136,6 +139,9 @@ func backupCommand(c *hostClient, name string, stdout, stderr io.Writer) *cobra.
 				if lock || unlock {
 					body.Lock = &lock
 				}
+				if open || shut {
+					body.Open = &open
+				}
 				if err := c.do(ctx, http.MethodPost, "/v1/backup/config", body, &s); err != nil {
 					return err
 				}
@@ -157,8 +163,10 @@ func backupCommand(c *hostClient, name string, stdout, stderr io.Writer) *cobra.
 	cf.StringVar(&profile, "profile", "", "the profile a scheduled backup takes (default: the release's default profile)")
 	cf.IntVar(&keepLocal, "keep-local", 0, fmt.Sprintf("keep the backups on the host rather than send them to a destination: the N latest of the profile (1 to %d; drops the destination and its rclone config; a --destination given drops it)", maxKeepLocal))
 	cf.BoolVar(&remove, "remove", false, "drop the settings: no backup runs")
-	cf.BoolVar(&lock, "lock", false, "the app socket may no longer change the settings (the operator still does)")
-	cf.BoolVar(&unlock, "unlock", false, "the app socket may change the settings again")
+	cf.BoolVar(&lock, "lock", false, "the app socket may change none of the settings (the operator still does), opened or not")
+	cf.BoolVar(&unlock, "unlock", false, "take the lock off: the app socket may change the schedule and the profile, and the others if they are open")
+	cf.BoolVar(&open, "open", false, "let the app socket change the destination, the recipients and the retention too: what can lose the backups")
+	cf.BoolVar(&shut, "close", false, "leave the app socket the schedule and the profile alone (the default)")
 	jsonFlag(config)
 
 	var run BackupRequest
@@ -365,8 +373,11 @@ func printBackupSettings(w io.Writer, ctl string, s BackupSettings) {
 	}
 	fmt.Fprintf(w, "schedule     %s\n", s.Schedule)
 	fmt.Fprintf(w, "profile      %s (of %s)\n", s.Profile, strings.Join(s.Profiles, ", "))
-	if s.Locked {
+	switch {
+	case s.Locked:
 		fmt.Fprintln(w, "locked       the app socket may not change these (--unlock)")
+	case s.Open:
+		fmt.Fprintln(w, "open         the app socket may change the destination, the recipients and the retention too (--close)")
 	}
 }
 

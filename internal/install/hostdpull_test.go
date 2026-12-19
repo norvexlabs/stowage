@@ -701,6 +701,33 @@ type readerFunc func([]byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
+// Kept on the host, one more backup deletes the oldest: when one runs is the operator's, unless
+// it opened the settings (a lock wins).
+func TestTheAppRotatesNoBackupKeptOnTheHost(t *testing.T) {
+	t.Parallel()
+	_, d, _, key := backupVM(t)
+	recip := []string{key.Recipient().String()}
+	app := d.routes(true)
+	for _, c := range []struct {
+		open, lock bool
+		code       int
+	}{{false, false, 403}, {true, true, 403}, {true, false, 202}} {
+		configure(t, d, BackupConfigRequest{KeepLocal: ptr(2), Recipients: recip, Open: ptr(c.open), Lock: ptr(c.lock)})
+		var refusal errOf
+		want := c.code
+		if want == 202 {
+			want = 200
+		}
+		if code := call(t, app, "POST", "/v1/backup/config", BackupConfigRequest{Schedule: ptr("hourly")}, &refusal); code != want {
+			t.Errorf("%+v, the app's schedule: %d %s", c, code, refusal.Error)
+		}
+		if code := call(t, app, "POST", "/v1/backup", nil, &refusal); code != c.code {
+			t.Errorf("%+v, the app's backup: %d %s", c, code, refusal.Error)
+		}
+	}
+	waitJob(t, app)
+}
+
 // A backup streamed out is the operator's, asked for by hand, its recipients its own.
 func TestBackupOutputIsTheOperators(t *testing.T) {
 	t.Parallel()

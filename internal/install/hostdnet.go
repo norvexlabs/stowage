@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -1084,6 +1085,12 @@ func (f netFiles) boot(log io.Writer) error {
 	}
 	reverted := st.Pending != nil
 	if reverted {
+		// The daemon's start journals it.
+		if e, ok := revertedEvent(f.role, rebootedUnconfirmed); ok {
+			if err := markSettled(f.dir, settlementOf(f.role, st.Pending.ID, e)); err != nil {
+				fmt.Fprintf(log, "how the change ends is not recorded: %v\n", err)
+			}
+		}
 		fmt.Fprintf(log, "the network change awaiting confirmation was not confirmed before the reboot: the settings before it come back\n")
 		st = netState{Config: st.Pending.Previous}
 		if err := f.write(st); err != nil {
@@ -1457,7 +1464,7 @@ func (a *netRevert) endedBy() string {
 	switch {
 	case a == nil || a.why == notConfirmed:
 		return "the change's window ended"
-	case a.why == revertAsked:
+	case a.why == revertAsked, a.why == revertAskedApp:
 		return "a revert was asked"
 	case a.why == notApplied:
 		return "the change could not be applied"
@@ -1472,7 +1479,9 @@ func (a *netRevert) endedBy() string {
 const (
 	notConfirmed         = "not confirmed in time"
 	restartedUnconfirmed = "the host daemon restarted before it was confirmed"
-	revertAsked          = "asked"                   // `… revert`
+	revertAsked          = "asked" // `… revert`
+	rebootedUnconfirmed  = "the VM restarted before it was confirmed"
+	revertAskedApp       = "asked through the app socket"
 	notApplied           = "it could not be applied" // a change's restore
 )
 
@@ -1524,6 +1533,10 @@ func (h *Hostd) undo(owner string, attempt int, why string, undo func(context.Co
 	if owner == sshOwner {
 		change = "change of SSH's sources"
 	}
+	ends, journaled := revertedEvent(owner, why)
+	if id, err := h.pendingID(owner); journaled && err == nil && id != "" {
+		h.settling(owner, id, ends)
+	}
 	err := undo(h.ctx)
 	switch {
 	case errors.Is(err, errNothingToUndo):
@@ -1531,6 +1544,7 @@ func (h *Hostd) undo(owner string, attempt int, why string, undo func(context.Co
 		return nil
 	case err == nil:
 		h.O.logf("%s undone: %s", change, why)
+		h.settled(owner)
 	case h.ctx.Err() != nil:
 		h.O.logf("undoing the %s (%s): %v; the daemon stops: its start undoes it", change, why, err)
 	case attempt < revertAttempts:
@@ -1809,8 +1823,10 @@ func (h *Hostd) noPending(f netFiles, st netState) error {
 // secs is not 0, it is recorded as awaiting confirmation, and its window armed, before networkd
 // sees it. A change that fails is undone at once. netMu is held.
 func (h *Hostd) netSet(f netFiles, cur, next *NetConfig, secs int, arm bool) (netState, error) {
-	// A revert of this NIC's still being tried belongs to the change this one replaces.
+	// A revert of this NIC's still being tried belongs to the change this one replaces: journaled
+	// before it.
 	h.netDisarm(f.role)
+	h.settled(f.role)
 	iface := h.netIface(h.ctx, f)
 	st := netState{Config: next}
 	if arm && secs > 0 {
@@ -1838,6 +1854,7 @@ func (h *Hostd) netSet(f netFiles, cur, next *NetConfig, secs int, arm bool) (ne
 // settings. netMu is held.
 func (h *Hostd) dropUnreadable(f netFiles, why error) error {
 	h.netDisarm(f.role) // a revert of f's record, which goes
+	h.settled(f.role)
 	// Applied first, then removed: a drop that fails leaves the record that does not read, so a
 	// re-run drops it again.
 	if err := h.netApply(h.ctx, f, nil, h.netIface(h.ctx, f)); err != nil {
@@ -1855,6 +1872,15 @@ type NetAnswer struct {
 	Message  string      `json:"message"`
 	Override *NetConfig  `json:"override"`
 	Pending  *NetPending `json:"pending,omitempty"`
+}
+
+// networkChanged journals the change action r made of f's override, st being the record it left.
+func (h *Hostd) networkChanged(r *http.Request, f netFiles, action string, st netState) {
+	e := Event{Kind: evNetworkChanged, Target: f.role, Action: action, Reason: netText(st.Config), Via: via(r)}
+	if st.Pending != nil {
+		e.Deadline = &st.Pending.Deadline
+	}
+	h.change(e, st.Pending == nil, nil)
 }
 
 func (h *Hostd) answer(f netFiles, st netState, msg string) NetAnswer {
@@ -1936,6 +1962,9 @@ func (h *Hostd) setNetwork(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		replyErr(w, err)
 		return
+	}
+	if !reflect.DeepEqual(cur.Config, st.Config) {
+		h.networkChanged(r, f, changeSet, st)
 	}
 	msg := "applied"
 	switch {
@@ -2139,7 +2168,7 @@ func (h *Hostd) confirmNetwork(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	a, err := h.confirm()
+	a, err := h.confirm(via(r))
 	if err != nil {
 		replyErr(w, err)
 		return
@@ -2147,9 +2176,9 @@ func (h *Hostd) confirmNetwork(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, a)
 }
 
-// confirm keeps the change awaiting confirmation. One whose window ended — its timer fired, and
+// confirm keeps the change awaiting confirmation, as asked on by's socket. One whose window ended — its timer fired, and
 // waits for netMu — is undone instead. netMu is held.
-func (h *Hostd) confirm() (NetAnswer, error) {
+func (h *Hostd) confirm(by string) (NetAnswer, error) {
 	f, st, err := h.pendingFiles()
 	if err != nil {
 		return NetAnswer{}, err
@@ -2171,11 +2200,14 @@ func (h *Hostd) confirm() (NetAnswer, error) {
 		return NetAnswer{}, fail(http.StatusConflict, "%s: the settings before it are back; %s", ended, f.inForce())
 	}
 	// Recorded first: a confirmation that is not recorded leaves the window armed.
+	h.settling(f.role, st.Pending.ID, Event{Kind: evNetworkChanged, Target: f.role, Action: changeConfirmed, Via: by})
 	st.Pending = nil
 	if err := f.write(st); err != nil {
+		delete(h.endings, f.role) // it did not end
 		return NetAnswer{}, err
 	}
 	h.netDisarm(f.role)
+	h.settled(f.role)
 	if err := f.writeBanner(); err != nil {
 		h.O.logf("the console banner: %v", err)
 	}
@@ -2219,7 +2251,7 @@ func (h *Hostd) revertNetwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.netDisarm(f.role)
-	if err := h.undo(f.role, 1, revertAsked, h.revertWindow(f, st.Pending.ID, st.Pending.Interface)); err != nil {
+	if err := h.undo(f.role, 1, revertBy(r), h.revertWindow(f, st.Pending.ID, st.Pending.Interface)); err != nil {
 		replyErr(w, fmt.Errorf("%w (tried again every %d s)", err, revertRetrySecs))
 		return
 	}
@@ -2262,6 +2294,7 @@ func (h *Hostd) resetNetwork(w http.ResponseWriter, r *http.Request) {
 			replyErr(w, err)
 			return
 		}
+		h.networkChanged(r, f, changeReset, netState{})
 		reply(w, http.StatusOK, h.answer(f, netState{}, fmt.Sprintf("the override did not read (%v): dropped, %s apply", bad.err, f.base())))
 		return
 	}
@@ -2283,6 +2316,7 @@ func (h *Hostd) resetNetwork(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, err)
 		return
 	}
+	h.networkChanged(r, f, changeReset, st)
 	msg := "back to " + f.base()
 	if st.Pending != nil {
 		msg += fmt.Sprintf(": `%s network confirm` keeps them within %d s, else the override comes back", h.R.Ctl(), secs)

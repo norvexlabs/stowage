@@ -250,6 +250,11 @@ type Hostd struct {
 	tokenMu   sync.Mutex
 	token     string
 	tokenFile os.FileInfo
+	// changes are the changes' entries on their way to the journal.
+	changes changes
+	// endings are the ends of the changes awaiting confirmation not journaled yet, by owner
+	// (settling). netMu guards it.
+	endings map[string]settlement
 }
 
 // job is a long run the daemon does on its own: an upgrade.
@@ -636,6 +641,10 @@ func (h *Hostd) Serve(ctx context.Context, path string) error {
 			_ = srv.Shutdown(shut)
 		}
 	}()
+	h.changes.mu.Lock()
+	h.changes.serving = true
+	h.changes.mu.Unlock()
+	h.writeQueued() // what the journal refused as the daemon started, tried again from now on
 	h.netMu.Lock()
 	errs := make(chan error, len(servers))
 	for i, srv := range servers {
@@ -700,6 +709,7 @@ func (h *Hostd) Serve(ctx context.Context, path string) error {
 	case <-time.After(backupStopWait):
 		h.O.logf("a backup or a rollback did not finish within %s", backupStopWait)
 	}
+	h.closeChanges() // last: a rollback's or a request's end is in it
 	return first
 }
 
@@ -1544,6 +1554,9 @@ func (h *Hostd) execService(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, ExecResult{Stdout: stdout.buf.Bytes(), Stderr: stderr.buf.Bytes(), StdoutCut: stdout.over, StderrCut: stderr.over, Exit: int(code)})
 }
 
+// serviceActionWait bounds a service's stop, start or restart.
+const serviceActionWait = 10 * time.Minute
+
 func (h *Hostd) serviceAction(w http.ResponseWriter, r *http.Request) {
 	in, _ := h.run()
 	if _, err := h.installed(in); err != nil {
@@ -1591,9 +1604,17 @@ func (h *Hostd) serviceAction(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, err)
 		return
 	}
-	// Done or not, the service may have changed.
-	_, err = in.Compose(r.Context(), env, nil, append(args, svc)...)
+	// Done or not, the service may have changed. The daemon's context: a client gone (a service that
+	// restarts itself) stops neither the action nor what the journal says of it.
+	ctx, cancel := context.WithTimeout(h.ctx, serviceActionWait)
+	defer cancel()
+	_, err = in.Compose(ctx, env, nil, append(args, svc)...)
 	h.changed()
+	e := Event{Kind: evServiceAction, Target: svc, Action: r.PathValue("action"), State: "done", Via: via(r)}
+	if err != nil {
+		e.State = "failed"
+	}
+	h.change(e, true, nil)
 	if err != nil {
 		replyErr(w, err)
 		return

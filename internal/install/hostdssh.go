@@ -567,6 +567,7 @@ func (h *Hostd) setSSHAllow(w http.ResponseWriter, r *http.Request) {
 		h.O.logf("the change's deadline, counted from its load, is not recorded (the one before stands): %v", err)
 	}
 	h.armRevert(sshOwner, st.Pending.Deadline, 1, notConfirmed, h.sshRevert(st.Pending.ID))
+	h.change(Event{Kind: evSSHChanged, Action: changeSet, Reason: sourcesText(next), Via: via(r), Deadline: &st.Pending.Deadline}, false, nil)
 	msg := fmt.Sprintf("applied: `%s ssh-allow confirm`, run over a new SSH connection (not a shared one: `ssh -S none`), keeps it within %d s, else the sources before it come back", h.R.Ctl(), secs)
 	a, err := h.sshAnswer(msg)
 	if err != nil {
@@ -609,12 +610,15 @@ func (h *Hostd) confirmSSHAllow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Recorded first: a confirmation that is not recorded leaves the window armed.
+	h.settling(sshOwner, st.Pending.ID, Event{Kind: evSSHChanged, Action: changeConfirmed, Via: via(r)})
 	st.Pending = nil
 	if err := h.sshWrite(st); err != nil {
+		delete(h.endings, sshOwner) // it did not end
 		replyErr(w, err)
 		return
 	}
 	h.netDisarm(sshOwner)
+	h.settled(sshOwner)
 	a, err := h.sshAnswer("confirmed")
 	if err != nil {
 		replyErr(w, err)
@@ -640,7 +644,7 @@ func (h *Hostd) revertSSHAllow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.netDisarm(sshOwner)
-	if err := h.undo(sshOwner, 1, revertAsked, h.sshRevert(st.Pending.ID)); err != nil {
+	if err := h.undo(sshOwner, 1, revertBy(r), h.sshRevert(st.Pending.ID)); err != nil {
 		replyErr(w, fmt.Errorf("%w (tried again every %d s)", err, revertRetrySecs))
 		return
 	}
@@ -661,6 +665,12 @@ const sshBootCmd = "ssh-boot"
 // and loaded. A record that does not read fails the unit, the seed's sources (or the image's) left.
 func (h *Hostd) sshBoot(ctx context.Context) error {
 	st, set, err := h.sshRead()
+	if err == nil && st.Pending != nil {
+		// The daemon's start journals it.
+		if e, ok := revertedEvent(sshOwner, rebootedUnconfirmed); ok {
+			h.settling(sshOwner, st.Pending.ID, e)
+		}
+	}
 	switch {
 	case err != nil:
 		return fmt.Errorf("SSH's sources: %w", err)

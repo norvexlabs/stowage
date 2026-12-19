@@ -126,6 +126,9 @@ type BackupSettings struct {
 	KeepLocal int `json:"keep_local,omitempty"`
 	// Locked: the settings are the operator's; the app socket may not change them.
 	Locked bool `json:"locked"`
+	// Open: the operator lets the app socket change where the backups go, who decrypts them and
+	// how long they are kept; without it, the app changes the schedule and the profile alone.
+	Open bool `json:"open"`
 	// Profiles are the ones the release declares.
 	Profiles []string `json:"profiles"`
 }
@@ -145,6 +148,9 @@ type BackupConfigRequest struct {
 	// Lock locks (true) or unlocks the settings against the app socket; the operator's alone,
 	// kept apart from the settings (BackupLockFile).
 	Lock *bool `json:"lock,omitempty"`
+	// Open opens (true) or closes to the app socket the settings that can lose the backups; the
+	// operator's alone, kept apart from the settings (BackupOpenFile).
+	Open *bool `json:"open,omitempty"`
 }
 
 // BackupRequest is POST /v1/backup's body.
@@ -202,6 +208,10 @@ func BackupLastFile(dir string) string { return filepath.Join(dir, "backup-last.
 // BackupLockFile marks the backup settings locked against the app socket. It is no part of the
 // settings: removing them keeps it.
 func BackupLockFile(dir string) string { return filepath.Join(dir, "backup-settings.lock") }
+
+// BackupOpenFile marks the backup settings open: the app socket may also change the ones that can
+// lose the backups (appGuarded). The lock wins over it; removing the settings keeps it.
+func BackupOpenFile(dir string) string { return filepath.Join(dir, "backup-settings.open") }
 
 // BackupRcloneFile holds the SHA-256 of the last rclone config the operator saved. rclone runs the
 // programs its config names, as root: on the VM, a saved config whose digest is not this one (one
@@ -499,11 +509,12 @@ func localTarget(sections map[string]map[string]string, remote string, seen map[
 }
 
 // backupSettings is what GET /v1/backup/config shows of c (nil: none).
-func backupSettings(c *BackupConfig, pg *providers.AgeRclone, locked bool, from string) BackupSettings {
-	s := BackupSettings{Recipients: []string{}, RetentionDays: defaultRetentionDays, Schedule: defaultBackupSchedule, Profile: pg.Default, Profiles: sortedKeys(pg.Profiles), Locked: locked}
+func (h *Hostd) backupSettings(c *BackupConfig, pg *providers.AgeRclone) BackupSettings {
+	locked, open, from := h.settingsLocked(), h.settingsOpen(), h.rcloneFrom(c)
+	s := BackupSettings{Recipients: []string{}, RetentionDays: defaultRetentionDays, Schedule: defaultBackupSchedule, Profile: pg.Default, Profiles: sortedKeys(pg.Profiles), Locked: locked, Open: open}
 	if c != nil {
 		s = BackupSettings{Configured: true, Destination: c.Destination, RcloneConfigSet: c.RcloneConfig != "", RcloneConfigFrom: from, Recipients: c.Recipients,
-			RetentionDays: c.RetentionDays, Schedule: c.Schedule, Profile: c.Profile, KeepLocal: c.KeepLocal, Profiles: s.Profiles, Locked: locked}
+			RetentionDays: c.RetentionDays, Schedule: c.Schedule, Profile: c.Profile, KeepLocal: c.KeepLocal, Profiles: s.Profiles, Locked: locked, Open: open}
 	}
 	return s
 }
@@ -536,18 +547,92 @@ func (h *Hostd) settingsLocked() bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
+// settingsOpen is whether the operator opened the settings (BackupOpenFile): a mark that cannot be
+// read as a file is none.
+func (h *Hostd) settingsOpen() bool {
+	fi, err := os.Stat(BackupOpenFile(h.O.Dir))
+	return err == nil && fi.Mode().IsRegular()
+}
+
 // setLock sets the lock, or removes it.
 func (h *Hostd) setLock(on bool) error {
+	return setMark(BackupLockFile(h.O.Dir), on, "the backup settings are the operator's: `backup config --unlock` takes the lock off\n")
+}
+
+// setOpen opens the settings, or closes them.
+func (h *Hostd) setOpen(on bool) error {
+	return setMark(BackupOpenFile(h.O.Dir), on, "the app socket may change the backups' destination, recipients and retention too: `backup config --close` leaves it the schedule and the profile\n")
+}
+
+// setMark makes the file path, holding text, or removes it.
+func setMark(path string, on bool, text string) error {
 	if !on {
-		if err := os.Remove(BackupLockFile(h.O.Dir)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		return nil
 	}
-	return writeAtomic(BackupLockFile(h.O.Dir), strings.NewReader("the backup settings are the operator's: `backup config --unlock` gives them back to the app socket\n"), 0o600, nil)
+	return writeAtomic(path, strings.NewReader(text), 0o600, nil)
 }
 
-// setsAny is whether req changes a setting (Lock is none).
+// setMarks applies what req asks of the marks that keep the app from the settings: before a save,
+// those that keep it from more; after it (or alone), those that let it change more. A request
+// refused or cut halfway so leaves the app no more than it had.
+func (h *Hostd) setMarks(req BackupConfigRequest, tighter bool) error {
+	if req.Lock != nil && *req.Lock == tighter {
+		if err := h.setLock(*req.Lock); err != nil {
+			return err
+		}
+	}
+	if req.Open != nil && *req.Open != tighter {
+		return h.setOpen(*req.Open)
+	}
+	return nil
+}
+
+// appAllowed are the settings the app socket changes when the operator opened no more: every
+// other one can lose the backups, or hand them to another. Kept on the host, a backup more deletes
+// the oldest, so when they run is guarded too (and a run itself: appRuns).
+func appAllowed(was BackupConfig) []string {
+	if was.KeepLocal > 0 {
+		return []string{"profile"}
+	}
+	return []string{"schedule", "profile"}
+}
+
+// appRuns refuses the app a backup while the backups are kept on the host (keep_local), unless the
+// operator opened the settings: each one deletes the oldest.
+func (h *Hostd) appRuns() error {
+	h.backupMu.Lock()
+	defer h.backupMu.Unlock()
+	cur, err := h.decodeBackup()
+	if err != nil || cur == nil || cur.KeepLocal == 0 || h.settingsOpen() && !h.settingsLocked() {
+		return err
+	}
+	return refuseAs(http.StatusForbidden, "", "the backups are kept on the host, the %d latest: one more deletes the oldest, so it is the operator's, backup run over SSH (or backup config --open)", cur.KeepLocal)
+}
+
+// appRefused is why the app may not make of was the settings c (nil: it may): locked, no change at
+// all; not open, no change but appAllowed's.
+func (h *Hostd) appRefused(was, c BackupConfig) error {
+	changed := backupChanges(was, c)
+	if len(changed) == 0 {
+		return nil
+	}
+	if h.settingsLocked() {
+		return fail(http.StatusForbidden, "the backup settings are locked: the operator changes them, backup config over SSH")
+	}
+	if h.settingsOpen() {
+		return nil
+	}
+	changed = slices.DeleteFunc(changed, func(s string) bool { return slices.Contains(appAllowed(was), s) })
+	if len(changed) == 0 {
+		return nil
+	}
+	return fail(http.StatusForbidden, "%s: the operator's to change, backup config over SSH (backup config --open lets the app change the destination, the recipients and the retention too)", strings.Join(changed, ", "))
+}
+
+// setsAny is whether req changes a setting (Lock and Open are none).
 func (req BackupConfigRequest) setsAny() bool {
 	return req.Destination != nil || req.RcloneConfig != nil || len(req.Recipients) > 0 || req.RetentionDays != nil || req.Schedule != nil || req.Profile != nil || req.KeepLocal != nil
 }
@@ -568,7 +653,7 @@ func (h *Hostd) backupConfig(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, err)
 		return
 	}
-	reply(w, http.StatusOK, backupSettings(c, pg, h.settingsLocked(), h.rcloneFrom(c)))
+	reply(w, http.StatusOK, h.backupSettings(c, pg))
 }
 
 func (h *Hostd) setBackupConfig(w http.ResponseWriter, r *http.Request) {
@@ -589,30 +674,32 @@ func (h *Hostd) setBackupConfig(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, err)
 		return
 	}
-	// Through the app socket, while the operator locked them, the settings stay as they are (a
-	// console saving its whole form unchanged passes): the lock is the operator's to set. The
-	// operator's lock is written before the settings, an unlock after them, so a request refused
-	// or cut halfway leaves them locked.
-	app, locked := fromApp(r), h.settingsLocked()
-	if req.Lock != nil && app {
-		replyErr(w, fail(http.StatusForbidden, "the backup settings' lock is the operator's: backup config --lock over SSH"))
+	// Through the app socket, a setting the app may not change stays as it is (a console saving its
+	// whole form unchanged passes): what it may change is the operator's to say.
+	app := fromApp(r)
+	if app && (req.Lock != nil || req.Open != nil) {
+		replyErr(w, fail(http.StatusForbidden, "what the app may change of the backup settings is the operator's to say: backup config --lock, --unlock, --open or --close over SSH"))
 		return
 	}
 	if err := appRclone(app, req); err != nil {
 		replyErr(w, err)
 		return
 	}
-	c := mergeBackup(cur, req, pg)
-	if app && locked && backupChanges(cur, c) != "" {
-		replyErr(w, fail(http.StatusForbidden, "the backup settings are locked: the operator changes them, backup config over SSH"))
-		return
-	}
-	if req.Lock != nil && !req.setsAny() {
-		if err := h.setLock(*req.Lock); err != nil {
+	was, c := mergeBackup(cur, BackupConfigRequest{}, pg), mergeBackup(cur, req, pg)
+	if app {
+		if err := h.appRefused(was, c); err != nil {
 			replyErr(w, err)
 			return
 		}
-		reply(w, http.StatusOK, backupSettings(cur, pg, *req.Lock, h.rcloneFrom(cur)))
+	}
+	if (req.Lock != nil || req.Open != nil) && !req.setsAny() {
+		for _, tighter := range []bool{true, false} {
+			if err := h.setMarks(req, tighter); err != nil {
+				replyErr(w, err)
+				return
+			}
+		}
+		reply(w, http.StatusOK, h.backupSettings(cur, pg))
 		return
 	}
 	if _, err := validBackup(c, pg); err != nil {
@@ -623,12 +710,9 @@ func (h *Hostd) setBackupConfig(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, err)
 		return
 	}
-	if req.Lock != nil && *req.Lock {
-		if err := h.setLock(true); err != nil {
-			replyErr(w, err)
-			return
-		}
-		locked = true
+	if err := h.setMarks(req, true); err != nil {
+		replyErr(w, err)
+		return
 	}
 	// The digest is written before the settings: a save cut between them leaves a config whose
 	// digest is not the one kept, which is never run.
@@ -642,9 +726,9 @@ func (h *Hostd) setBackupConfig(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, err)
 		return
 	}
-	if changed := backupChanges(cur, c); app && changed != "" {
+	if changed := backupChanges(was, c); app && len(changed) > 0 {
 		// The operator reads what the app changed in the journal (`events`).
-		if _, err := h.event(Event{Kind: evBackupConfig, Reason: "changed through the app socket: " + changed}); err != nil {
+		if _, err := h.event(Event{Kind: evBackupConfig, Reason: "changed through the app socket: " + strings.Join(changed, ", "), Via: viaApp}); err != nil {
 			h.O.logf("backup settings: the event: %v", err)
 		}
 	}
@@ -652,14 +736,11 @@ func (h *Hostd) setBackupConfig(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, fmt.Errorf("the settings are saved, but the timer did not take the schedule: %w", err))
 		return
 	}
-	if req.Lock != nil && !*req.Lock {
-		if err := h.setLock(false); err != nil {
-			replyErr(w, fmt.Errorf("the settings are saved and applied, but they stay locked: %w", err))
-			return
-		}
-		locked = false
+	if err := h.setMarks(req, false); err != nil {
+		replyErr(w, fmt.Errorf("the settings are saved and applied, but the app may change no more of them than before: %w", err))
+		return
 	}
-	reply(w, http.StatusOK, backupSettings(&c, pg, locked, h.rcloneFrom(&c)))
+	reply(w, http.StatusOK, h.backupSettings(&c, pg))
 }
 
 // mergeBackup is the settings req makes of cur (nil: none yet, the defaults): a field req leaves
@@ -698,13 +779,9 @@ func mergeBackup(cur *BackupConfig, req BackupConfigRequest, pg *providers.AgeRc
 	return c
 }
 
-// backupChanges names the settings c changes of cur (nil: none yet), the secrets by name only;
-// empty when none.
-func backupChanges(cur *BackupConfig, c BackupConfig) string {
-	var was BackupConfig
-	if cur != nil {
-		was = *cur
-	}
+// backupChanges names the settings c changes of was (the defaults when none are saved yet), the
+// secrets by name only.
+func backupChanges(was, c BackupConfig) []string {
 	var out []string
 	for _, f := range []struct {
 		name    string
@@ -718,7 +795,7 @@ func backupChanges(cur *BackupConfig, c BackupConfig) string {
 			out = append(out, f.name)
 		}
 	}
-	return strings.Join(out, ", ")
+	return out
 }
 
 func (h *Hostd) removeBackupConfig(w http.ResponseWriter, r *http.Request) {
@@ -739,7 +816,7 @@ func (h *Hostd) removeBackupConfig(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, err)
 		return
 	}
-	reply(w, http.StatusOK, backupSettings(nil, pg, h.settingsLocked(), ""))
+	reply(w, http.StatusOK, h.backupSettings(nil, pg))
 }
 
 // checkSchedule asks systemd whether s is a calendar event it reads.
@@ -1065,6 +1142,11 @@ func (h *Hostd) startBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	var p *backupPlan
 	j, err := h.startJobWhenFree(r.Context(), wait, "backup", func() (string, error) {
+		if fromApp(r) {
+			if err := h.appRuns(); err != nil {
+				return "", err
+			}
+		}
 		var err error
 		p, err = h.planBackup(r.Context(), req)
 		if err != nil {
@@ -1878,6 +1960,27 @@ func (h *Hostd) listBackups(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, list)
 }
 
+// appVerifies refuses the app the proposed settings it may not save (appRefused).
+func (h *Hostd) appVerifies(req BackupConfigRequest) error {
+	pg, err := h.pgBackup()
+	if err != nil {
+		return err
+	}
+	h.backupMu.Lock()
+	defer h.backupMu.Unlock()
+	cur, err := h.decodeBackup()
+	if err != nil {
+		return err
+	}
+	if err := appRclone(true, req); err != nil {
+		return err
+	}
+	if err := h.appRefused(mergeBackup(cur, BackupConfigRequest{}, pg), mergeBackup(cur, req, pg)); err != nil {
+		return fail(http.StatusForbidden, "%v: verify the saved settings (a request without any), or the operator verifies others over SSH", err)
+	}
+	return nil
+}
+
 // verifyProbe is the file `backup verify` writes, again each time.
 func verifyProbe(name string) string { return name + "-verify.txt" }
 
@@ -1890,16 +1993,18 @@ func (h *Hostd) verifyBackup(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, err)
 		return
 	}
-	if req.Lock != nil {
-		replyErr(w, fail(http.StatusBadRequest, "lock is a setting to save (POST /v1/backup/config), not one verify tries"))
+	if req.Lock != nil || req.Open != nil {
+		replyErr(w, fail(http.StatusBadRequest, "lock and open are to save (POST /v1/backup/config), not settings verify tries"))
 		return
 	}
 	proposed := req.setsAny()
-	// Locked, the app verifies the saved settings alone: a proposed destination would have the
-	// daemon write where the operator did not say.
-	if proposed && fromApp(r) && h.settingsLocked() {
-		replyErr(w, fail(http.StatusForbidden, "the backup settings are locked: verify the saved ones (a request without settings), or the operator verifies others over SSH"))
-		return
+	// The app verifies the settings it could save: another destination would have the daemon write
+	// where the operator did not say.
+	if proposed && fromApp(r) {
+		if err := h.appVerifies(req); err != nil {
+			replyErr(w, err)
+			return
+		}
 	}
 	var in *Installer
 	var c *BackupConfig
@@ -1983,7 +2088,7 @@ func (h *Hostd) backupStatus(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, err)
 		return
 	}
-	st := BackupStatus{Settings: backupSettings(c, pg, h.settingsLocked(), h.rcloneFrom(c))}
+	st := BackupStatus{Settings: h.backupSettings(c, pg)}
 	if out, err := h.Host.Run(r.Context(), Cmd{Args: []string{"systemctl", "show", "--property", "NextElapseUSecRealtime", "--value", h.backupTimer()}}); err == nil {
 		if next := strings.TrimSpace(string(out)); next != "" && next != "n/a" {
 			st.Next = next

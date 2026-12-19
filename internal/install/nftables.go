@@ -724,6 +724,9 @@ func (h *Hostd) setElements(w http.ResponseWriter, r *http.Request) {
 		}
 		*op.done = len(op.elems)
 	}
+	if added+deleted > 0 {
+		h.change(Event{Kind: evSetChanged, Target: table + "/" + set, Via: via(r), Added: added, Deleted: deleted}, true, nil)
+	}
 	// A client gone once nft changed the set does not keep its flows: the flows step runs on.
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), setFlowsWait)
 	defer cancel()

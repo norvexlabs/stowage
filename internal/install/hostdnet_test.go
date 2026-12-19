@@ -1137,7 +1137,7 @@ func TestAConfirmationAfterTheWindowUndoesTheChange(t *testing.T) {
 	h.netMu.Lock()
 	done := timers.fire(t)
 	eventually(t, "the timer fired", func() bool { a := h.netReverts[""]; return a != nil && a.fired.Load() })
-	_, err := h.confirm()
+	_, err := h.confirm(viaOperator)
 	h.netMu.Unlock()
 	if err == nil || !strings.Contains(err.Error(), "the change's window ended: the settings before it are back; in force: network: the cloud-config's network") {
 		t.Fatalf("%v", err)
@@ -1527,7 +1527,7 @@ func TestAConfirmationPastTheDeadlineWithNoTimerUndoes(t *testing.T) {
 		h.netMu.Unlock()
 		t.Fatal(err)
 	}
-	_, err = h.confirm()
+	_, err = h.confirm(viaOperator)
 	h.netMu.Unlock()
 	if err == nil || !strings.Contains(err.Error(), "the change's window ended: the settings before it are back") {
 		t.Fatalf("%v", err)
@@ -1559,7 +1559,7 @@ func TestAConfirmationBeforeTheDeadlineWithNoTimerKeeps(t *testing.T) {
 		h.netMu.Unlock()
 		t.Fatal(err)
 	}
-	a, err := h.confirm()
+	a, err := h.confirm(viaOperator)
 	h.netMu.Unlock()
 	if err != nil || a.Message != "confirmed" {
 		t.Fatalf("%v %+v", err, a)
