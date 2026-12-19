@@ -67,8 +67,8 @@ fi
 # those, the steps they need (NEEDS, the state they leave) and the ones every run needs (the
 # project, its ship and its mirror, the VM, its install, and its destroy unless E2E_KEEP_VM keeps
 # it); a step checks what an earlier one left only when that one ran (ran <id>). Unset, every step.
-STEPS=(docker-k8s kit-vm vm install firewall listen tune retune l4 app-socket mirror-login disk seed audit front kits reset-db backups restore allow sshallow upgrade nic rollback fallback barrier cross network uplinks radio recovery destroy)
-declare -A NEEDS=([kit-vm]=docker-k8s [kits]=docker-k8s [restore]=backups [upgrade]="retune backups allow" [nic]=upgrade [rollback]=upgrade [fallback]=rollback [barrier]=fallback [cross]=barrier [uplinks]=nic [radio]=uplinks)
+STEPS=(docker-k8s kit-vm vm install firewall listen tune retune l4 app-socket mirror-login disk seed audit front kits reset-db backups restore allow sshallow upgrade nic rollback fallback barrier cross network uplinks radio lan recovery destroy)
+declare -A NEEDS=([kit-vm]=docker-k8s [kits]=docker-k8s [restore]=backups [upgrade]="retune backups allow" [nic]=upgrade [rollback]=upgrade [fallback]=rollback [barrier]=fallback [cross]=barrier [uplinks]=nic [radio]=uplinks [lan]=radio)
 declare -A WANT=() RAN=()
 # want <id>: the step is asked for, with the steps it needs.
 want() {
@@ -1675,6 +1675,140 @@ UNIT
 	((started >= 14 && started <= 60)) || fail "the boot waited $started s for the network with the primary down"
 	on_vm "sudo systemctl disable --quiet cable-out.service; sudo rm -rf /etc/systemd/system/cable-out.service '/run/systemd/network/$file.d/99-cable.conf'; sudo networkctl reload; sudo networkctl up uplink" || fail "bringing the primary back"
 	uplinks_are '.uplinks[0] | .state != "down" and (.addresses | length > 0)' "the primary does not come back"
+}
+
+# The VM's LAN without a NIC for it: each port a veth pair, its other end a client in a namespace of
+# its own. The DHCP server answers there alone, never on the network the VM is on.
+LAN_SH=$(cat <<'SH'
+set -e
+for n in 1 2; do
+	ip netns add "pc$n"
+	ip link add "port$n" type veth peer name e netns "pc$n"
+	ip -n "pc$n" link set e address "02:00:00:00:77:0$n"
+	ip -n "pc$n" link set lo up
+	ip -n "pc$n" link set e up
+done
+ip link show tailscale0 >/dev/null 2>&1 || {
+	ip netns add vpnpeer
+	ip link add tailscale0 type veth peer name c0 netns vpnpeer
+	ip addr add 100.64.0.1/24 dev tailscale0
+	ip link set tailscale0 up
+	ip -n vpnpeer addr add 100.64.0.2/24 dev c0
+	ip -n vpnpeer link set c0 up
+	ip -n vpnpeer route add default via 100.64.0.1
+}
+# In /run: the VM's /tmp runs no program (noexec), and udhcpc says nothing of a script it cannot run.
+cat >/run/lease.sh <<'L'
+#!/bin/sh
+case $1 in bound|renew) ip addr flush dev $interface; ip addr add $ip/$mask dev $interface; ip route replace default via $router; echo "$ip $router $dns";; esac
+L
+chmod +x /run/lease.sh
+SH
+)
+
+step_lan() {
+	step "a release with a LAN: a bridge over two ports, up with neither there, leases its clients an address, answers their DNS, and lets them reach each other, out by the uplink in use and a VPN's peer; the operator moves it, the app only reads it; its leases outlive a reboot"
+	local port boot rc=0 pid
+	port=$(free_port)
+	python3 "$WORK/check.py" "$MIRROR_IP" "$port" 2>"$WORK/check.log" &
+	pid=$!
+	CLEANUP+=("kill $pid 2>/dev/null")
+	python3 - "$P/stowage.yaml" "http://$MIRROR_IP:$port/check" <<'PY'
+import re, sys
+path, check = sys.argv[1:]
+s = open(path).read()
+air = "    air: { kind: wifi, reason: \"the third uplink\" }\n"
+assert s.count(air) == 1
+s = s.replace(air, air + """    port1: { optional: true, reason: "the LAN's first port" }
+    port2: { optional: true, reason: "the LAN's second port" }
+    lan: { kind: bridge, members: [port1, port2], address: 192.168.77.1/24, dhcp: { pool: 192.168.77.100-192.168.77.149, lease: 1h }, forward: [uplink, edge, ts], reason: "the box's LAN" }
+""")
+s, n = re.subn(r"(ts: \{ kind: tun, device: tailscale0, forward: \[uplink, edge)\]", r"\1, lan]", s)
+assert n == 1, "ts"
+s, n = re.subn(r'check: "[^"]*"', 'check: "%s"' % check, s)
+assert n == 1, "check"
+assert s.count("    tcpdump: {") == 1
+s = s.replace("    tcpdump: {", "    busybox: { reason: \"a DHCP client for the test's LAN\" }\n    tcpdump: {")
+open(path, "w").write(s)
+PY
+	release 1.0.7
+	boot=$(boot_id)
+	on_vm sudo notes-stow upgrade --yes --skip-backup >"$WORK/lan-upgrade.txt" 2>&1 || rc=$?
+	[[ $rc == 0 || $rc == 255 ]] || { cat "$WORK/lan-upgrade.txt"; fail "the upgrade to the release with a LAN exited $rc"; }
+	back_on 1.0.7 active "with a LAN" "$boot"
+	healthy_postgres "with a LAN"
+	# lan_is <jq test> <what>: `lan --json` passes the test within a minute.
+	lan_is() {
+		local deadline=$((SECONDS + 60))
+		until on_vm notes-stow lan --json >"$WORK/lan.json" 2>"$WORK/lan.err" && jq -e "$1" "$WORK/lan.json" >/dev/null; do
+			((SECONDS < deadline)) || {
+				cat "$WORK/lan.err" "$WORK/lan.json"
+				on_vm 'networkctl list; networkctl status lan; systemctl status systemd-networkd-persistent-storage.service var-lib-systemd-network.mount --no-pager; sudo ls -lR /usr/local/networkd; sudo nft list table inet notes; sudo journalctl -b -u systemd-networkd -u notes-hostd --no-pager | tail -40' || true
+				fail "$2"
+			}
+			sleep 2
+		done
+	}
+	lan_is '.lans[0] | .role == "lan" and .addresses == ["192.168.77.1/24"] and ([.ports[].state] == ["absent", "absent"]) and .leases == [] and (has("clash") or has("error") | not)' "the LAN is not up with no port there"
+	on_vm findmnt -n -o SOURCE /var/lib/systemd/network | drained -q '\[/networkd\]$' || { on_vm findmnt /var/lib/systemd/network || true; fail "networkd's leases are not on the persistent partition"; }
+	on_vm "cat >/tmp/lan.sh" <<<"$LAN_SH"
+	on_vm sudo sh /tmp/lan.sh || fail "the LAN's ports and clients on the VM"
+	lan_is '[.lans[0].ports[].state] == ["up", "up"]' "the ports are not the bridge's"
+	# lease <n>: the client n's address, router and DNS server, by DHCP.
+	lease() { on_vm sudo ip netns exec "pc$1" busybox udhcpc -i e -n -q -t 5 -T 3 -s /run/lease.sh -x "hostname:pc$1" 2>"$WORK/lease$1.err" | sed -n '/^[0-9.]* [0-9.]* /p'; }
+	local a b
+	a=$(lease 1); b=$(lease 2)
+	[[ $a =~ ^192\.168\.77\.1[0-4][0-9]\ 192\.168\.77\.1\ 192\.168\.77\.1$ && $b =~ ^192\.168\.77\.1[0-4][0-9]\ 192\.168\.77\.1\ 192\.168\.77\.1$ && $a != "$b" ]] ||
+		{ cat "$WORK"/lease[12].err; on_vm 'findmnt -T /run/lease.sh; ls -l /run/lease.sh; sudo /run/lease.sh; echo "lease.sh: $?"; sudo journalctl -b -k --no-pager | grep -i apparmor | tail -5; sudo nft list table inet notes; networkctl status lan' || true; fail "the clients' leases: '$a', '$b'"; }
+	lan_is '[.lans[0].leases[] | .hostname + " " + .mac] | sort == ["pc1 02:00:00:00:77:01", "pc2 02:00:00:00:77:02"]' "the leases told are not the clients'"
+	on_vm notes-stow status >"$WORK/status.txt" 2>&1 && grep -q '^lan        lan 192.168.77.1/24; 2 DHCP client(s)$' "$WORK/status.txt" || { cat "$WORK/status.txt"; fail "status does not tell the LAN"; }
+	pc() { local n=$1; shift; on_vm sudo ip netns exec "pc$n" "$@"; }
+	pc 1 ping -c 2 -W 3 "${b%% *}" >/dev/null || { on_vm 'sudo nft list chain inet notes forward; sudo iptables -S' || true; fail "the LAN's clients do not reach each other"; }
+	pc 1 ping -c 2 -W 3 100.64.0.2 >/dev/null || fail "a LAN client does not reach the VPN's peer"
+	local peer
+	peer=$(on_vm 'ip netns list' | sed -n 's/^\(vpnpeer\|vpnclient\|ap\).*/\1/p' | sed -n 1p)
+	on_vm sudo ip netns exec "$peer" ping -c 2 -W 3 "${a%% *}" >/dev/null || fail "the VPN's peer does not reach a LAN client"
+	# Names: the VM's resolver behind the LAN's address, over UDP and TCP, and by no other way in.
+	pc 1 busybox nslookup "$ADDR" 192.168.77.1 >"$WORK/lan-dns.txt" 2>&1 || grep -qE 'NXDOMAIN|find' "$WORK/lan-dns.txt" || { cat "$WORK/lan-dns.txt"; fail "a LAN client's DNS question is not answered"; }
+	pc 1 timeout 5 bash -c "'echo >/dev/tcp/192.168.77.1/53'" || fail "the LAN's DNS does not answer over TCP"
+	! pc 1 timeout 5 bash -c "'echo >/dev/tcp/169.254.53.53/53'" 2>/dev/null || fail "a LAN client reaches the VM's resolver by its own address"
+	# Out, by each uplink in turn, under its address.
+	local ip_uplink ip_edge
+	ip_uplink=$(on_vm ip -4 -o addr show dev uplink | sed -n 's/.* inet \([0-9.]*\)\/.*/\1/p' | sed -n 1p)
+	ip_edge=$(on_vm ip -4 -o addr show dev edge | sed -n 's/.* inet \([0-9.]*\)\/.*/\1/p' | sed -n 1p)
+	lan_out() {
+		[[ $(pc 1 curl -s -m 10 "http://$MIRROR_IP:$port/page") == "reached as $1" ]] || { on_vm 'ip route; sudo nft list table inet notes' || true; tail -5 "$WORK/check.log"; fail "a LAN client does not get out $2"; }
+	}
+	uplinks_are '.active == "uplink" and .uplinks[0].state == "online" and .uplinks[1].state == "online"' "the uplinks beside the LAN"
+	lan_out "$ip_uplink" "by the first uplink"
+	on_vm notes-stow uplinks prefer edge >"$WORK/uplinks.txt" 2>&1 || { cat "$WORK/uplinks.txt"; fail "uplinks prefer edge beside the LAN"; }
+	uplinks_are '.active == "edge"' "edge preferred is not in use beside the LAN"
+	lan_out "$ip_edge" "by the second uplink"
+	on_vm notes-stow uplinks auto >"$WORK/uplinks.txt" 2>&1 || { cat "$WORK/uplinks.txt"; fail "uplinks auto beside the LAN"; }
+	# An address kept for a client moves nothing; a move waits for its confirmation, and comes back.
+	on_vm notes-stow network set --role lan --mode static --dhcp-reserve 02:00:00:00:77:02=192.168.77.20 >"$WORK/lan-set.txt" 2>&1 && grep -q '^applied' "$WORK/lan-set.txt" && ! grep -q confirm "$WORK/lan-set.txt" ||
+		{ cat "$WORK/lan-set.txt"; fail "an address kept for a client"; }
+	b=$(lease 2)
+	[[ $b == "192.168.77.20 "* ]] || fail "the client with an address kept has '$b'"
+	! on_vm notes-stow network set --role lan --mode static --address 10.77.0.1/24 >"$WORK/lan-set.txt" 2>&1 && grep -q -- '--dhcp-pool' "$WORK/lan-set.txt" || { cat "$WORK/lan-set.txt"; fail "a move out of the pool is not refused, naming the flag"; }
+	on_vm notes-stow network set --role lan --mode static --address 10.77.0.1/24 --dhcp-pool 10.77.0.100-10.77.0.149 --dhcp-reserve none >"$WORK/lan-set.txt" 2>&1 || { cat "$WORK/lan-set.txt"; fail "moving the LAN"; }
+	a=$(lease 1)
+	[[ $a =~ ^10\.77\.0\.1[0-4][0-9]\ 10\.77\.0\.1\ 10\.77\.0\.1$ ]] || fail "the moved LAN leases '$a'"
+	lan_out "$ip_uplink" "from the LAN moved"
+	on_vm notes-stow network revert >"$WORK/lan-set.txt" 2>&1 || { cat "$WORK/lan-set.txt"; fail "the LAN's revert"; }
+	lan_is '.lans[0].addresses == ["192.168.77.1/24"] and .lans[0].reservations == [{"mac": "02:00:00:00:77:02", "address": "192.168.77.20"}]' "the LAN does not come back"
+	a=$(lease 1); b=$(lease 2)
+	[[ $a == "192.168.77.1"??\ * && $b == "192.168.77.20 "* ]] || fail "the leases after the revert: '$a', '$b'"
+	# A reboot, the clients gone with it: the leases are networkd's table's, as no client asks again.
+	boot=$(boot_id)
+	rc=0; on_vm sudo notes-stow reboot --drain-secs 0 >"$WORK/lan-reboot.txt" 2>&1 || rc=$?
+	[[ $rc == 0 || $rc == 255 ]] || { cat "$WORK/lan-reboot.txt"; fail "the reboot with a LAN exited $rc"; }
+	back_on 1.0.7 active "with a LAN, rebooted" "$boot"
+	# networkd starts the server, and reads its table, once a port is plugged: one is, with no client.
+	lan_is '[.lans[0].ports[].state] == ["absent", "absent"]' "a port of the LAN is there after the reboot"
+	on_vm 'sudo ip link add port1 type veth peer name cable1 && sudo ip link set cable1 up' || fail "plugging the LAN's port after the reboot"
+	lan_is '.lans[0] | .ports[0].state == "up" and ([.leases[].address] | sort == (["'"${a%% *}"'", "192.168.77.20"] | sort))' "the leases did not outlive the reboot"
+	kill "$pid" 2>/dev/null || true
 }
 
 step_recovery() {

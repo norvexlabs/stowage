@@ -23,7 +23,10 @@ func uplinkParams() Params {
 func TestUplinksAreNetworkManagers(t *testing.T) {
 	t.Parallel()
 	p := uplinkParams()
-	got := uplinkFiles(p)
+	got, err := ownFiles(p)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []string{
 		"usr/lib/NetworkManager/conf.d/90-notes-uplinks.conf",
 		"usr/lib/NetworkManager/system-connections/notes-alt.nmconnection",
@@ -31,9 +34,10 @@ func TestUplinksAreNetworkManagers(t *testing.T) {
 		"usr/lib/systemd/network/07-notes-resolver.network",
 		"usr/lib/systemd/network/08-notes-alt-uplink.network",
 		"usr/lib/systemd/network/08-notes-wan-uplink.network",
-		"usr/lib/systemd/resolved.conf.d/50-notes-uplinks.conf",
+		"usr/lib/systemd/network/10-notes-vpn0.network",
+		"usr/lib/systemd/resolved.conf.d/50-notes-resolver.conf",
 		"usr/lib/systemd/system/systemd-networkd-wait-online.service.d/zz-notes-uplinks.conf",
-		"usr/lib/systemd/system/systemd-resolved.service.d/50-notes-uplinks.conf",
+		"usr/lib/systemd/system/systemd-resolved.service.d/50-notes-resolver.conf",
 	}
 	if files := slices.Sorted(maps.Keys(got)); !slices.Equal(files, want) {
 		t.Fatalf("files: %v", files)
@@ -44,7 +48,7 @@ func TestUplinksAreNetworkManagers(t *testing.T) {
 		want[2]: {"id=notes-wan", "interface-name=wan", "route-metric=100", "autoconnect-retries=0"},
 		want[4]: {"Name=alt", "Unmanaged=yes"},
 		want[5]: {"Name=wan", "Unmanaged=yes"},
-		want[7]: {"ExecStart=", "ExecStart=/bin/sh -c '/usr/lib/systemd/systemd-networkd-wait-online --timeout=15 || until /usr/lib/systemd/systemd-networkd-wait-online --any --timeout=2 -i lan:routable -i wan:routable -i alt:routable || /usr/lib/systemd/systemd-networkd-wait-online --timeout=2; do :; done'", "TimeoutStartSec=120"},
+		want[8]: {"ExecStart=", "ExecStart=/bin/sh -c '/usr/lib/systemd/systemd-networkd-wait-online --timeout=15 || until /usr/lib/systemd/systemd-networkd-wait-online --any --timeout=2 -i lan:routable -i wan:routable -i alt:routable || /usr/lib/systemd/systemd-networkd-wait-online --timeout=2; do :; done'", "TimeoutStartSec=120"},
 		want[3]: {"Name=lo", "Address=" + ResolverAddr + "/32"},
 	} {
 		have := strings.Split(string(got[f]), "\n")
@@ -137,7 +141,7 @@ func TestThePrimaryAmongTheUplinks(t *testing.T) {
 	p := uplinkParams()
 	p.Uplinks = &spec.Uplinks{Order: []string{"lan", "alt"}}
 	got := uplinkFiles(p)
-	if files := slices.Sorted(maps.Keys(got)); len(files) != 7 || slices.ContainsFunc(files, func(f string) bool { return strings.Contains(f, "-lan") }) {
+	if files := slices.Sorted(maps.Keys(got)); len(files) != 4 || slices.ContainsFunc(files, func(f string) bool { return strings.Contains(f, "-lan") }) {
 		t.Fatalf("files: %v", files)
 	}
 	if f := string(got[UplinkProfilesDir+"/notes-alt.nmconnection"]); !strings.Contains(f, "\nroute-metric=200\n") {
@@ -250,8 +254,8 @@ func TestTheContainersResolver(t *testing.T) {
 			t.Fatal(err)
 		}
 		nft, _ := os.ReadFile(filepath.Join(dir, "files/etc/nftables.conf"))
-		stub, _ := os.ReadFile(filepath.Join(dir, "files/usr/lib/systemd/resolved.conf.d/50-notes-uplinks.conf"))
-		name, _ := os.ReadFile(filepath.Join(dir, "files/usr/lib/systemd/system/systemd-resolved.service.d/50-notes-uplinks.conf"))
+		stub, _ := os.ReadFile(filepath.Join(dir, "files/usr/lib/systemd/resolved.conf.d/50-notes-resolver.conf"))
+		name, _ := os.ReadFile(filepath.Join(dir, "files/usr/lib/systemd/system/systemd-resolved.service.d/50-notes-resolver.conf"))
 		lo, _ := os.ReadFile(filepath.Join(dir, "files/usr/lib/systemd/network/07-notes-resolver.network"))
 		link, _ := os.ReadFile(filepath.Join(dir, "files/etc/tmpfiles.d/systemd-resolve.conf"))
 		list := "\nL+ /etc/resolv.conf - - - - ../run/systemd/resolve/resolv.conf\n"

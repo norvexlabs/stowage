@@ -745,7 +745,7 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"interface named as a USB network link", []edit{{sp, "    vpn0: { kind: tun", "    usb0: { kind: tun"}}, nil, "host.interfaces.usb0: a name the kernel, udev or Docker gives"},
 		{"a tun device a modem's", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: tun, device: rmnet0,"}}, nil, `host.interfaces.vpn0.device: "rmnet0" is a name the kernel, udev or Docker gives (rmnet<n>)`},
 		{"a tun device a modem's multiplexed link", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: tun, device: mbimmux0.1,"}}, nil, `host.interfaces.vpn0.device: "mbimmux0.1" is a name the kernel, udev or Docker gives (mbimmux<n>)`},
-		{"interface kind", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: bond,"}}, nil, `host.interfaces.vpn0.kind: "bond": nic (the default), tun, wifi or wwan`},
+		{"interface kind", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: bond,"}}, nil, `host.interfaces.vpn0.kind: "bond": nic (the default), tun, wifi, wwan or bridge`},
 		{"no primary interface", []edit{{sp, "    uplink: { primary: true, ", "    uplink: { "}}, nil, "host.interfaces: 0 NICs are primary"},
 		{"a primary tun", []edit{{sp, "vpn0: { kind: tun,", "vpn0: { kind: tun, primary: true,"}}, nil, "host.interfaces.vpn0.primary: a tun device a service opens is not the default route's"},
 		{"an optional primary", []edit{{sp, "    uplink: { primary: true, ", "    uplink: { primary: true, optional: true, "}}, nil, "host.interfaces.uplink.optional: the primary NIC, the default route's, is every machine's"},
@@ -3823,6 +3823,101 @@ func TestARadioHoldsTheFrontsNetwork(t *testing.T) {
 			return strings.Contains(e, "the front is on it while host.interfaces.air holds its ports")
 		}); got != want {
 			t.Errorf("a radio %t: refused %t: %q", want, got, errs)
+		}
+	}
+}
+
+// A bridge joins wired NICs that have no other part, at a private address of its own, its pool inside
+// its subnet: every other is refused, at the key that says it.
+func TestBridges(t *testing.T) {
+	t.Parallel()
+	const nics = "    wan: { primary: true, reason: r }\n    port1: { reason: r }\n    port2: { optional: true, reason: r }\n"
+	const lan = "    lan: { kind: bridge, members: [port1, port2], address: 192.168.77.1/24, dhcp: { pool: 192.168.77.100-192.168.77.199 }, forward: [wan], reason: r }\n"
+	with := func(old, new string) string {
+		if strings.Count(nics+lan, old) != 1 {
+			t.Fatalf("%q is not there once", old)
+		}
+		return strings.Replace(nics+lan, old, new, 1)
+	}
+	for name, c := range map[string]struct{ host, want string }{
+		"clean":                     {nics + lan, ""},
+		"no DHCP":                   {with("dhcp: { pool: 192.168.77.100-192.168.77.199 }, ", ""), ""},
+		"a lease time":              {with("77.199 }", "77.199, lease: 1h }"), ""},
+		"a member's ethtool":        {with("port1: { ", "port1: { ethtool: { eee: \"off\" }, "), ""},
+		"no members":                {with("members: [port1, port2], ", ""), "host.interfaces.lan.members: is empty"},
+		"an undeclared member":      {with("[port1, port2]", "[port1, port3]"), `host.interfaces.lan.members[1]: "port3" is not one of host.interfaces`},
+		"a member twice":            {with("[port1, port2]", "[port1, port1]"), "host.interfaces.lan.members[1]: port1 is given twice"},
+		"the primary a member":      {with("[port1, port2]", "[port1, wan]"), "host.interfaces.lan.members[1]: wan is the primary NIC"},
+		"a tun device a member":     {with("[port1, port2]", "[port1, ts]") + "    ts: { kind: tun, reason: r }\n", "host.interfaces.lan.members[1]: ts is a tun"},
+		"itself a member":           {with("[port1, port2]", "[port1, lan]"), "host.interfaces.lan.members[1]: lan is a bridge"},
+		"an uplink a member":        {nics + lan + "  uplinks: { order: [port1] }\n", "host.interfaces.lan.members[0]: port1 is an uplink"},
+		"a member of two":           {nics + lan + "    lab: { kind: bridge, members: [port2], address: 10.9.0.1/24, reason: r }\n", "host.interfaces.lan.members[1]: port2 is in host.interfaces.lab already"},
+		"a member's MTU":            {with("port1: { ", "port1: { mtu: 1500, "), "host.interfaces.lan.members[0]: port1 has an MTU or routing"},
+		"a member's routes":         {with("port1: { ", "port1: { routes: [{ Destination: 10.1.0.0/16 }], "), "host.interfaces.lan.members[0]: port1 has an MTU or routing"},
+		"a member's forward":        {with("port1: { ", "port1: { forward: [wan], "), "host.interfaces.lan.members[0]: port1 has a forward of its own"},
+		"a member forwarded to":     {with("wan: { ", "wan: { forward: [port2], "), "host.interfaces.lan.members[1]: port2 is named by host.interfaces.wan.forward"},
+		"a bridge an uplink":        {nics + lan + "  uplinks: { order: [lan] }\n", "host.uplinks.order[0]: lan is a bridge"},
+		"a primary bridge":          {with("kind: bridge, ", "kind: bridge, primary: true, "), "host.interfaces.lan.primary: a bridge is not"},
+		"an optional bridge":        {with("kind: bridge, ", "kind: bridge, optional: true, "), "host.interfaces.lan.optional: a NIC's"},
+		"a bridge's MTU":            {with("kind: bridge, ", "kind: bridge, mtu: 1500, "), "host.interfaces.lan.mtu: a bridge has"},
+		"a bridge's routes":         {with("kind: bridge, ", "kind: bridge, routes: [{ Destination: 10.1.0.0/16 }], "), "host.interfaces.lan.routes: a bridge has"},
+		"a bridge's rules":          {with("kind: bridge, ", "kind: bridge, routing_policy_rules: [{ Table: \"7\" }], "), "host.interfaces.lan.routing_policy_rules: a bridge has"},
+		"a bridge's device":         {with("kind: bridge, ", "kind: bridge, device: br1, "), "host.interfaces.lan.device: a tun role's"},
+		"a bridge's ethtool":        {with("kind: bridge, ", "kind: bridge, ethtool: { eee: \"off\" }, "), "host.interfaces.lan.ethtool: a wired NIC's"},
+		"no address":                {with("address: 192.168.77.1/24, ", ""), "host.interfaces.lan.address: give the bridge its address"},
+		"a public address":          {with("192.168.77.1/24", "192.0.2.1/24"), "host.interfaces.lan.address: 192.0.2.1 is not a private address"},
+		"two bridges of one subnet": {nics + lan + "    zone: { kind: bridge, members: [port3], address: 192.168.77.9/25, reason: r }\n    port3: { reason: r }\n", "host.interfaces.zone.address: 192.168.77.0/25 overlaps lan's 192.168.77.0/24"},
+		"no pool":                   {with("pool: 192.168.77.100-192.168.77.199", ""), "host.interfaces.lan.dhcp"},
+		"a pool outside":            {with("77.199", "78.199"), "host.interfaces.lan.dhcp.pool: 192.168.77.100-192.168.78.199: outside the subnet"},
+		"a short lease":             {with("77.199 }", "77.199, lease: 1m }"), "host.interfaces.lan.dhcp.lease: \"1m\""},
+		"a NIC's members":           {with("wan: { ", "wan: { members: [port1], "), "host.interfaces.wan.members: a bridge's"},
+		"a NIC's address":           {with("wan: { ", "wan: { address: 10.1.0.1/24, "), "host.interfaces.wan.address: a bridge's"},
+		"a NIC's DHCP server":       {with("wan: { ", "wan: { dhcp: { pool: 10.1.0.2-10.1.0.3 }, "), "host.interfaces.wan.dhcp: a bridge's"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := testutil.CopyExample(t, "minimal")
+			sp := filepath.Join(root, specFile)
+			raw, err := os.ReadFile(sp)
+			if err == nil {
+				err = os.WriteFile(sp, append(raw, "\nhost:\n  interfaces:\n"+c.host...), 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			errs := errorsOf(run(t, root))
+			if c.want == "" && len(errs) > 0 || c.want != "" && !slices.ContainsFunc(errs, func(e string) bool { return strings.Contains(e, c.want) }) {
+				t.Errorf("want %q in %q", c.want, errs)
+			}
+		})
+	}
+}
+
+// A port of a bridge is named by nothing that looks for an interface, which sees the bridge alone; and
+// a project without a VM has no bridge.
+func TestABridgesPlace(t *testing.T) {
+	t.Parallel()
+	const host = "\nhost:\n  interfaces:\n    wan: { primary: true, reason: r }\n    port1: { reason: r }\n    lan: { kind: bridge, members: [port1], address: 192.168.77.1/24, reason: r }\n"
+	for _, c := range []struct{ example, old, new, want string }{
+		{"minimal", "  portal: app\n", "  portal: app\n  interfaces: [lan]\n", ""},
+		{"minimal", "  portal: app\n", "  portal: app\n  interfaces: [port1]\n", "host.interfaces.lan.members[0]: port1 is named by front.interfaces"},
+		{"stateless", "  docker: {}\n", "  docker: {}\n", "host.interfaces.lan.kind: a bridge is the VM's"},
+	} {
+		root := testutil.CopyExample(t, c.example)
+		if c.old != c.new {
+			testutil.Edit(t, root, specFile, c.old, c.new)
+		}
+		sp := filepath.Join(root, specFile)
+		raw, err := os.ReadFile(sp)
+		if err == nil {
+			err = os.WriteFile(sp, append(raw, host...), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		errs := errorsOf(run(t, root))
+		if c.want == "" && len(errs) > 0 || c.want != "" && !slices.ContainsFunc(errs, func(e string) bool { return strings.Contains(e, c.want) }) {
+			t.Errorf("%s: want %q in %q", c.example, c.want, errs)
 		}
 	}
 }

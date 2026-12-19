@@ -535,6 +535,11 @@ func (in *Installer) seedSettings(ctx context.Context, c *VMCreate, p Platform, 
 	if mach, err = in.machine(ctx, c, p); err != nil {
 		return
 	}
+	if !in.seeding && !p.Install && !p.cloud() {
+		if err = portsAttached(in.R.Spec.Host, mach.Interfaces); err != nil {
+			return
+		}
+	}
 	if st, waiting, given, err = in.vmSettings(ctx); err != nil {
 		return
 	}
@@ -1157,6 +1162,8 @@ func machineInterfaces(s *spec.Spec, given []string, p Platform) ([]MachineInter
 		for n, f := range strings.Split(rest, ",") {
 			k, val, kv := strings.Cut(f, "=")
 			switch {
+			case s.Host.BridgeOf(role) != "" && (n == 0 && !kv && f != "" && f != IfaceNone || k == "address"):
+				return nil, fmt.Errorf("--interface %s: %s is a port of the bridge %s, which has the address: mac= and attach= alone", g, role, s.Host.BridgeOf(role))
 			case i.Uplink && (n == 0 && !kv && f != "" || k == "address"):
 				return nil, fmt.Errorf("--interface %s: %s is an uplink (host.uplinks), which NetworkManager addresses by DHCP: mac= and attach= alone", g, role)
 			case n == 0 && !kv && (f == IfaceDHCP || f == IfaceStatic || f == IfaceNone):
@@ -1180,7 +1187,7 @@ func machineInterfaces(s *spec.Spec, given []string, p Platform) ([]MachineInter
 				}
 			case k == "attach" && p.ISO && !p.Install:
 				if !hostNetName.MatchString(val) {
-					return nil, fmt.Errorf("--interface %s: attach %q: the platform's network or bridge, letters, digits and _ . : / -", g, val)
+					return nil, fmt.Errorf("--interface %s: attach %q: the platform's network or bridge, at most 255 printable characters without a comma, none a space at either end", g, val)
 				}
 				i.Attach = val
 			default:
@@ -1203,6 +1210,11 @@ func machineInterfaces(s *spec.Spec, given []string, p Platform) ([]MachineInter
 	if cloud && len(roles) > 1 {
 		asked := slices.DeleteFunc(slices.Clone(roles), func(r string) bool { return slices.Contains(required, r) })
 		return nil, fmt.Errorf("--interface %s: %s names its VMs' NICs itself, one here: leave the optional %s out", asked[0], p.Label, strings.Join(asked, ", "))
+	}
+	if !cloud && !p.Install {
+		if err := portNetworks(s.Host, roles, byRole); err != nil {
+			return nil, err
+		}
 	}
 	out := make([]MachineInterface, 0, len(roles))
 	macs := map[string]string{}
@@ -1232,8 +1244,42 @@ func machineInterfaces(s *spec.Spec, given []string, p Platform) ([]MachineInter
 	return out, nil
 }
 
-// hostNetName is a platform's network or bridge name, as --interface's attach= gives it.
-var hostNetName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:/-]{0,63}$`)
+// portsAttached refuses a bridge's port without a network of the hypervisor's given (attach=): it
+// would take the primary's, whose machines the VM would give addresses. What creates a VM from a seed
+// attaches its NICs itself: the seed says which are a bridge's.
+func portsAttached(h *spec.Host, nics []MachineInterface) error {
+	for _, i := range nics {
+		if b := h.BridgeOf(i.Role); b != "" && i.Attach == "" {
+			return fmt.Errorf("--interface %s=attach=…: %s is a port of the VM's LAN %s: give the network it serves, one of its own (the primary's would get its addresses from the VM)", i.Role, i.Role, b)
+		}
+	}
+	return nil
+}
+
+// portNetworks refuses a bridge's port on another NIC's network: the VM's LAN, its DHCP server with it, would be joined to it, and two of
+// its ports on one network are a loop.
+func portNetworks(h *spec.Host, roles []string, nics map[string]MachineInterface) error {
+	for _, r := range roles {
+		b, on := h.BridgeOf(r), nics[r].Attach
+		if b == "" || on == "" {
+			continue
+		}
+		for _, o := range roles {
+			switch {
+			case o == r || nics[o].Attach != on:
+			case h.BridgeOf(o) == b:
+				return fmt.Errorf("--interface %s: attach=%s is %s's network too: two ports of the VM's LAN %s on one network are a loop: give each one of its own", r, on, o, b)
+			default:
+				return fmt.Errorf("--interface %s: attach=%s is %s's network too: %s is a port of the VM's LAN %s, whose addresses that network would get: give it one of its own", r, on, o, r, b)
+			}
+		}
+	}
+	return nil
+}
+
+// hostNetName is a platform's network or bridge name, as --interface's attach= gives it: a vSphere
+// port group's has spaces, or is an inventory path. It is printed, and never run.
+var hostNetName = regexp.MustCompile(`^[^\s,\pC]([^,\pC]{0,253}[^\s,\pC])?$`)
 
 // sshKeyTypes are the public key types an authorized key may have.
 var sshKeyTypes = []string{"ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa",

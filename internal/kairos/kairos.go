@@ -288,8 +288,10 @@ func WriteContext(dir string, p Params) error {
 	if err != nil {
 		return err
 	}
-	own := interfaceFiles(p)
-	maps.Copy(own, uplinkFiles(p))
+	own, err := ownFiles(p)
+	if err != nil {
+		return err
+	}
 	for f, body := range own {
 		dst := filepath.Join(dir, "files", filepath.FromSlash(f))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
@@ -334,6 +336,16 @@ func UnnamedUnit(name string) string { return "15-" + name + "-unnamed.network" 
 // InterfaceLink is the udev .link file the cloud-config names a NIC role's NIC with (by its MAC).
 func InterfaceLink(name, role string) string { return "10-" + name + "-" + role + ".link" }
 
+// ownFiles are the image's files rendered from host.interfaces and host.uplinks, by path under its
+// root.
+func ownFiles(p Params) (map[string][]byte, error) {
+	out, err := bridgeFiles(p)
+	maps.Copy(out, interfaceFiles(p))
+	maps.Copy(out, uplinkFiles(p))
+	maps.Copy(out, resolverFiles(p))
+	return out, err
+}
+
 // interfaceFiles are the image's networkd files of host.interfaces, by path under the image's root:
 // each NIC's MTU and policy routing, a drop-in of the file its addressing comes from (the
 // cloud-config's, at install, and the override's: the primary's two, a secondary's two); each tun device's whole file, which matches it by
@@ -344,6 +356,8 @@ func interfaceFiles(p Params) map[string][]byte {
 		i := p.Interfaces[role]
 		content := []byte(InterfaceNetwork(p.Name, role, i))
 		switch {
+		case i.Bridge():
+			// bridgeFiles' own.
 		case i.Kind != spec.InterfaceTUN && i.MTU == 0 && len(i.RoutingPolicyRules)+len(i.Routes) == 0:
 			// A NIC that sets nothing of its own needs no drop-in.
 		case i.Kind == spec.InterfaceTUN:
@@ -501,7 +515,7 @@ func BundleRecipe() string {
 
 // rendered are the values of Params' constant methods, which the Dockerfile and the files render:
 // a change to one changes the bundle, as a change to a template does. Every such method is here
-// (TestEveryRenderedConstantIsInTheRecipe); those reading the project (Units, Enabled, Absent, ManagedUplinks, WiredUplinks, Radios, RadioLinks, Manages, OnlineWait)
+// (TestEveryRenderedConstantIsInTheRecipe); those reading the project (Units, Enabled, Absent, ManagedUplinks, WiredUplinks, Radios, RadioLinks, Manages, OnlineWait, Bridges, BridgeOuts)
 // follow the files and the project, which their node's inputs hold.
 func rendered() []string {
 	var p Params
@@ -514,9 +528,9 @@ func rendered() []string {
 	// The files rendered from host.interfaces and host.uplinks, for a project of each kind of role.
 	p = Params{Name: "name", Uplinks: &spec.Uplinks{Order: []string{"lan", "wan", "air", "cell"}, App: &spec.UplinksApp{}}, Interfaces: map[string]spec.HostInterface{
 		"lan": {Primary: true, MTU: 1500}, "wan": {}, "air": {Kind: spec.InterfaceWiFi}, "cell": {Kind: spec.InterfaceWWAN}, "tun0": {Kind: spec.InterfaceTUN, MTU: 1500},
+		"home": {Kind: spec.InterfaceBridge, Members: []string{"port"}, Address: "10.0.0.1/24", DHCP: &spec.DHCP{Pool: "10.0.0.2-10.0.0.9"}}, "port": {},
 		"edge": {RoutingPolicyRules: []map[string]string{{"Table": "1"}}, Routes: []map[string]string{{"Table": "1"}}}}}
-	own := interfaceFiles(p)
-	maps.Copy(own, uplinkFiles(p))
+	own, _ := ownFiles(p)
 	for _, f := range slices.Sorted(maps.Keys(own)) {
 		out = append(out, f, string(own[f]))
 	}

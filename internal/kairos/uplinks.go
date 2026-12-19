@@ -38,7 +38,8 @@ const (
 	UplinkProfilesDir = "usr/lib/NetworkManager/system-connections"
 )
 
-// ResolverAddr is the VM's own resolver on a VM with uplinks, which its containers ask: Docker gives
+// ResolverAddr is the VM's own resolver on a VM with uplinks or a bridge, which its containers ask,
+// and the bridge's clients through the firewall: Docker gives
 // a container its DNS servers as it starts, and an uplink's own server goes with the uplink, while
 // systemd-resolved has each link's, and the host daemon has it ask those of the link in use. An address of the loopback link, as Docker passes no
 // 127.0.0.0/8 one on.
@@ -300,10 +301,10 @@ func (p Params) RadioUnits() map[string]string {
 // host is the part of the project's host the uplinks are read from.
 func (p Params) host() *spec.Host { return &spec.Host{Interfaces: p.Interfaces, Uplinks: p.Uplinks} }
 
-// Resolver is the address the containers ask names at, with uplinks; empty without: the servers of
-// the host's resolv.conf.
+// Resolver is the address the containers ask names at, with uplinks or a bridge; empty without: the
+// servers of the host's resolv.conf.
 func (p Params) Resolver() string {
-	if p.Uplinks == nil {
+	if p.Uplinks == nil && len(p.Bridges()) == 0 {
 		return ""
 	}
 	return ResolverAddr
@@ -344,15 +345,6 @@ func uplinkFiles(p Params) map[string][]byte {
 		out[UplinkProfilesDir+"/"+UplinkProfile(p.Name, role)+".nmconnection"] =
 			uplinkProfile(p.Name, role, uplinkMetric(slices.Index(p.Uplinks.Order, role)), false)
 	}
-	out[networkDir+"/07-"+p.Name+"-resolver.network"] = fmt.Appendf(nil,
-		"# The address the containers of %s ask names at (host.uplinks).\n[Match]\nName=lo\n\n[Network]\nAddress=%s/32\n", p.Name, ResolverAddr)
-	out["usr/lib/systemd/resolved.conf.d/50-"+p.Name+"-uplinks.conf"] = fmt.Appendf(nil,
-		"# The containers of %s ask names here, whichever uplink is in use (host.uplinks).\n[Resolve]\nDNSStubListenerExtra=%s\nReadEtcHosts=no\n", p.Name, ResolverAddr)
-	out["usr/lib/systemd/system/systemd-resolved.service.d/50-"+p.Name+"-uplinks.conf"] = fmt.Appendf(nil, `# The host's own name is the network's DNS servers' to answer, as without uplinks: /etc/hosts (ReadEtcHosts)
-# gives it the loopback, which is the asking container itself.
-[Service]
-Environment=SYSTEMD_RESOLVED_SYNTHESIZE_HOSTNAME=0
-`)
 	out["usr/lib/systemd/system/systemd-networkd-wait-online.service.d/"+p.OnlineWait()] = onlineWait(p)
 	// 90- is read after the packages' own files (10-), whose values it replaces.
 	out[uplinkConfDir+"/90-"+p.Name+"-uplinks.conf"] = fmt.Appendf(nil, `# %s's uplinks (host.uplinks).
@@ -375,6 +367,24 @@ interval=30
 		out["usr/share/polkit-1/rules.d/30-"+p.Name+"-radios.rules"] = radioRule(p.Name)
 	}
 	return out
+}
+
+// resolverFiles are the image's files of the VM's own resolver (Resolver); none without.
+func resolverFiles(p Params) map[string][]byte {
+	if p.Resolver() == "" {
+		return nil
+	}
+	return map[string][]byte{
+		networkDir + "/07-" + p.Name + "-resolver.network": fmt.Appendf(nil,
+			"# The address the containers of %s, and a bridge's clients, ask names at (host.uplinks, host.interfaces).\n[Match]\nName=lo\n\n[Network]\nAddress=%s/32\n", p.Name, ResolverAddr),
+		"usr/lib/systemd/resolved.conf.d/50-" + p.Name + "-resolver.conf": fmt.Appendf(nil,
+			"# The containers of %s, and a bridge's clients, ask names here, whichever way out is in use.\n[Resolve]\nDNSStubListenerExtra=%s\nReadEtcHosts=no\n", p.Name, ResolverAddr),
+		"usr/lib/systemd/system/systemd-resolved.service.d/50-" + p.Name + "-resolver.conf": []byte(`# The host's own name is the network's DNS servers' to answer, as without this resolver: /etc/hosts (ReadEtcHosts)
+# gives it the loopback, which is the asking container itself.
+[Service]
+Environment=SYSTEMD_RESOLVED_SYNTHESIZE_HOSTNAME=0
+`),
+	}
 }
 
 // radioLink is the udev file naming the machine's radio of i's kind after its role: the one it has.
@@ -438,12 +448,13 @@ func onlineWait(p Params) []byte {
 		links += " -i " + role + ":routable"
 	}
 	// A radio is connected by a service of the stack, which starts after the wait: it waits for no radio
-	// alone, so only while a wired link has its cable (an unplugged one's carrier is 0, or does not read).
+	// alone, so only while a wired link has its cable (an unplugged one's carrier is 0, or does not read); a
+	// bridge's port is no way out, and does not count.
 	cabled := ""
 	if len(p.Radios()) > 0 {
 		cabled = " || ! grep -qs 1 /sys/class/net/en*/carrier /sys/class/net/eth*/carrier"
 		for _, role := range slices.Sorted(maps.Keys(p.Interfaces)) {
-			if p.Interfaces[role].NIC() {
+			if p.Interfaces[role].NIC() && p.host().BridgeOf(role) == "" {
 				cabled += " /sys/class/net/" + role + "/carrier"
 			}
 		}

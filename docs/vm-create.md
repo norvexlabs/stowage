@@ -153,7 +153,8 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   `interfaces` are the NICs the VM is made with, sorted by role, which the program creating the
   VM gives it: the release's `host.interfaces` NICs, an optional one only when `--interface`
   names it (`[]` when that leaves none). Each one's `role`, the `mac` its cloud-config names it
-  by, the network it `attach`es to (`attach=`; left out: the primary's; for the primary, the
+  by, the network it `attach`es to (`attach=`; left out: the primary's; for a bridge's port, named by `bridge` (the LAN's role), a network of
+  its own the program chooses, never another NIC's: the VM leases addresses there; for the primary, the
   network the program making the VM gives it) and `primary` on the primary NIC. `mac` is:
   - with no `host.interfaces`: no NIC is listed, `"interfaces": []`; the VM has one NIC, of the
     platform's own MAC, which the cloud-config leaves the kernel's name;
@@ -476,8 +477,11 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
   prefix), or `none` (the default: the link up, no address), then `mac=` (a unicast MAC) and, on a
   hypervisor, `attach=` (the platform's network or bridge, default the primary's); an uplink
   (`host.uplinks`) but the primary takes `mac=` and `attach=` alone, NetworkManager giving it its
-  address by DHCP, and `network attach` takes its `--mac` alone; a radio (`kind: wifi`, `wwan`) takes
-  none, the OS bundle naming it; an `optional`
+  address by DHCP, and `network attach` takes its `--mac` alone; a bridge's port (a member of
+  a `kind: bridge` role) likewise takes `mac=` and `attach=` alone, as the bridge has the address, and on a
+  hypervisor requires `attach=` (`vm seed` takes a port without it), a network of its own, which no other NIC is on: the VM leases addresses
+  there, so the primary's network is never its default, and two ports on one would be a loop; a radio (`kind: wifi`, `wwan`) and a
+  bridge take none, the OS bundle naming them; an `optional`
   role's NIC is made only when `--interface` names it (`--interface <role>=none` for the default
   addressing), else the machine has none and no MAC is drawn for it; no NIC waits
   for the boot (`RequiredForOnline=no`). Once the system runs, a NIC no role names — one added

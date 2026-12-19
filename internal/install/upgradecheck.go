@@ -3,12 +3,16 @@ package install
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 
+	"github.com/norvexlabs/stowage/internal/kairos"
 	"github.com/norvexlabs/stowage/internal/release"
+	"github.com/norvexlabs/stowage/internal/spec"
 	"github.com/norvexlabs/stowage/internal/version"
 )
 
@@ -58,6 +62,36 @@ func (in *Installer) upgradeCheck(ctx context.Context, env *EnvFile, given map[s
 		return err
 	}
 	return in.coresUpgrade(ctx)
+}
+
+// bridgesFree refuses a release with a bridge of the name the VM's cloud-config or `network attach`
+// gives a NIC (its .link or .network file in networkd, or dir's record of the attaches, whose files the
+// next boot writes): the NIC would keep it, and the bridge not be made.
+func bridgesFree(s *spec.Spec, networkd, dir string) error {
+	bridges := s.Host.Bridges()
+	if len(bridges) == 0 {
+		return nil
+	}
+	attached, err := readAttached(dir)
+	if err != nil {
+		return err
+	}
+	for _, role := range bridges {
+		by := ""
+		for _, f := range []string{kairos.InterfaceLink(s.Name, role), kairos.InterfaceUnit(s.Name, role)} {
+			if _, err := os.Lstat(filepath.Join(networkd, f)); by == "" && !errors.Is(err, os.ErrNotExist) {
+				by = filepath.Join(networkd, f)
+			}
+		}
+		if slices.ContainsFunc(attached, func(n attachedNIC) bool { return n.Role == role }) {
+			by = "`network attach`"
+		}
+		if by != "" {
+			return refuse("choose a release that names the bridge by a role this VM gives no NIC (its publisher's to change)",
+				"host.interfaces.%s is a bridge in this release, and the VM gives that name to a NIC (%s)", role, by)
+		}
+	}
+	return nil
 }
 
 // checksTarget reports whether an upgrade to m fetches m's installer and checks it against the

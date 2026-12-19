@@ -971,8 +971,8 @@ func (h *Host) IsUplink(role string) bool {
 
 // HostInterface is one of host.interfaces: a NIC the host has (kind nic, the default), named by its
 // role from its MAC address where the install knows it, a device a service of the stack opens
-// (kind tun), which only the routing and the firewall name, or a radio (kind wifi, wwan), which is
-// an uplink alone; its MTU, and its policy routing in
+// (kind tun), which only the routing and the firewall name, a radio (kind wifi, wwan), which is
+// an uplink alone, or a bridge over some of its NICs (kind bridge), its LAN; its MTU, and its policy routing in
 // networkd's own terms, each entry a [RoutingPolicyRule] or [Route] section's settings.
 type HostInterface struct {
 	Kind string `yaml:"kind"`
@@ -983,7 +983,12 @@ type HostInterface struct {
 	// (tune) and logs nothing (the start); vm create makes it only when --interface names it.
 	Optional bool `yaml:"optional"`
 	// Device is a tun role's device as its service names it, where that is not the role's name.
-	Device             string              `yaml:"device"`
+	Device string `yaml:"device"`
+	// Members are the NIC roles a bridge role joins, Address its own address with its prefix, and
+	// DHCP the server of what is plugged there; none, it hands out no address.
+	Members            []string            `yaml:"members"`
+	Address            string              `yaml:"address"`
+	DHCP               *DHCP               `yaml:"dhcp"`
 	MTU                int                 `yaml:"mtu"`
 	RoutingPolicyRules []map[string]string `yaml:"routing_policy_rules"`
 	Routes             []map[string]string `yaml:"routes"`
@@ -1246,12 +1251,14 @@ func NftKeyword(name string) bool { return slices.Contains(nftKeywords, name) }
 var EthtoolFeature = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 // The kinds of host.interfaces: a wired NIC, a device a service opens, a Wi-Fi client, a modem's
-// network device.
+// network device, a bridge.
 const (
 	InterfaceNIC  = "nic"
 	InterfaceTUN  = "tun"
 	InterfaceWiFi = "wifi"
 	InterfaceWWAN = "wwan"
+	// InterfaceBridge is a bridge of the host's own over NIC roles: the box's LAN.
+	InterfaceBridge = "bridge"
 )
 
 // ReservedInterface reports the reserved form name has, if any: a prefix of

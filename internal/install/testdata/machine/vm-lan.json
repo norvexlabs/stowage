@@ -1,0 +1,33 @@
+{
+  "lans": [
+    {
+      "role": "role",
+      "addresses": [
+        "addresses"
+      ],
+      "dhcp_pool": "dhcp_pool",
+      "ports": [
+        {
+          "role": "role",
+          "state": "state"
+        }
+      ],
+      "reservations": [
+        {
+          "mac": "mac",
+          "address": "address"
+        }
+      ],
+      "leases": [
+        {
+          "address": "address",
+          "mac": "mac",
+          "hostname": "hostname",
+          "expires": "2026-01-02T03:04:05Z"
+        }
+      ],
+      "clash": "clash",
+      "error": "error"
+    }
+  ]
+}

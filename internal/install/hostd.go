@@ -70,6 +70,7 @@ import (
 //	POST /v1/reboot, /v1/shutdown        {drain_secs}: after the drain (202)
 //	GET, POST /v1/network, POST /v1/network/{confirm,revert,reset}: the network override (hostdnet.go)
 //	GET, POST /v1/uplinks: the VM's ways out and the mode that ranks them (hostduplinks.go)
+//	GET /v1/lan: the VM's bridges, their ports and the addresses their clients hold (hostdlan.go)
 //	/v1/backup, /v1/backup/{config,status,list,verify}: the backups (hostdbackup.go)
 //	/v1/backup/export, /v1/restore/input: a backup pulled over SSH, one given back (hostdpull.go)
 //	/v1/secrets/{export,rotate,set,show}, /v1/restore: the install's secrets and a backup's restore (hostdsecrets.go)
@@ -421,6 +422,8 @@ type Status struct {
 	NetworkWarning string `json:"network_warning,omitempty"`
 	// Uplinks are the VM's ways out, on a release with host.uplinks (GET /v1/uplinks).
 	Uplinks *Uplinks `json:"uplinks,omitempty"`
+	// LANs are the VM's bridges, on a release with some (GET /v1/lan).
+	LANs []LAN `json:"lans,omitempty"`
 }
 
 // BootJudged is the health gate's verdict on a boot, as its boot.judged entry records it.
@@ -664,6 +667,7 @@ func (h *Hostd) Serve(ctx context.Context, path string) error {
 		go h.backupWaitWatch(wctx)
 		go h.resolverWatch(wctx)
 		go h.radioWatch(wctx)
+		go h.lanWatch(wctx)
 	}
 	// One server failing stops the others: the daemon is restarted whole.
 	var first error
@@ -838,6 +842,7 @@ func (h *Hostd) routes(app bool) http.Handler {
 	// Who may log in is the operator's to change: the app reads it alone.
 	both("GET /v1/uplinks", h.uplinks)
 	both("POST /v1/uplinks", h.setUplinks)
+	both("GET /v1/lan", h.lan)
 	both("GET /v1/ssh-allow", h.sshAllow)
 	operator("POST /v1/ssh-allow", h.setSSHAllow)
 	operator("POST /v1/ssh-allow/confirm", h.confirmSSHAllow)
@@ -1197,6 +1202,9 @@ func (h *Hostd) status(w http.ResponseWriter, r *http.Request) {
 	if h.hasUplinks() {
 		u := h.uplinksNow(r.Context())
 		st.Uplinks = &u
+	}
+	if h.hasLAN() {
+		st.LANs = h.lans(r.Context())
 	}
 	h.mu.Lock()
 	st.RebootPending = h.rebooting

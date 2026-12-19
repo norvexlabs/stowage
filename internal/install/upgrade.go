@@ -466,6 +466,11 @@ func (in *Installer) upgradeRefusals(ctx context.Context, env *EnvFile, name, cu
 // its front (sameFront) and where it listens (upgradePorts, returned), its provision hook, its
 // database.schema_compat.
 func (in *Installer) upgradeFits(env *EnvFile, mode string) (publish, error) {
+	if in.O.Preloaded {
+		if err := bridgesFree(in.R.Spec, in.O.networkdDir(), in.O.Dir); err != nil {
+			return publish{}, err
+		}
+	}
 	if err := in.sameFront(env, mode); err != nil {
 		return publish{}, err
 	}

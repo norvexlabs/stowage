@@ -131,6 +131,9 @@ func AttachNIC(r *Release, dir string, a NetAttach, out io.Writer) error {
 	if r.Spec.Host.IsUplink(a.Role) && (nic.Mode != IfaceNone || a.Address != "") {
 		return fmt.Errorf("--role %s: an uplink (host.uplinks), which NetworkManager addresses by DHCP: leave --mode and --address out", a.Role)
 	}
+	if b := r.Spec.Host.BridgeOf(a.Role); b != "" && (nic.Mode != IfaceNone || a.Address != "") {
+		return fmt.Errorf("--role %s: a port of the bridge %s, which has the address: leave --mode and --address out", a.Role, b)
+	}
 	switch nic.Mode {
 	case IfaceDHCP, IfaceNone:
 		if a.Address != "" {

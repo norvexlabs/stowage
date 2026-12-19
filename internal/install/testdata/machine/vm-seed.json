@@ -63,7 +63,8 @@
       "role": "role",
       "mac": "mac",
       "attach": "attach",
-      "primary": true
+      "primary": true,
+      "bridge": "bridge"
     }
   ],
   "size": {

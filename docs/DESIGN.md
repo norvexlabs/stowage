@@ -1506,6 +1506,20 @@ Rules:
   while a cable is out, and neither makes another link the one `network set` configures. The route
   table decides only where the seed named no NIC, or none has the name, among the wired links first
   and past the links of the release's other roles.
+  A LAN (a role of `kind: bridge`) is networkd's, its DHCP server included: it is on every VM, owns the
+  links it serves, and needs no daemon, package or second resolver, where Kea (Ubuntu's server for a
+  site) and dnsmasq bring one each. The spec names an address, a pool and a lease time, never a setting of networkd's, so the
+  server can change under it. networkd holds its DHCP server back until
+  `systemd-networkd-persistent-storage.service` hands it its state's directory, which Kairos keeps on no
+  partition: a mount of `/usr/local/networkd` comes before that unit (wanted, not required: without it the
+  server still serves). The clients ask names at the bridge's own address, which the firewall hands to
+  the resolver the containers have, at a fixed address: a move of the LAN changes networkd's file alone, and
+  a change of uplink nothing the clients know. An L4 route on port 53 is left out of it by a rule each
+  start writes: its service is on the VM's network, so no translation of Docker's would come first.
+  A bridge takes a name no NIC of the VM's has: the cloud-config of a VM already made names its NICs for
+  good, so an upgrade that makes one of them a bridge is refused. A bridge's own frames are forwarded too, as Docker has the kernel
+  filter bridges (`br_netfilter`): the pair of a bridge with itself is always there, in both chains.
+  The operator alone changes a LAN: the app's socket is refused, as a change cuts every client off.
   On a VM with uplinks (`host.uplinks`) NetworkManager owns each but the primary, and networkd the
   primary: one owner per NIC, told apart by files of the image (`Unmanaged=yes` there,
   `unmanaged-devices` here). NetworkManager 1.54 checks and ranks several uplinks by itself,

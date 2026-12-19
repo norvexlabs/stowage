@@ -150,7 +150,9 @@ func (f *fakeLink) apply() {
 			continue
 		}
 		f.nicAddr[n] = ""
-		for l := range strings.SplitSeq(string(raw), "\n") {
+		// A bridge's addresses kept for clients are no address of its own.
+		own, _, _ := strings.Cut(string(raw), "[DHCPServerStaticLease]")
+		for l := range strings.SplitSeq(own, "\n") {
 			switch k, v, _ := strings.Cut(l, "="); {
 			case k == "Address":
 				f.nicAddr[n] = v

@@ -2023,12 +2023,13 @@ func TestInspectJudgesTheProjectsInterfaces(t *testing.T) {
 		{Role: "lost", Kind: "nic", Reason: "r"},
 		{Role: "spare", Kind: "nic", Optional: true, Reason: "r"},
 		{Role: "air", Kind: "wifi", Reason: "r"},
+		{Role: "home", Kind: "bridge", Reason: "r"},
 		{Role: "cell", Kind: "wwan", Reason: "r"},
 	}
 	write(t, s.Root, "sys/class/net/cell/mtu", "1430\n")
 	s.Owned = true
 	items := s.Inspect(ctx, host(4096, 2))
-	for name, st := range map[string]State{"spare": NA, "uplink": OK, "edge": Differs, "vpn0": NA, "lost": Differs, "air": NA, "cell": OK, "edge rx-gro-list": Differs, "edge rx-udp-gro-forwarding": OK, "edge rings": Differs} {
+	for name, st := range map[string]State{"spare": NA, "uplink": OK, "edge": Differs, "vpn0": NA, "lost": Differs, "home": Differs, "air": NA, "cell": OK, "edge rx-gro-list": Differs, "edge rx-udp-gro-forwarding": OK, "edge rings": Differs} {
 		if it := find(items, "interface", name); it == nil || it.State != st {
 			t.Errorf("owned, %s: %+v, want %s", name, it, st)
 		}
@@ -2041,7 +2042,7 @@ func TestInspectJudgesTheProjectsInterfaces(t *testing.T) {
 	if it == nil || it.State != Advice || !strings.Contains(it.Want, "[RoutingPolicyRule] FirewallMark=0x1 Table=100") || !strings.Contains(it.Want, "ethtool -L <its NIC> combined max") || !strings.Contains(it.Want, "ethtool -K <its NIC> rx-gro-list on") {
 		t.Errorf("not owned: %+v", it)
 	}
-	for name, want := range map[string]string{"air": "a Wi-Fi client plays it, which this host's own", "cell": "a cellular modem plays it, which this host's own"} {
+	for name, want := range map[string]string{"air": "a Wi-Fi client plays it, which this host's own", "cell": "a cellular modem plays it, which this host's own", "home": "a bridge over its ports plays it, which this host's own"} {
 		if it := find(s.Inspect(ctx, host(4096, 2)), "interface", name); it == nil || it.State != Advice || !strings.HasPrefix(it.Want, want) {
 			t.Errorf("not owned, %s: %+v", name, it)
 		}

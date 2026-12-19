@@ -23,6 +23,13 @@
     "gateway6": "gateway6",
     "dns": [
       "dns"
+    ],
+    "dhcp_pool": "dhcp_pool",
+    "dhcp_reservations": [
+      {
+        "mac": "mac",
+        "address": "address"
+      }
     ]
   },
   "install": {
@@ -34,6 +41,13 @@
     "gateway6": "gateway6",
     "dns": [
       "dns"
+    ],
+    "dhcp_pool": "dhcp_pool",
+    "dhcp_reservations": [
+      {
+        "mac": "mac",
+        "address": "address"
+      }
     ]
   },
   "roles": [
@@ -52,6 +66,13 @@
         "gateway6": "gateway6",
         "dns": [
           "dns"
+        ],
+        "dhcp_pool": "dhcp_pool",
+        "dhcp_reservations": [
+          {
+            "mac": "mac",
+            "address": "address"
+          }
         ]
       },
       "error": "error"
@@ -77,6 +98,13 @@
       "gateway6": "gateway6",
       "dns": [
         "dns"
+      ],
+      "dhcp_pool": "dhcp_pool",
+      "dhcp_reservations": [
+        {
+          "mac": "mac",
+          "address": "address"
+        }
       ]
     },
     "deadline": "2026-01-02T03:04:05Z",

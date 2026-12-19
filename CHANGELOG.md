@@ -22,6 +22,15 @@ follow [SemVer](https://semver.org/).
   over the system bus, under a uid that reaches the uplinks alone. A radio is closed to SSH open to
   all, the front and every route that names no interface. The machine keeps a wired primary NIC,
   which may be unplugged once it is installed.
+- `host.interfaces` kind `bridge`: a LAN behind the VM, over the NIC roles `members` names, at an
+  `address` of its own. With `dhcp` the VM leases its clients their addresses (kept across reboots);
+  it answers their DNS, and they go out by what `forward` names, under the VM's address.
+- `<short>-stow lan`: each LAN's address, ports and clients, also in `status` (`lans` in JSON,
+  additive), with a warning when another network of the VM's overlaps it. `network set --role` changes a LAN's
+  address, its DHCP pool (`--dhcp-pool`) and the addresses kept for given clients
+  (`--dhcp-reserve`): the operator's alone, as the app only reads it.
+- `vm create --interface` takes a network's name with spaces or an inventory path (`attach=LAN Ports`), and
+  requires `attach=` for a LAN's port; `vm seed --json` names the LAN each port is of (`bridge`, additive).
 - While the uplink in use is metered, `upgrade` and `backup run` to a destination are refused, unless
   `--metered`, and the scheduled backup waits for another uplink.
 

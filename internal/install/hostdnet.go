@@ -71,6 +71,11 @@ type NetConfig struct {
 	Address6 string   `json:"address6,omitempty" yaml:"address6,omitempty"`
 	Gateway6 string   `json:"gateway6,omitempty" yaml:"gateway6,omitempty"`
 	DNS      []string `json:"dns,omitempty" yaml:"dns,omitempty"` // in place of DHCP's, with dhcp
+	// DHCPPool and Reservations are a bridge's: what its DHCP server hands out ("FIRST-LAST"), and
+	// the addresses it keeps for given clients. In a request, one left out stays as it is, and an
+	// empty list of Reservations drops them.
+	DHCPPool     string               `json:"dhcp_pool,omitempty" yaml:"dhcp_pool,omitempty"`
+	Reservations []kairos.Reservation `json:"dhcp_reservations,omitzero" yaml:"dhcp_reservations,omitempty"`
 }
 
 // NetRequest is POST /v1/network's body.
@@ -194,6 +199,8 @@ type netFiles struct {
 	// primary).
 	roles []string
 	role  string
+	// host is the release's, which says the roles that are bridges.
+	host *spec.Host
 	// state and networkd are role's state file and networkd directory.
 	state, networkd string
 	// match is the [Match] section's setting the override's file takes (the role's, or
@@ -304,6 +311,12 @@ func (f netFiles) what() string {
 // valid checks a config of f's override: validRoleNet for a secondary's, validNet for the
 // primary's.
 func (f netFiles) valid(c NetConfig) (NetConfig, error) {
+	if _, lan := f.bridge(); lan {
+		return validLAN(c)
+	}
+	if c.DHCPPool != "" || len(c.Reservations) > 0 {
+		return NetConfig{}, errors.New("a DHCP pool and the addresses kept for clients are a bridge's (--role, host.interfaces of kind bridge)")
+	}
 	if f.role != "" {
 		return validRoleNet(c)
 	}
@@ -314,6 +327,9 @@ func (f netFiles) valid(c NetConfig) (NetConfig, error) {
 func (f netFiles) base() string {
 	if f.role == "" {
 		return "the cloud-config's settings"
+	}
+	if _, lan := f.bridge(); lan {
+		return "the release's settings of " + f.role
 	}
 	return "the settings the cloud-config or `network attach` gave " + f.role
 }
@@ -337,12 +353,20 @@ func (f netFiles) overrideUnit() string {
 }
 
 // unit is the override's networkd file for a valid c.
-func (f netFiles) unit(c NetConfig) string {
+func (f netFiles) unit(c NetConfig) (string, error) {
 	if f.role == "" {
-		return renderNetwork(f.name, f.ctl, f.match, c, f.rank.Metric) + f.unreachable()
+		return renderNetwork(f.name, f.ctl, f.match, c, f.rank.Metric) + f.unreachable(), nil
 	}
-	return fmt.Sprintf("# %s's network override of %s, rendered from %s at every boot: `%s network set --role %s` changes it.\n", f.name, f.role, RoleNetworkFile(VMDir(f.name), f.role), f.ctl, f.role) +
-		"[Match]\n" + f.match + "\n\n" + secondarySections(MachineInterface{Role: f.role, Mode: c.Mode, Address: c.Address})
+	head := fmt.Sprintf("# %s's network override of %s, rendered from %s at every boot: `%s network set --role %s` changes it.\n", f.name, f.role, RoleNetworkFile(VMDir(f.name), f.role), f.ctl, f.role)
+	if i, lan := f.bridge(); lan {
+		b, err := bridgeConfig(i, &c)
+		if err != nil {
+			return "", err
+		}
+		sections, err := kairos.BridgeSections(f.role, b)
+		return head + sections, err
+	}
+	return head + "[Match]\n" + f.match + "\n\n" + secondarySections(MachineInterface{Role: f.role, Mode: c.Mode, Address: c.Address}), nil
 }
 
 func (f netFiles) banner() string { return filepath.Join(f.issue, "06-"+f.name+"-network.issue") }
@@ -355,7 +379,7 @@ func staticUnit(name string) string { return kairos.PrimaryUnits(name)[1] }
 func (h *Hostd) netFiles() netFiles {
 	roles, _ := secondaryNICs(h.R.Spec)
 	f := newNetFiles(h.R.Spec.Name, h.R.Ctl(), h.O.Dir, h.Networkd, h.RunNetworkd, h.Issue, roles)
-	f.rank = h.primaryRank()
+	f.rank, f.host = h.primaryRank(), h.R.Spec.Host
 	f.install = cmp.Or(h.InstallNet, f.install)
 	return f
 }
@@ -573,7 +597,11 @@ func (f netFiles) renderOverride(c *NetConfig) error {
 		if err := os.MkdirAll(f.networkd, 0o755); err != nil {
 			return err
 		}
-		if err := writeAtomic(f.overrideUnit(), strings.NewReader(f.unit(*c)), 0o644, nil); err != nil {
+		unit, err := f.unit(*c)
+		if err != nil {
+			return err
+		}
+		if err := writeAtomic(f.overrideUnit(), strings.NewReader(unit), 0o644, nil); err != nil {
 			return err
 		}
 	}
@@ -990,7 +1018,8 @@ func validRoleNet(c NetConfig) (NetConfig, error) {
 func hasUplinks(s *spec.Spec) bool { return s.Host != nil && s.Host.Uplinks != nil }
 
 // secondaryNICs are the release's secondary NIC roles (host.interfaces), in order, and its primary:
-// those networkd addresses, so no uplink (host.uplinks), which is NetworkManager's.
+// those networkd addresses, its bridges among them, so no uplink (host.uplinks), which is
+// NetworkManager's, and no port of a bridge, which has no address.
 func secondaryNICs(s *spec.Spec) ([]string, string) {
 	var roles []string
 	primary := ""
@@ -999,7 +1028,9 @@ func secondaryNICs(s *spec.Spec) ([]string, string) {
 	}
 	for _, k := range slices.Sorted(maps.Keys(s.Host.Interfaces)) {
 		switch i := s.Host.Interfaces[k]; {
-		case !i.NIC():
+		case i.Bridge():
+			roles = append(roles, k)
+		case !i.NIC() || s.Host.BridgeOf(k) != "":
 		case i.Primary:
 			primary = k
 		case s.Host.IsUplink(k):
@@ -1036,7 +1067,7 @@ func addressing(cur *NetConfig, next NetConfig) bool {
 func NetBoot(name, ctl, dir string, roles []string, host *spec.Host, log io.Writer) error {
 	f := newNetFiles(name, ctl, dir, "", "", "", roles)
 	mode, err := readUplinkMode(dir, host)
-	f.rank = kairos.RankPrimary(host, mode, false)
+	f.rank, f.host = kairos.RankPrimary(host, mode, false), host
 	_, radios := renderRadioRanks(nmRunConfDir, name, host, mode)
 	errs := []error{err, renderUplinkProfiles(nmRunDir, name, host, mode), radios}
 	for _, r := range roles {
@@ -1250,7 +1281,9 @@ type ipLink struct {
 	MAC  string `json:"address"`
 	// Master is the bond or bridge the link is a port of; empty: none.
 	Master string `json:"master"`
-	Addrs  []struct {
+	// OperState is UP for a link that carries traffic: a NIC whose cable is in.
+	OperState string `json:"operstate"`
+	Addrs     []struct {
 		Family string `json:"family"`
 		Local  string `json:"local"`
 		Prefix int    `json:"prefixlen"`
@@ -1608,7 +1641,10 @@ func (h *Hostd) netResume() {
 		}
 		want := ""
 		if st.Config != nil {
-			want = f.unit(*st.Config)
+			if want, err = f.unit(*st.Config); err != nil {
+				h.O.logf("%s: %v", f.what(), err)
+				continue
+			}
 		}
 		differs := func(file, want string) bool {
 			got, _ := os.ReadFile(file)
@@ -1852,10 +1888,17 @@ func (h *Hostd) setNetwork(w http.ResponseWriter, r *http.Request) {
 			"the network override's NIC: %v", f.matchErr))
 		return
 	}
-	next, err := f.valid(req.NetConfig)
-	if err != nil {
-		replyErr(w, refuseRequest(err))
+	if err := h.operatorsLAN(r, f); err != nil {
+		replyErr(w, err)
 		return
+	}
+	bridge, lan := f.bridge()
+	next := req.NetConfig
+	if !lan {
+		if next, err = f.valid(next); err != nil {
+			replyErr(w, refuseRequest(err))
+			return
+		}
 	}
 	secs, err := revertSecs(req.RevertSecs)
 	if err != nil {
@@ -1881,7 +1924,14 @@ func (h *Hostd) setNetwork(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	arm := addressing(cur.Config, next)
+	arm := !lan && addressing(cur.Config, next)
+	if lan {
+		if next, err = f.lanNext(cur.Config, next); err != nil {
+			replyErr(w, refuseRequest(err))
+			return
+		}
+		arm = lanMoves(bridge, cur.Config, &next)
+	}
 	st, err := h.netSet(f, cur.Config, &next, secs, arm)
 	if err != nil {
 		replyErr(w, err)
@@ -2068,6 +2118,9 @@ func (h *Hostd) roleFiles(role string) (netFiles, error) {
 		return f, fail(http.StatusBadRequest, "role %s is the primary NIC: `%s network set` and `network reset` without --role address it", role, h.R.Ctl())
 	case h.R.Spec.Host.IsUplink(role):
 		return f, fail(http.StatusBadRequest, "role %s is an uplink (host.uplinks), which NetworkManager addresses by DHCP: `%s network set` changes the primary NIC and the secondary ones alone", role, h.R.Ctl())
+	case h.R.Spec.Host.BridgeOf(role) != "":
+		b := h.R.Spec.Host.BridgeOf(role)
+		return f, fail(http.StatusBadRequest, "role %s is a port of the bridge %s, which has the address: `%s network set --role %s`", role, b, h.R.Ctl(), b)
 	case len(f.roles) == 0:
 		return f, fail(http.StatusBadRequest, "role %s: %s declares no secondary NIC (host.interfaces)", role, h.R.Spec.Name)
 	case !slices.Contains(f.roles, role):
@@ -2079,6 +2132,13 @@ func (h *Hostd) roleFiles(role string) (netFiles, error) {
 func (h *Hostd) confirmNetwork(w http.ResponseWriter, r *http.Request) {
 	h.netMu.Lock()
 	defer h.netMu.Unlock()
+	// The app keeps no change of the LAN's, as it makes none; what does not read is confirm's to say.
+	if f, st, err := h.pendingFiles(); err == nil && st.Pending != nil {
+		if err := h.operatorsLAN(r, f); err != nil {
+			replyErr(w, err)
+			return
+		}
+	}
 	a, err := h.confirm()
 	if err != nil {
 		replyErr(w, err)
@@ -2154,6 +2214,10 @@ func (h *Hostd) revertNetwork(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, fail(http.StatusConflict, "no network change awaits confirmation: `%s network set` or `%s network reset` changes it", h.R.Ctl(), h.R.Ctl()))
 		return
 	}
+	if err := h.operatorsLAN(r, f); err != nil {
+		replyErr(w, err)
+		return
+	}
 	h.netDisarm(f.role)
 	if err := h.undo(f.role, 1, revertAsked, h.revertWindow(f, st.Pending.ID, st.Pending.Interface)); err != nil {
 		replyErr(w, fmt.Errorf("%w (tried again every %d s)", err, revertRetrySecs))
@@ -2171,6 +2235,10 @@ func (h *Hostd) resetNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 	f, err := h.roleFiles(req.Role)
 	if err != nil {
+		replyErr(w, err)
+		return
+	}
+	if err := h.operatorsLAN(r, f); err != nil {
 		replyErr(w, err)
 		return
 	}
@@ -2206,7 +2274,11 @@ func (h *Hostd) resetNetwork(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, h.answer(f, cur, "no override: "+f.base()+" apply"))
 		return
 	}
-	st, err := h.netSet(f, cur.Config, nil, secs, true)
+	arm := true
+	if bridge, lan := f.bridge(); lan {
+		arm = lanMoves(bridge, cur.Config, nil)
+	}
+	st, err := h.netSet(f, cur.Config, nil, secs, arm)
 	if err != nil {
 		replyErr(w, err)
 		return

@@ -112,12 +112,15 @@ type SeedFirewall struct {
 // SeedInterface is one NIC a seed's VM is made with: its role, the MAC its cloud-config names it
 // by (given, else generated on a hypervisor; empty, so omitted, for a VM of one NIC, named from
 // the NIC it has and pinned to its MAC on its first boot, and on a cloud, which gives its NICs
-// their MACs), the network it attaches to (empty: the primary's) and whether it is the primary.
+// their MACs), the network it attaches to (empty: the primary's, or for a bridge's port one the program
+// creating the VM chooses, never another NIC's), whether it is the primary, and the bridge of
+// host.interfaces it is a port of.
 type SeedInterface struct {
 	Role    string `json:"role"`
 	MAC     string `json:"mac,omitempty"`
 	Attach  string `json:"attach,omitempty"`
 	Primary bool   `json:"primary,omitempty"`
+	Bridge  string `json:"bridge,omitempty"`
 }
 
 // SeedDisk is a disk image: its format, its reference by digest, what Kairos takes of a VM's disk
@@ -363,7 +366,7 @@ func (in *Installer) SeedVM(ctx context.Context, c *VMCreate, so SeedOptions) (*
 	s.Firewall = SeedFirewall{SSHSources: sshSources(mach), OpenPorts: in.openedPorts(st)}
 	s.Interfaces = []SeedInterface{}
 	for _, i := range mach.Interfaces {
-		s.Interfaces = append(s.Interfaces, SeedInterface{Role: i.Role, MAC: i.MAC, Attach: i.Attach, Primary: i.Primary})
+		s.Interfaces = append(s.Interfaces, SeedInterface{Role: i.Role, MAC: i.MAC, Attach: i.Attach, Primary: i.Primary, Bridge: in.R.Spec.Host.BridgeOf(i.Role)})
 	}
 	var platformRef name.Digest // --platform's disk, which --disk-dir writes
 	if s.Disk, platformRef, err = in.seedDisks(cl, prefix, p.Key, app); err != nil {

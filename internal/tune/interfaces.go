@@ -151,7 +151,7 @@ func (s System) inspectInterfaces(ctx context.Context) []Item {
 		switch {
 		case !ok && i.Kind == "tun":
 			items = append(items, Item{NA, "interface", i.Role, "absent: its service opens it", "present" + why})
-		case !ok && i.Radio() != "":
+		case !ok && i.Radio() != "" && i.Kind != "bridge":
 			items = append(items, Item{NA, "interface", i.Role, "absent: no radio of its kind is there", "present where the machine has it" + why})
 		case !ok && i.Optional:
 			items = append(items, Item{NA, "interface", i.Role, "absent: optional", "present where the machine has it" + why})
@@ -169,13 +169,16 @@ func (s System) inspectInterfaces(ctx context.Context) []Item {
 	return items
 }
 
-// Radio says what a radio role is, for a host whose network is not Stowage's; "" for any other kind.
+// Radio says what a role that is neither a wired NIC nor a tun device is, a radio or a bridge, for a host
+// whose network is not Stowage's; "" for any other kind.
 func (i Interface) Radio() string {
 	switch i.Kind {
 	case "wifi":
 		return "a Wi-Fi client plays it"
 	case "wwan":
 		return "a cellular modem plays it"
+	case "bridge":
+		return "a bridge over its ports plays it"
 	}
 	return ""
 }

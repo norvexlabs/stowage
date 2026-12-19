@@ -105,7 +105,7 @@ func ipvlanNetworks(vs map[string]ipvlan) map[string]any {
 }
 
 // interfaceVars records --interface: each role's NIC on this host (InterfaceVar), a role of the
-// release's NICs and a NIC this host has. The VM names its NICs by their roles: none is given there.
+// release's NICs, or a bridge of it, and a NIC or a bridge this host has. The VM names its NICs by their roles: none is given there.
 func (in *Installer) interfaceVars(env *EnvFile) error {
 	for _, role := range sortedKeys(in.O.Interfaces) {
 		nic := in.O.Interfaces[role]
@@ -117,7 +117,7 @@ func (in *Installer) interfaceVars(env *EnvFile) error {
 		switch {
 		case in.O.Firewall != "":
 			return fmt.Errorf("--interface: the VM names its NICs by their roles (vm create --interface)")
-		case !ok || !i.NIC():
+		case !ok || !i.NIC() && !i.Bridge():
 			return fmt.Errorf("--interface %s: not one of %s's NICs (host.interfaces)", role, in.R.Spec.Name)
 		case nic == "":
 			env.Delete(InterfaceVar(role))

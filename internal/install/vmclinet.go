@@ -105,6 +105,7 @@ func networkCommand(c *hostClient, name string, stdout io.Writer) *cobra.Command
 		fmt.Fprintln(stdout, a.Message)
 		return nil
 	}
+	var reserve []string
 	set := &cobra.Command{
 		Use:   "set",
 		Short: "Set the VM's network, over the cloud-config's: an addressing change comes undone unless `network confirm` keeps it in time",
@@ -116,6 +117,9 @@ func networkCommand(c *hostClient, name string, stdout io.Writer) *cobra.Command
 			}
 			body := req
 			body.RevertSecs = w
+			if body.Reservations, err = reservationsFlag(reserve); err != nil {
+				return err
+			}
 			return answer(cmd.Context(), "/v1/network", body)
 		},
 	}
@@ -128,6 +132,8 @@ func networkCommand(c *hostClient, name string, stdout io.Writer) *cobra.Command
 	sf.StringVar(&req.Address6, "address6", "", "with --ipv6: a static IPv6 address with its prefix (2001:db8::10/64), beside the advertised ones")
 	sf.StringVar(&req.Gateway6, "gateway6", "", "with --address6: the IPv6 default gateway, link-local or in its subnet (default: the router advertisements')")
 	sf.StringSliceVar(&req.DNS, "dns", nil, fmt.Sprintf("DNS servers, comma-separated (at most %d); with dhcp, in place of the lease's", maxDNS))
+	sf.StringVar(&req.DHCPPool, "dhcp-pool", "", "with a bridge's --role: the first and the last address its DHCP server hands out (192.168.77.100-192.168.77.199; default: as it is)")
+	sf.StringArrayVar(&reserve, "dhcp-reserve", nil, "with a bridge's --role: an address kept for one client, MAC=ADDRESS, repeated for each (default: as they are); none drops them all")
 	_ = set.MarkFlagRequired("mode")
 	windowFlags(set)
 	confirm := &cobra.Command{
@@ -223,7 +229,14 @@ func describeRole(c *NetConfig) string {
 	case c == nil:
 		return "settings from the cloud-config or `network attach`"
 	case c.Mode == IfaceStatic:
-		return c.Address
+		s := c.Address
+		if c.DHCPPool != "" {
+			s += ", DHCP " + c.DHCPPool
+		}
+		if n := len(c.Reservations); n > 0 {
+			s += fmt.Sprintf(", %d kept", n)
+		}
+		return s
 	case c.Mode == IfaceDHCP:
 		return "DHCP"
 	}

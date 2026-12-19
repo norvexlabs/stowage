@@ -2791,6 +2791,101 @@ func (l *linter) host() {
 	l.uplinks(h)
 }
 
+// bridge checks the bridge role i of ifs: its members are wired NIC roles of its own, which have
+// nothing but their ethtool settings and names beside it; it has an address, and a pool inside its
+// subnet when it serves one. Two bridges have subnets of their own.
+func (l *linter) bridge(at, role string, i spec.HostInterface, ifs map[string]spec.HostInterface) {
+	if l.s.Shapes.Kairos == nil {
+		l.errf(at+".kind", "a bridge is the VM's (a kairos shape): another host's is its operator's")
+	}
+	for _, k := range []struct {
+		key, why string
+		set      bool
+	}{
+		{"primary", "a bridge is not the default route's NIC", i.Primary},
+		{"optional", "a NIC's: a bridge is there with no member plugged", i.Optional},
+		{"mtu", "a bridge has its members', the network's", i.MTU != 0},
+		{"routes", "a bridge has its own subnet's route alone", len(i.Routes) > 0},
+		{"routing_policy_rules", "a bridge has its own subnet's route alone", len(i.RoutingPolicyRules) > 0},
+	} {
+		if k.set {
+			l.errf(at+"."+k.key, "%s", k.why)
+		}
+	}
+	named := map[string]string{}
+	name := func(role, by string) {
+		if _, ok := named[role]; !ok {
+			named[role] = by
+		}
+	}
+	for _, r := range l.s.Front.Interfaces {
+		name(r, "front.interfaces")
+	}
+	for n, r := range l.s.L4.Routes {
+		for _, f := range r.Interfaces {
+			name(f, fmt.Sprintf("l4.routes[%d].interfaces", n))
+		}
+	}
+	for _, s := range slices.Sorted(maps.Keys(l.s.Services)) {
+		svc := l.s.Services[s]
+		name(svc.Interface, "services."+s+".interface")
+		for _, t := range svc.Transparent {
+			name(t, "services."+s+".transparent")
+		}
+	}
+	for _, r := range slices.Sorted(maps.Keys(ifs)) {
+		for _, f := range ifs[r].Forward {
+			name(f, "host.interfaces."+r+".forward")
+		}
+	}
+	l.roleList(at+".members", i.Members, "give the NIC roles the bridge joins, like [port1, port2]", func(w, m string) bool {
+		n := ifs[m]
+		switch other := l.s.Host.BridgeOf(m); {
+		case !n.NIC():
+			l.errf(w, "%s is a %s: a bridge joins wired NICs (kind: nic)", m, n.Kind)
+		case n.Primary:
+			l.errf(w, "%s is the primary NIC, the default route's: a bridge would take its address", m)
+		case l.s.Host.IsUplink(m):
+			l.errf(w, "%s is an uplink (host.uplinks): a NIC is a way out or the LAN's, not both", m)
+		case other != role:
+			l.errf(w, "%s is in host.interfaces.%s already: a NIC is in one bridge", m, other)
+		case n.MTU != 0 || len(n.Routes)+len(n.RoutingPolicyRules) > 0:
+			l.errf(w, "%s has an MTU or routing of its own (host.interfaces.%s), which a bridge's member does not", m, m)
+		case len(n.Forward) > 0:
+			l.errf(w, "%s has a forward of its own (host.interfaces.%s.forward): what it receives is the bridge's, so give it to %s", m, m, role)
+		case named[m] != "":
+			l.errf(w, "%s is named by %s, which sees the bridge and never its members: name %s there", m, named[m], role)
+		default:
+			return false
+		}
+		return true
+	})
+	if i.Address == "" {
+		l.errf(at+".address", "give the bridge its address, like 192.168.77.1/24: the operator may change it (`network set --role %s`)", role)
+		return
+	}
+	address, err := spec.BridgeAddress(i.Address)
+	if err != nil {
+		l.errf(at+".address", "%v", err)
+		return
+	}
+	for _, o := range l.s.Host.Bridges() {
+		if p, err := spec.BridgeAddress(ifs[o].Address); o < role && err == nil && p.Overlaps(address) {
+			l.errf(at+".address", "%s overlaps %s's %s (host.interfaces.%s.address): each bridge has a subnet of its own", address.Masked(), o, p.Masked(), o)
+		}
+	}
+	if d := i.DHCP; d != nil {
+		if d.Pool == "" {
+			l.errf(at+".dhcp.pool", "give the first and the last address handed out, like 192.168.77.100-192.168.77.199")
+		} else if _, err := spec.ParsePool(address, d.Pool); err != nil {
+			l.errf(at+".dhcp.pool", "%v", err)
+		}
+		if _, err := d.LeaseTime(); err != nil {
+			l.errf(at+".dhcp.lease", "%v", err)
+		}
+	}
+}
+
 // uplinks checks host.uplinks: each is a NIC role, one beside the primary at least, and each but the
 // primary (which stays networkd's) has none of the settings networkd's files alone give a NIC.
 func (l *linter) uplinks(h *spec.Host) {
@@ -2804,6 +2899,8 @@ func (l *linter) uplinks(h *spec.Host) {
 		switch {
 		case i.Kind == spec.InterfaceTUN:
 			l.errf(w, "%s is a tun device, its service's: an uplink is a NIC or a radio", role)
+		case i.Bridge():
+			l.errf(w, "%s is a bridge, what the VM serves: an uplink is a NIC or a radio", role)
 		default:
 			return false
 		}
@@ -2962,8 +3059,20 @@ func (l *linter) interfaces(ifs map[string]spec.HostInterface) {
 			if !l.s.Host.IsUplink(role) {
 				l.errf(at+".kind", "%s: a radio is an uplink: list %s in host.uplinks.order", i.Kind, role)
 			}
+		case spec.InterfaceBridge:
+			l.bridge(at, role, i, ifs)
 		default:
-			l.errf(at+".kind", "%q: %s (the default), %s, %s or %s", i.Kind, spec.InterfaceNIC, spec.InterfaceTUN, spec.InterfaceWiFi, spec.InterfaceWWAN)
+			l.errf(at+".kind", "%q: %s (the default), %s, %s, %s or %s", i.Kind, spec.InterfaceNIC, spec.InterfaceTUN, spec.InterfaceWiFi, spec.InterfaceWWAN, spec.InterfaceBridge)
+		}
+		if !i.Bridge() {
+			for _, k := range []struct {
+				key string
+				set bool
+			}{{"members", i.Members != nil}, {"address", i.Address != ""}, {"dhcp", i.DHCP != nil}} {
+				if k.set {
+					l.errf(at+"."+k.key, "a bridge's (kind: bridge)")
+				}
+			}
 		}
 		if i.Device != "" && i.Kind != spec.InterfaceTUN {
 			l.errf(at+".device", "a tun role's: a NIC role's device is the one the VM names after the role, or the one --interface names on a Docker host")
@@ -2974,6 +3083,8 @@ func (l *linter) interfaces(ifs map[string]spec.HostInterface) {
 		if e := i.Ethtool; e != nil {
 			if i.Radio() {
 				l.errf(at+".ethtool", "a wired NIC's: a radio's driver has none of these settings")
+			} else if i.Bridge() {
+				l.errf(at+".ethtool", "a wired NIC's: set it on the bridge's members")
 			} else {
 				l.ethtool(at+".ethtool", i.Kind == spec.InterfaceTUN, e)
 			}

@@ -48,9 +48,12 @@ func (in *Installer) tuneSystem(ctx context.Context) (tune.System, error) {
 		// rather than advised.
 		_, unmapped := in.forwardTables(get)
 		applied := in.gatewayConsented() && in.forwardApplied(ctx, get) && len(unmapped) == 0
-		// An optional role without its NIC here is no difference: nothing forwards through it nor
+		// An optional role, or a bridge (the VM's), without its NIC here is no difference: nothing forwards through it nor
 		// is intercepted on it, so no rule names it.
-		absent := func(r string) bool { return in.R.Spec.Host.Interfaces[r].Optional && in.roleDevice(r, get) == "" }
+		absent := func(r string) bool {
+			i := in.R.Spec.Host.Interfaces[r]
+			return (i.Optional || i.Bridge()) && in.roleDevice(r, get) == ""
+		}
 		for i := range sys.Interfaces {
 			ti := &sys.Interfaces[i]
 			if absent(ti.Role) {

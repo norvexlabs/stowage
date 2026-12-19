@@ -761,7 +761,7 @@ func vmCommand(r *Release, self string, stdout, stderr io.Writer, terminal func(
 		return out.Value, err
 	}))
 	netCmd := networkCommand(c, name, stdout)
-	root.AddCommand(sshAllowCommand(c, stdout, stderr), uplinksCommand(c, stdout))
+	root.AddCommand(sshAllowCommand(c, stdout, stderr), uplinksCommand(c, stdout), lanCommand(c, stdout))
 	netAttach := netAttachCommand(r, &o.Dir, stdout)
 	dirFlag(netAttach)
 	netCmd.AddCommand(netAttach)
@@ -1166,6 +1166,16 @@ func (c *hostClient) status(ctx context.Context, asJSON, values bool) error {
 		if u.BackupWaits {
 			fmt.Fprintln(c.out, "           the scheduled backup waits for an uplink that is not metered")
 		}
+	}
+	for _, n := range st.LANs {
+		line := fmt.Sprintf("%s; %d DHCP client(s)", lanLine(n), len(n.Leases))
+		switch {
+		case n.Error != "":
+			line = lanLine(n) + "; " + n.Error
+		case n.Clash != "":
+			line += "; " + pr.Warn("warning:") + " " + n.Clash
+		}
+		pr.Field(10, "lan", line)
 	}
 	if st.RebootPending {
 		pr.Field(10, "reboot", "scheduled")

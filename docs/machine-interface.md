@@ -39,7 +39,7 @@ differ from what this release prints, indentation included:
 `status-docker`, `status-k8s`, `status-vm`, `status-refused`, `result` (the verbs' `--json`),
 `updates`, `resolve`, `resolve-after`, `capabilities` (`stowage capabilities --json`), `fetch`, `vm-seed`, `vm-seed-disk-only` (`vm seed --json --disk-only`),
 `vm-host-key`, `vm-vsphere-power`, `kit-create`, `health`, `schema`, and the VM's `vm-ssh-allow` (`ssh-allow --json`),
-`vm-network` (`network --json`), `vm-uplinks` (`uplinks --json`; `status --json` holds it as `uplinks`), `vm-ps` (`ps --json`), `vm-event` (one line of `events --json`,
+`vm-network` (`network --json`), `vm-uplinks` (`uplinks --json`; `status --json` holds it as `uplinks`), `vm-lan` (`lan --json`; `status --json` holds its list as `lans`), `vm-ps` (`ps --json`), `vm-event` (one line of `events --json`,
 compact, as each entry is printed), `backup-status`, `backup-settings` and `backup-list`
 (`backup list --json`). A list holds one element. The audit's report is not among them:
 `audit --json` is described with `audit` in [installer](installer.md) and [publisher](publisher.md). Every key is there, each with a

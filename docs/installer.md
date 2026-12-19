@@ -250,7 +250,8 @@ check: each runs the release it carries by design.
   start recreates the services; it never changes the host's own settings (`tune --apply` does).
   The VM takes it from `vm create --tune-profile`.
 - `--interface ROLE=NIC` (repeatable) names the NIC of this host playing a role of the release's
-  NICs (`host.interfaces`, not a `tun`): the parent of a service's address of its own
+  NICs (`host.interfaces`, not a `tun`), or the bridge or NIC in the place of a `kind: bridge` role (the
+  VM's alone: without the flag, nothing is forwarded for it): the parent of a service's address of its own
   (`services.<name>.interface`). Recorded as `STOWAGE_INTERFACE_<ROLE>` (the role upper-cased);
   `ROLE=` removes it, a re-run without the flag keeps it. A role the release does not name, or a
   NIC that is not an interface's name (letters, digits and `_ . : @ -`, at most 15), is refused;

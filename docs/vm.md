@@ -51,6 +51,8 @@ sudo <short>-stow install [--channel C] [--set KEY=VALUE]… [--set-file KEY=PAT
 <short>-stow ssh-allow [--json]        # the sources SSH accepts, what set them, a change awaiting confirmation
 <short>-stow ssh-allow set CIDR[,CIDR…]… [--revert-secs N] [--json]   # replace them; the seed's are the first boot's alone from then on
 <short>-stow ssh-allow confirm|revert [--json]   # keep the change awaiting confirmation (over a new SSH connection: `ssh -S none`), or undo it now
+<short>-stow network set --role ROLE --mode static [--address A/P] [--dhcp-pool FIRST-LAST] [--dhcp-reserve MAC=ADDRESS]… [--revert-secs N | --no-revert]   # a LAN's (a bridge role); --dhcp-reserve none drops every address kept
+<short>-stow lan [--json]              # on a release with a bridge: its address, its ports, its DHCP pool, its clients
 <short>-stow uplinks [--json]          # on a release with host.uplinks: each way out, its state, the one in use, and the mode
 <short>-stow uplinks auto | prefer ROLE | force ROLE [--json]   # the order declared; ROLE first while it works; ROLE alone, working or not
 sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none] [--address A/P]   # a NIC the release names, from the next boot
@@ -1206,7 +1208,7 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   - While an uplink is in use, what the VM answers to a client beyond the primary's link leaves by
     the uplink: reach the VM from its own LAN, or over a VPN it runs. IPv6 is the primary's alone,
     whatever the mode.
-  - `network set --role` refuses an uplink (400): its addressing is NetworkManager's. The stack's
+  - `network set --role` refuses an uplink, and a port of a bridge (400): an uplink's addressing is NetworkManager's. The stack's
     networks keep the primary's MTU, whichever uplink is in use.
   - The daemon's API: `GET /v1/uplinks`; `POST /v1/uplinks` with `{"mode": "auto"|"prefer"|"force",
     "role": …}` (both sockets); 409 on a release without `host.uplinks`.
@@ -1244,6 +1246,45 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   - A boot waits for no radio: 15 s after networkd, with no cable in any wired NIC, the stack starts,
     and its service connects the radio then. With a cable in that gives no address, the boot waits
     systemd's 2 minutes.
+- **A LAN behind the VM** (`kind: bridge`, [spec](spec.md)): the VM joins its member NICs (its ports) into
+  one network, of which it is the router, the DHCP server (with `dhcp`) and the DNS server. IPv4 alone.
+  - `lan` shows each: its address, its ports (`up`: something is plugged; `down`; `absent`: no NIC is
+    named so), its DHCP pool (`none` without one), the addresses kept for given clients, and the clients that hold
+    an address (address, MAC, the name the client gave itself, until when). `status` has a line of it
+    (`lan        lan 192.168.77.1/24; 2 DHCP client(s)`), and `lans` in `--json`. `lan --json` is `{"lans": [{"role",
+    "addresses", "dhcp_pool", "ports": [{"role", "state"}], "reservations": [{"mac", "address"}],
+    "leases": [{"address", "mac", "hostname", "expires"}], "clash", "error"}]}`.
+  - The operator changes it, in place of the release's settings: `network set --role lan --mode static` with
+    `--address`, `--dhcp-pool` (the first and the last address) or `--dhcp-reserve MAC=ADDRESS` (repeated, at most
+    256; an address kept may be outside the pool). What is not given stays as it is; a pool or an
+    address kept that the new subnet does not hold is refused, naming the flag. `--dhcp-reserve none`
+    drops every address kept. A new address waits for `network confirm` as any addressing change; a pool or
+    an address kept applies at once. `network reset --role lan` goes back to the release's. When a later
+    release gives the LAN a DHCP server, an address you set before stays: the release's pool is used
+    where that address's subnet holds it, else the LAN has none until you give one (`--dhcp-pool`). A client
+    takes a change when it renews its lease or is plugged again.
+  - The stack's app reads the LAN (`GET /v1/lan`, both sockets; 409 on a release without a bridge) and
+    changes nothing of it: `POST /v1/network`, its `confirm`, `revert` and `reset` answer 403 on its
+    socket for a bridge's role.
+  - Its clients reach one another, the VM, and what the role's `forward` names: with the uplinks there
+    (`forward: [wan, lte]`) they go out by the one in use, under its address. An open connection is cut
+    when the uplink changes, and the next one leaves by the new one. With a VPN's role there, and the
+    bridge in that role's `forward`, both sides reach each other. Out of any
+    NIC `forward` names, the primary or a secondary, they take its address (masqueraded, IPv4).
+  - On the bridge, the firewall opens DHCP (UDP 67) and DNS; SSH, the front and the routes without
+    `interfaces` are open there as on any NIC. DNS is the VM's own resolver, which asks the servers of
+    the way out in use; an L4 route on port 53 (`l4.routes`, on
+    every address, the bridge's or its role) answers the clients in its place, for its protocol: its service
+    binds the bridge's address, not every one, as the VM's resolver holds 53 on its own. A LAN moved
+    (`network set --role lan --address`) has another: restart that service once it binds the new one (it may
+    bind the interface `lan` in place of an address), or the clients' names go unanswered. The clients the
+    route's `allow_input` leaves out ask the VM's resolver.
+  - Leases and addresses outlive a reboot (networkd's table, `/usr/local/networkd`): `lan` lists the
+    clients of before once something is plugged into a port, when the DHCP server starts. The LAN keeps its
+    address with nothing plugged, and no boot waits for it.
+  - A network of the VM's own that overlaps the LAN's (an uplink's, a hotel's Wi-Fi say) is reported,
+    in `lan`, `status` (`clash` in JSON) and the daemon's log, with the command that moves the LAN. The LAN never moves
+    by itself: its clients hold its addresses.
 - **A VPN the stack runs on the VM's only NIC** (Tailscale, for one): no `uplinks` are needed. Declare
   the NIC and the VPN's device, and forward one to the other: `interfaces: { wan: { primary: true,
   reason: … }, ts: { kind: tun, device: tailscale0, forward: [wan], reason: … } }`. What the VPN's

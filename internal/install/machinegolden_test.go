@@ -38,6 +38,7 @@ var machineObjects = map[string]any{
 	"vm-ssh-allow":      SSHAllow{},
 	"vm-network":        Network{},
 	"vm-uplinks":        Uplinks{},
+	"vm-lan":            LANs{},
 	"vm-seed-disk-only": VMDiskSet{},
 	"vm-ps":             []Service{},
 	"vm-event":          oneLine{Event{}},

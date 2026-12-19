@@ -38,6 +38,7 @@ import (
 	"github.com/norvexlabs/stowage/internal/chown"
 	"github.com/norvexlabs/stowage/internal/flock"
 	"github.com/norvexlabs/stowage/internal/front"
+	"github.com/norvexlabs/stowage/internal/kairos"
 	"github.com/norvexlabs/stowage/internal/lint"
 	"github.com/norvexlabs/stowage/internal/payload"
 	"github.com/norvexlabs/stowage/internal/providers"
@@ -404,6 +405,11 @@ func (in *Installer) Install(ctx context.Context) (err error) {
 	}
 	if err := in.R.checkFront(); err != nil {
 		return err
+	}
+	if in.O.Preloaded {
+		if err := bridgesFree(in.R.Spec, in.O.networkdDir(), in.O.Dir); err != nil {
+			return err
+		}
 	}
 	dir, err := filepath.Abs(o.Dir)
 	if err != nil {
@@ -816,6 +822,10 @@ func (in *Installer) l4Free(routes []spec.L4Route, value func(string) string, ow
 			// the loopback's, never the wildcard a local resolver's 127.0.0.53:53 keeps a bind from.
 			if r.Protocol == "udp" {
 				free = in.O.udpPortFree
+			}
+			// Nor the address the VM's own resolver has for itself.
+			if in.O.Firewall != "" && !r.Terminated() {
+				on = slices.DeleteFunc(slices.Clone(on), func(h string) bool { return h == kairos.ResolverAddr })
 			}
 		case r.Protocol == "udp":
 			// Docker binds the wildcard, which a socket holding the port on any address
@@ -2665,6 +2675,7 @@ func (in *Installer) openPorts(ctx context.Context, env *EnvFile, hn hostNet) er
 		}
 	}
 	get := func(k string) string { v, _ := env.Get(k); return v }
+	var dns []byte
 	for _, r := range in.R.Spec.L4.Routes {
 		if !l4Served(r, hn.off) {
 			continue // its service's profiles are off: nothing listens on its port
@@ -2680,6 +2691,13 @@ func (in *Installer) openPorts(ctx context.Context, env *EnvFile, hn hostNet) er
 		}
 		// A route on its interfaces is reached on them alone.
 		daddr = in.iif(r.Interfaces...) + daddr
+		// What this route answers on port 53 to from, the chain dns leaves to it: the clients it
+		// refuses ask the VM's own resolver.
+		answers := func(from string) {
+			if r.Port == 53 && len(in.R.Spec.Host.Bridges()) > 0 {
+				dns = fmt.Appendf(dns, "%s%s dport 53 %sreturn\n", daddr, r.Protocol, from)
+			}
+		}
 		// A route the front terminates TLS on is the front's port, whose sources the front
 		// filters; in loopback mode it is published on the loopback address alone.
 		if r.Terminated() {
@@ -2690,6 +2708,7 @@ func (in *Installer) openPorts(ctx context.Context, env *EnvFile, hn hostNet) er
 		}
 		if r.AllowInput == "" {
 			input = fmt.Appendf(input, "%s%s dport %d accept\n", daddr, r.Protocol, r.Port)
+			answers("")
 			continue
 		}
 		v, _ := env.Get(r.AllowInput)
@@ -2703,6 +2722,7 @@ func (in *Installer) openPorts(ctx context.Context, env *EnvFile, hn hostNet) er
 		}{{"ip", v4}, {"ip6", v6}} {
 			if len(f.set) > 0 && (family == "" || family == f.match) {
 				input = fmt.Appendf(input, "%s%s dport %d %s saddr { %s } accept\n", daddr, r.Protocol, r.Port, f.match, strings.Join(f.set, ", "))
+				answers(fmt.Sprintf("%s saddr { %s } ", f.match, strings.Join(f.set, ", ")))
 			}
 		}
 	}
@@ -2724,6 +2744,7 @@ func (in *Installer) openPorts(ctx context.Context, env *EnvFile, hn hostNet) er
 		{path: filepath.Join(in.O.Firewall, name+"-ports.nft"), what: "ports", rule: input},
 		{path: filepath.Join(in.O.Firewall, ForwardDir, name+"-forward.nft"), what: "forwarding between the host's interfaces",
 			rule: forwardNft(in.R.Spec.Host, func(r string) string { return in.roleDevice(r, get) })},
+		{path: filepath.Join(in.O.Firewall, DNSDir, name+"-dns.nft"), what: "own DNS service", rule: dns},
 		// On the persistent partition, loaded from a boot on, before the install's start: the
 		// front's holds, in the hold chain ahead of the forward chain (a drop there is final,
 		// whatever the forward chain accepts), and the stack's named bridges' accepts in the
@@ -2780,12 +2801,13 @@ func (in *Installer) openPorts(ctx context.Context, env *EnvFile, hn hostNet) er
 		return nil
 	}
 	if _, err := in.O.Host.Run(ctx, Cmd{Args: []string{"nft", "-f", FirewallConf}}); err != nil {
-		// No ports nor forwarding file a failed load left: the next start finds a change, and loads
+		// No file a failed load left in the run directory (ports, forwarding, DNS): the next start finds a change, and loads
 		// again. The persistent partition's files go back to what they were, which the next boot
 		// loads.
 		_ = os.Remove(files[0].path)
 		_ = os.Remove(files[1].path)
-		for _, f := range files[2:] {
+		_ = os.Remove(files[2].path)
+		for _, f := range files[3:] {
 			if f.had {
 				_ = writeAtomic(f.path, bytes.NewReader(f.cur), 0o644, nil)
 			} else {
@@ -2883,10 +2905,16 @@ func forwardPairs(h *spec.Host, dev func(role string) string) (pairs []forwardPa
 		return nil, nil
 	}
 	for _, role := range sortedKeys(h.Interfaces) {
+		// The frames between a bridge's own ports cross the host's forward chains too, where
+		// Docker has the kernel filter bridges (br_netfilter).
+		if d := dev(role); d != "" && h.Interfaces[role].Bridge() {
+			pairs = append(pairs, forwardPair{d, d})
+		}
 		for _, out := range h.Interfaces[role].Forward {
 			in, o := dev(role), dev(out)
 			for r, d := range map[string]string{role: in, out: o} {
-				if d == "" && !h.Interfaces[r].Optional && !slices.Contains(unmapped, r) {
+				// A bridge is the VM's: another host may have none.
+				if d == "" && !h.Interfaces[r].Optional && !h.Interfaces[r].Bridge() && !slices.Contains(unmapped, r) {
 					unmapped = append(unmapped, r)
 				}
 			}
@@ -3233,6 +3261,10 @@ const PortRules = "/run/nftables.d"
 // ForwardDir is the directory, under PortRules, of the rules the VM's forward chain includes
 // for the roles' forwarding (forwardNft), which every start writes.
 const ForwardDir = "forward"
+
+// DNSDir is the directory, under PortRules, of the rules the VM's chain dns includes: what a
+// service of the stack answers on port 53 to a bridge's clients, which every start writes.
+const DNSDir = "dns"
 
 // ForwardRules is the directory of the install (on the VM's persistent partition) holding the
 // rules the firewall's forward chain includes.

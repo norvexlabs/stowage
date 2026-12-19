@@ -1,0 +1,12 @@
+lan        lan 192.168.77.1/24
+ports      port1 up, port2 absent
+dhcp       192.168.77.100-192.168.77.199
+kept       192.168.77.9 for 02:00:00:00:00:09
+clash      warning: wan's network 192.168.77.0/24 overlaps lan's
+CLIENT          MAC                NAME  UNTIL
+192.168.77.101  02:00:00:00:00:65  pc1   2026-12-20 09:30 UTC
+192.168.77.120  02:00:00:00:00:78  -     2026-12-20 09:30 UTC
+--
+os         notes 1.0.0 (revision 1)
+installed  no (`sudo notes-stow install` installs it)
+lan        lan 192.168.77.1/24; 2 DHCP client(s); warning: wan's network 192.168.77.0/24 overlaps lan's
