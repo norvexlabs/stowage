@@ -3,7 +3,7 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
-## [0.74.0]
+## [0.74.0] - 2026-12-20
 
 ### Added
 
@@ -33,7 +33,6 @@ follow [SemVer](https://semver.org/).
   requires `attach=` for a LAN's port; `vm seed --json` names the LAN each port is of (`bridge`, additive).
 - While the uplink in use is metered, `upgrade` and `backup run` to a destination are refused, unless
   `--metered`, and the scheduled backup waits for another uplink.
-
 - **A machine made again proves the backups of the one it replaces.** Each backup stores a seal
   (`<backup>.seal.age`): the SHA-256 of what its objects hold, under a key the install generates
   (`STOWAGE_BACKUP_KEY`) and `secrets export` carries. `restore` on an install made from that
