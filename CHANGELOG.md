@@ -3,6 +3,32 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.75.0]
+
+### Added
+
+- `services.<name>.image`: an input chooses the service's image among keys of `images:` (a CPU
+  build and a CUDA build of one service, say), and `gpu: true` on a choice asks for an NVIDIA GPU
+  with it. On Docker, Stowage's compose override runs the chosen image and, for a GPU choice,
+  reserves the GPU; on Kubernetes the chart reads the choice from `stowage.services.<name>`
+  (`image`, `gpu`). Lint checks the input, the choices and the compose file's image, and refuses a
+  GPU choice in a project with a `kairos` shape. A re-run with `--set` switches the image.
+
+### Changed
+
+- A Docker install pulls only the images it runs: those of the services of its profiles turned on,
+  the chosen image of a service an input chooses for, the hooks' and handoffs', and the one the
+  schema check reads. An image for a profile left off, or a choice not taken, is pulled by the
+  re-run that turns it on, before that re-run records anything.
+- Lint refuses a file input where an input's value must name something: the input picking a
+  service's nftables table, one filling a set, and the one choosing an image.
+
+### Fixed
+
+- The installed `<short>-stow`, run without `--dir`, acts on its own install wherever it is run
+  from, and any installer run without `--dir` from inside an install acts on that install: a
+  re-run inside the install directory no longer makes a second install inside it.
+
 ## [0.74.0] - 2026-12-20
 
 ### Added

@@ -1500,7 +1500,7 @@ func TestFrontStripsHeadersAndPublishesOnTheLoopback(t *testing.T) {
 			t.Errorf("Caddyfile lacks %q:\n%s", want, cf)
 		}
 	}
-	fc, err := frontCompose(e.r.Spec.Front, nil, nil, Loopback, hostAPI{}, "sha256:x", "", false, false, false, false, nil, nil, false, FrontUID)
+	fc, err := frontCompose(e.r.Spec.Front, nil, nil, Loopback, hostAPI{}, "sha256:x", "", false, false, false, false, nil, nil, false, FrontUID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1823,8 +1823,9 @@ func TestStowagesOwnImagesReachEveryList(t *testing.T) {
 		if !ok || !strings.Contains(ref, named) {
 			t.Errorf("%s: %s is %q", o.key, o.envVar, ref)
 		}
-		if !slices.ContainsFunc(in.stackImages(env), func(im image) bool { return im.ref == ref && slices.Contains(im.ids, digest) }) {
-			t.Errorf("%s: not an image a start pulls: %v", o.key, in.stackImages(env))
+		ims, err := in.stackImages(env)
+		if err != nil || !slices.ContainsFunc(ims, func(im image) bool { return im.ref == ref && slices.Contains(im.ids, digest) }) {
+			t.Errorf("%s: not an image a start pulls: %v %v", o.key, ims, err)
 		}
 		if in.allPreloaded(context.Background()) || !slices.ContainsFunc(inspected, func(s string) bool { return strings.Contains(s, named) }) {
 			t.Errorf("%s: the OS's preload is not checked for it: %q", o.key, inspected)

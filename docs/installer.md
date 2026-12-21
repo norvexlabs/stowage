@@ -120,6 +120,18 @@ check: each runs the release it carries by design.
 <short>-stow sbom export DIR [--version V [--channel C] [--revision N]] [--registry PREFIX [--registry-ca FILE]] [--dir D]
 ```
 
+- Without `--dir`, a verb acts on the install the running `<short>-stow` lives in when its own
+  directory holds this project's install (the copy the install keeps, `<dir>/<short>-stow`, run
+  from inside the install or from anywhere else: a re-run there, `./<short>-stow --set KEY=V`,
+  changes that install and never makes a second one inside it); else on the install the current
+  directory holds, when it is this project's (the generic installer — the bootstrap script's, a
+  downloaded `<short>-stow` — run from inside an install acts on it, as with `--dir .`); else on
+  `./<name>`. A record the installer wrote that does not read (damaged, unreadable) counts as an
+  install there, so the verb refuses it naming why. The kept copy of one install run from inside
+  another install of the project is refused (`<dir> holds an install of <name>, and this
+  <short>-stow is <its dir>'s: without --dir the install meant is not known`, fix: `give the
+  install with --dir: --dir . for this one, or run its own ./<short>-stow`). `--dir` given is always taken as it is; a verb without `--dir` (`k8s`, `mirror`, `vm`,
+  `tune`, `script`) runs inside an install as anywhere.
 - `audit` and `sbom export` run where `<short>-stow` runs — a Docker host, or an operator's own
   machine with Docker for an install on a VM or on Kubernetes: the VM runs neither, and an
   operator needs only the version it runs (`status`). They read the release this installer
@@ -484,14 +496,21 @@ check: each runs the release it carries by design.
   earlier pass after "Change an answer", or an answer given) shows its answer (a secret as `(set,
   hidden)`) and offers `1. Keep it` (Enter) or `2. Answer again`, where Enter goes back to the
   default (or leaves it empty), and end of input aborts like Ctrl-C. Before that form, the install directory is asked on its
-  own (unless `--dir` was given; `~/` is expanded), the host is checked (Docker, Compose, the
+  own (unless `--dir` was given; `~/` is expanded; its default is the one a run without `--dir` acts on, below), the host is checked (Docker, Compose, the
   directory), then how the front serves is chosen (unless given) and its ports checked, so a
   refusal never discards answers; ports are checked again after the form, whose review can also
   go back to how the front serves, keeping the answers. A key that names no input is an error.
 - Nothing is pulled or written before every check passed: every value decided and recordable,
   Docker and Compose ≥ 2.20 (and Docker ≥ 27.0 with `--ipv6`), free ports (on 127.0.0.1, the
   default, `::1` too: `localhost` names both, an IPv6 host trying `::1` first), a loopback address, no foreign `compose.yaml` in the
-  directory. Images are pulled by digest, only those not already present. When the project has a
+  directory. Images are pulled by digest, only those not already present, and only those the
+  install runs: the image of each compose service of no profile or of a profile an input turns on
+  (the one its input chooses, for a service whose image an input chooses: `services.<name>.image`
+  in [spec](spec.md)), the images the hooks and handoffs run, and the one whose label the `sql`
+  schema check reads (`reads_newer_image`). A re-run pulls what its new values run before it
+  records them. Every key's
+  `STOWAGE_IMAGE_<KEY>` is recorded all the same, so a re-run turning a profile on or choosing
+  another image pulls it then. When the project has a
   `token` pull account (the one baked into the installer, or its password from the named
   variable, which wins in a rotation), the pulls read it from a private Docker config that the
   installer writes and then removes. It never runs `docker login`: the operator's own config and

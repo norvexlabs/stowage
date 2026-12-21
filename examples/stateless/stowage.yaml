@@ -22,9 +22,13 @@ registry:
 
 images:
   server: { ref: "busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028" }
+  server-gpu: { ref: "busybox:1.37.0-glibc@sha256:555de78fa64c3a15fd442992286d06d568b3a7d704fb8c9bf628b435d529d2a2" }   # the server for an NVIDIA GPU: pulled only by an install SERVER_DEVICE runs it on
 
 stack:
   compose: deploy/compose.yaml
+
+services:
+  server: { image: { input: SERVER_DEVICE, choices: { cpu: { image: server }, gpu: { image: server-gpu, gpu: true } } } }   # the input chooses its image; gpu asks the host's NVIDIA GPU for it
 
 l4:
   routes:
@@ -45,6 +49,7 @@ backup: { provider: volumes-age-rclone, volumes: [state] }    # no database: the
 
 inputs:
   - { key: GREETING, prompt: "What the lookup page says", default: "hello" }
+  - { key: SERVER_DEVICE, prompt: "What the server runs on (cpu, or gpu: an NVIDIA GPU)", default: cpu }
 
 shapes:
   docker: {}

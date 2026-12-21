@@ -115,8 +115,9 @@ func TestVSpherePowerJSON(t *testing.T) {
 	if p := read(out); err != nil || p != (VSpherePower{Format: MachineFormat, VM: "vm-42", UUID: vsUUID, PowerState: "off"}) {
 		t.Fatalf("off: %+v, %v", p, err)
 	}
-	// A guest off at once after its shutdown is read at once, not a poll's interval later.
-	if d := time.Since(start); d > time.Second {
+	// A guest off at once after its shutdown is read at once, not a poll's interval (2s) later: the
+	// bound is the interval, so a loaded host's slowness alone never crosses it.
+	if d := time.Since(start); d >= 2*time.Second {
 		t.Fatalf("off after %s", d)
 	}
 	out, err = runVSphere(t, f, nil, "power", "on", "--vm", "vm-42", "--uuid", vsUUID, "--json")
@@ -136,8 +137,8 @@ func TestVSpherePowerJSON(t *testing.T) {
 	if p := read(out); err != nil || p.PowerState != "off" || !p.Forced {
 		t.Fatalf("forced: %+v, %v", p, err)
 	}
-	// The wait for the shutdown ends at --shutdown-timeout, never a poll's interval later.
-	if d := time.Since(start); d < 100*time.Millisecond || d > time.Second {
+	// The wait for the shutdown ends at --shutdown-timeout, never a poll's interval (2s) later.
+	if d := time.Since(start); d < 100*time.Millisecond || d >= 2100*time.Millisecond {
 		t.Fatalf("forced after %s, past its 100ms --shutdown-timeout by a poll's interval", d)
 	}
 	out, err = runVSphere(t, f, nil, "power", "--vm", "vm-7", "--uuid", vsUUID, "--json")

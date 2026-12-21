@@ -768,6 +768,8 @@ func (l *linter) firewallInput(at, key, why, what, unasked string) (spec.Input, 
 		l.errf(at, "%s is not an input", key)
 	case in.Secret:
 		l.errf(at, "%s is secret: %s", key, why)
+	case in.File():
+		l.errf(at, "%s holds a file (type: %s): its recorded value is the file's content, never a value this key reads", key, in.Type)
 	case in.When != "":
 		l.errf(at, "%s is asked only when %s: %s in every mode", key, in.When, what)
 	case in.Profile != "":
@@ -988,4 +990,63 @@ func (l *linter) handoffs() {
 			l.errf(w+".gives", "%s is the CA of %s, which it does not give", spec.KitTLSCA, spec.KitTLSCert)
 		}
 	}
+}
+
+// imageChoice checks an image an input chooses (services.<name>.image): the input asked on every
+// install in the clear, its default one of the values and, without one, required; each value a
+// plain word (spec.NftChoice), each choice's image a key of images:; the compose service's image
+// one of the choices' (the override replaces it, and the file stays a stack compose runs as it
+// is); and no GPU where the kairos shape runs the service, whose OS bundle preloads every image
+// and holds no NVIDIA toolkit.
+func (l *linter) imageChoice(at, name string, c *spec.ImageChoice) {
+	in, ok := l.firewallInput(at+".input", c.Input, "the image it chooses is shown (the logs, describe)", "the service runs", "runs no image")
+	switch {
+	case !ok:
+	case in.Advanced:
+		l.errf(at+".input", "%s is advanced, never asked nor recorded: the image it chooses needs a value on every install", c.Input)
+	case in.Default == "" && !in.Required:
+		l.errf(at+".input", "%s has no default and is not required: an empty value chooses no image (one of %s)", c.Input, strings.Join(c.Values(), ", "))
+	case in.Default != "" && !strings.Contains(in.Default, "${"):
+		if _, ok := c.Choices[in.Default]; !ok {
+			l.errf(at+".input", "%s's default %q chooses no image (one of %s)", c.Input, in.Default, strings.Join(c.Values(), ", "))
+		}
+	}
+	if ok && l.s.Shapes.Kubernetes != nil && !in.OnKubernetes() {
+		l.errf(at+".input", "%s is not asked on Kubernetes, which runs the service: the chart reads its choice (stowage.services.%s)", c.Input, name)
+	}
+	for _, v := range c.Values() {
+		wv := at + ".choices." + v
+		if !spec.NftChoice.MatchString(v) {
+			l.errf(wv, "not a value an input chooses an image by: a letter or digit, then letters, digits and _ . -, at most 64")
+		}
+		if _, ok := l.s.Images[c.Choices[v].Image]; !ok {
+			l.errf(wv+".image", "%q is not a key of images:", c.Choices[v].Image)
+		}
+	}
+	if c.GPU() && l.s.Shapes.Kairos != nil {
+		l.errf(at, "a choice asks for a GPU, and the kairos shape runs the service: its OS bundle has no NVIDIA toolkit (run the GPU choice on Docker or Kubernetes)")
+	}
+	if l.compose == nil {
+		return
+	}
+	svc, ok := l.compose.Services[name]
+	if !ok {
+		return // l.service refuses it
+	}
+	key := ""
+	if m := imageVarRe.FindStringSubmatch(svc.Image); m != nil {
+		key = l.imageVars()[m[1]]
+	}
+	if !slices.Contains(c.Images(), key) {
+		l.errf(at, "%s's image in %s is %q, none of its choices': name one of %s", name, l.s.Stack.Compose, svc.Image, choiceVars(c))
+	}
+}
+
+// choiceVars are the ${STOWAGE_IMAGE_<KEY>} of an image choice's images, for a message.
+func choiceVars(c *spec.ImageChoice) string {
+	var out []string
+	for _, k := range c.Images() {
+		out = append(out, "${"+ImageVar(k)+"}")
+	}
+	return strings.Join(out, ", ")
 }

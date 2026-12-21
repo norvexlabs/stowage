@@ -163,16 +163,20 @@ func givenValue(cmd *cobra.Command, name string) bool {
 }
 
 // staleRegistry is the registry the stale check reads for cmd: the one --registry or
-// --image-registry names, else the one the install records — the Docker install in --dir
-// (STOWAGE_REGISTRY), the Kubernetes release's values for a `k8s` verb but install — else the
-// release's own.
+// --image-registry names, else the one the install records — the Docker install in --dir, or the
+// one a run without it acts on (STOWAGE_REGISTRY), the Kubernetes release's values for a `k8s`
+// verb but install — else the release's own.
 func (g *Installer) staleRegistry(ctx context.Context, cmd *cobra.Command) string {
 	for _, f := range []string{"registry", "image-registry"} {
 		if v := strings.TrimSuffix(flagValue(cmd, f), "/"); v != "" {
 			return v
 		}
 	}
-	if d := flagValue(cmd, "dir"); d != "" {
+	d := flagValue(cmd, "dir")
+	if f := cmd.Flags().Lookup("dir"); f != nil && !f.Changed {
+		d, _ = defaultDir(g.R.Spec.Name, g.R.Ctl(), g.O.Self, workDir()) // a refused one: the run refuses it
+	}
+	if d != "" {
 		g.O.Dir = expandHome(d)
 		if rec, err := readRecord(g.path(envName)); err == nil {
 			if name, _ := rec.Get(recordKey); name == g.R.Manifest.Name {

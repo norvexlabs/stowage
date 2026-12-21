@@ -8,3 +8,8 @@
   path: /usr/bin/runc
   reason: Docker's containerd.io 2.4.3 ships runc 1.5.3, built with golang.org/x/net 0.55.0; runc compiles x/net's bpf package alone (its vendor/modules.txt), not the HTTP/2 server GO-2026-6612 is in, and the binary is stripped, so govulncheck cannot judge it; containerd's release/2.4 pins runc 1.6.0 for its next release
   expires: 2027-03-31
+- id: CVE-2026-155441
+  artifact: postgres
+  package: krb5-libs
+  reason: postgres:18-alpine's latest image (sha256:8b91ad9f…, Alpine 3.25.1) still ships krb5-libs 1.22.4-r0; Alpine's fix, 1.22.5-r0, comes with the image's next rebuild, which the example repins to
+  expires: 2027-01-31

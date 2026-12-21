@@ -340,6 +340,20 @@
       "profile": "",
       "prompt": "ingest's table: observe (counts) or enforce (drops what no trusted probe sends)",
       "default": "observe"
+    },
+    {
+      "key": "CHECK_IMAGE",
+      "type": "text",
+      "secret": false,
+      "required": false,
+      "optional": false,
+      "shapes": [],
+      "when": "",
+      "advanced": false,
+      "as_file": false,
+      "profile": "",
+      "prompt": "Image the echo check runs (ingest or api)",
+      "default": "ingest"
     }
   ],
   "tls_inputs": [

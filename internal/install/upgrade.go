@@ -324,9 +324,12 @@ func (in *Installer) Upgrade(ctx context.Context) (err error) {
 	for _, i := range added {
 		was, rec := env.Get(i.Key)
 		if now, _ := next.Get(i.Key); rec && now != was {
-			if in.tablePick(i.Key) != nil {
+			switch {
+			case in.tablePick(i.Key) != nil:
 				o.logf("warning: %s: %s, so it is now %q: the table it picks is the one the start loads", i.Key, in.refusedRecord(i, was), now)
-			} else {
+			case in.imagePick(i.Key) != nil:
+				o.logf("warning: %s: %s, so it is now %q: the image it chooses is the one the start runs", i.Key, in.refusedRecord(i, was), now)
+			default:
 				o.logf("warning: %s: %s, so it is now %q", i.Key, in.refusedRecord(i, was), in.shownValue(i.Key, now, map[string]bool{i.Key: i.Secret}))
 			}
 		}
@@ -539,6 +542,9 @@ func (in *Installer) refusedRecord(i input, v string) string {
 	m := in.R.Manifest
 	if pick := in.tablePick(i.Key); pick != nil && pick(v) != nil {
 		return fmt.Sprintf("the recorded value picks no table of %s %s", m.Name, m.ProjectVersion)
+	}
+	if pick := in.imagePick(i.Key); pick != nil && pick(v) != nil {
+		return fmt.Sprintf("the recorded value chooses no image of %s %s", m.Name, m.ProjectVersion)
 	}
 	if err := i.checkValue(v); err != nil && i.Secret {
 		return fmt.Sprintf("%s %s refuses the recorded value", m.Name, m.ProjectVersion)
@@ -1138,14 +1144,14 @@ func (in *Installer) Rollback(ctx context.Context) (err error) {
 	rolled := NewEnvFile()
 	var postures []string
 	// A value the release sets is the previous release's, or none where it records none (an image
-	// only the newer release has); so is an input picking a table the previous release has no file
-	// for (the upgrade asked it again).
+	// only the newer release has); so is an input picking a table or choosing an image (the
+	// upgrade may have asked it again).
 	for _, k := range env.Keys() {
 		v, _ := env.Get(k)
-		// An input picking a table, in either release, takes back its value from before the
-		// upgrade, which the previous release ran: the posture goes back with the release, a
-		// re-run's change since included; said once the rollback is past its checks.
-		if pv, ok := prevEnv.Get(k); ok && pv != v && (in.tablePick(k) != nil || back != nil && back.tablePick(k) != nil) {
+		// An input picking a table or choosing an image, in either release, takes back its value
+		// from before the upgrade, which the previous release ran: the posture goes back with the
+		// release, a re-run's change since included; said once the rollback is past its checks.
+		if pv, ok := prevEnv.Get(k); ok && pv != v && (in.picks(k) || back != nil && back.picks(k)) {
 			postures = append(postures, fmt.Sprintf("%s goes back to the value %s %s ran with", k, name, pk.projectVersion()))
 			v = pv
 		}

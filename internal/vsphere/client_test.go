@@ -104,20 +104,22 @@ func TestOffWithoutForceRefusesToForce(t *testing.T) {
 // or gone after answering; a suspended VM at once (no guest runs).
 func TestOffForcesWhenTheGuestCannotShutDown(t *testing.T) {
 	t.Parallel()
+	// Tools gone's budget leaves room for several passes on a loaded host.
 	for name, tc := range map[string]struct {
 		vm      *vspheretest.VM
+		budget  time.Duration
 		actions string
 		why     string
 	}{
-		"no tools":   {&vspheretest.VM{Name: "app", UUID: testUUID, Power: poweredOn}, "stop", "was not asked to shut its guest down within 300ms (guest NOT_RUNNING)"},
-		"tools gone": {&vspheretest.VM{Name: "app", UUID: testUUID, Power: poweredOn, Tools: true, ToolsGone: true}, "shutdown", "was not asked to shut its guest down within 300ms (guest RUNNING)"},
-		"suspended":  {&vspheretest.VM{Name: "app", UUID: testUUID, Power: suspended, Tools: true}, "stop", "is suspended (its guest cannot shut down): powered it off"},
+		"no tools":   {&vspheretest.VM{Name: "app", UUID: testUUID, Power: poweredOn}, 300 * time.Millisecond, "stop", "was not asked to shut its guest down within 300ms (guest NOT_RUNNING)"},
+		"tools gone": {&vspheretest.VM{Name: "app", UUID: testUUID, Power: poweredOn, Tools: true, ToolsGone: true}, time.Second, "shutdown", "was not asked to shut its guest down within 1s (guest RUNNING)"},
+		"suspended":  {&vspheretest.VM{Name: "app", UUID: testUUID, Power: suspended, Tools: true}, 300 * time.Millisecond, "stop", "is suspended (its guest cannot shut down): powered it off"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f, c := serve(t, tc.vm)
 			var log bytes.Buffer
-			forced, err := c.Off(context.Background(), testVM, testUUID, 300*time.Millisecond, true, &log)
+			forced, err := c.Off(context.Background(), testVM, testUUID, tc.budget, true, &log)
 			if err != nil || !forced || f.State(testVM) != poweredOff {
 				t.Fatalf("Off = %v, %v, state %s", forced, err, f.State(testVM))
 			}

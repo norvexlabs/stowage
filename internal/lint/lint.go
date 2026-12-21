@@ -836,8 +836,15 @@ func (l *linter) stack() {
 		}
 		used[imageVars[m[1]]] = true
 	}
+	for _, name := range sortedKeys(l.s.Services) {
+		if c := l.s.Services[name].Image; c.Set() {
+			for _, k := range c.Images() {
+				used[k] = true
+			}
+		}
+	}
 	for _, k := range l.s.ImageNames() {
-		if used[k] || l.hookUsesImage(k) {
+		if used[k] || slices.Contains(l.s.HookImages(), k) {
 			continue
 		}
 		l.warnf("images."+k, "used by no compose service and no hook")
@@ -857,7 +864,10 @@ func (l *linter) memory() {
 		svc, at := l.s.Services[name], "services."+name
 		l.service(at, name)
 		if reflect.ValueOf(svc).IsZero() {
-			l.errf(at, "says nothing: memory, cpus, nftables, transparent, host_network, interface or update")
+			l.errf(at, "says nothing: memory, cpus, nftables, transparent, host_network, interface, update or image")
+		}
+		if svc.Image.Set() {
+			l.imageChoice(at+".image", name, svc.Image)
 		}
 		l.serviceHost(at, name, svc)
 		share := svc.Memory
@@ -1115,21 +1125,6 @@ func (l *linter) tune() {
 	if l.s.Shapes.Docker == nil && l.s.Shapes.Kairos == nil {
 		l.warnf("tune.profile", "only the docker and kairos shapes tune their hosts: the nodes are the cluster's, and `k8s install --unsafe-sysctls` gives the pods the network profile's settings")
 	}
-}
-
-func (l *linter) hookUsesImage(key string) bool {
-	compat := l.s.DB().SchemaCompat
-	for _, p := range []*spec.Provider{l.s.Hooks.Provision, l.s.Backup, &l.s.Health, &compat} {
-		if p != nil && p.Config["image"] == key {
-			return true
-		}
-	}
-	for _, h := range l.s.Handoffs {
-		if h.Run.Image == key || (h.Check != nil && h.Check.Image == key) {
-			return true
-		}
-	}
-	return false
 }
 
 func (l *linter) service(where, name string) {
@@ -2146,7 +2141,7 @@ func (l *linter) readInputs() func(spec.Input) bool {
 		}
 	}
 	// The installer reads the L4 routes' inputs, the services' addresses of their own, the sets'
-	// inputs and those picking a table.
+	// inputs and those picking a table or choosing an image.
 	for _, r := range l.s.L4.Routes {
 		inCompose[r.AddressInput], inCompose[r.AllowInput], inCompose[r.BindInput] = true, true, true
 		if r.TLS != nil {
@@ -2160,6 +2155,9 @@ func (l *linter) readInputs() func(spec.Input) bool {
 		}
 		if k := svc.Nftables.Input; k != "" {
 			inCompose[k] = true
+		}
+		if svc.Image.Set() {
+			inCompose[svc.Image.Input] = true
 		}
 	}
 	return func(in spec.Input) bool {

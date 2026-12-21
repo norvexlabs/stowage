@@ -1225,7 +1225,9 @@ func (in *Installer) rerun(ctx context.Context) (err error) {
 		}
 		defer func() { undoLoginOn(err, undoLogin, &in.O) }()
 	}
-	if err := in.fetchImages(ctx, env); err != nil {
+	// The images the run's values run: a re-run choosing another image or turning a profile on
+	// pulls it here, before anything it changes is recorded.
+	if err := in.fetchImages(ctx, cmp.Or(next, env)); err != nil {
 		return err
 	}
 	undoLogin = nil // the images are fetched with it: kept
@@ -1736,7 +1738,7 @@ func (in *Installer) renderStack(env *EnvFile, dir string) error {
 			}
 		}
 	}
-	fc, err := frontCompose(f, in.R.Spec.L4.Routes, get, mode, in.hostAPI(), "sha256:"+hex.EncodeToString(h.Sum(nil)), ca, strings.Contains(cf, noALPNMark), clientCA != nil, acmeRoot != nil, get(IPv6Var) == "true", in.hostServices(), in.allowV4Only(), in.frontV4Only(get), in.frontUser())
+	fc, err := frontCompose(f, in.R.Spec.L4.Routes, get, mode, in.hostAPI(), "sha256:"+hex.EncodeToString(h.Sum(nil)), ca, strings.Contains(cf, noALPNMark), clientCA != nil, acmeRoot != nil, get(IPv6Var) == "true", in.hostServices(), in.allowV4Only(), in.frontV4Only(get), in.frontUser(), chosenServices(in.R.Spec.Chosen(get)))
 	if err != nil {
 		return err
 	}
@@ -1834,9 +1836,17 @@ func (in *Installer) up(ctx context.Context, env *EnvFile) (err error) {
 	}
 	// A start never lets Compose pull (`up --pull never`): an image pinned by digest the engine no
 	// longer holds (pruned since) is pulled first, so what the start reads of it (EXPOSE) is there.
-	if gone, seen := in.goneOf(ctx, env); len(gone) > 0 {
+	gone, seen, err := in.goneOf(ctx, env)
+	if err != nil {
+		return err
+	}
+	if len(gone) > 0 {
 		in.O.logf("%s left the engine: pulling again", strings.Join(gone, ", "))
-		if err := in.fetchList(ctx, env, in.stackImages(env), seen); err != nil {
+		ims, err := in.stackImages(env)
+		if err != nil {
+			return err
+		}
+		if err := in.fetchList(ctx, env, ims, seen); err != nil {
 			return err
 		}
 	}
@@ -3492,6 +3502,9 @@ func (in *Installer) inputList(mode string) []input {
 		if pick := in.tablePick(i.Key); pick != nil {
 			check = chainChecks(check, pick)
 		}
+		if pick := in.imagePick(i.Key); pick != nil {
+			check = chainChecks(check, pick)
+		}
 		if i.File() {
 			check = fileInputCheck(i)
 		} else {
@@ -3812,11 +3825,15 @@ type image struct {
 // operator loaded (an offline install), whose content is checked against ids.
 func (im image) pinned() bool { return strings.Contains(im.ref, "@sha256:") }
 
-// stackImages lists the images the recorded file names.
-func (in *Installer) stackImages(env *EnvFile) []image {
+// stackImages lists the images the recorded file names that the install runs (runImages).
+func (in *Installer) stackImages(env *EnvFile) ([]image, error) {
 	a := in.R.Manifest.Artifacts
+	run, err := in.runImages(func(k string) string { v, _ := env.Get(k); return v })
+	if err != nil {
+		return nil, err
+	}
 	var out []image
-	for _, k := range in.R.Spec.ImageNames() {
+	for _, k := range run {
 		ref, _ := env.Get(ImageVar(k))
 		out = append(out, image{ref, []string{a.Images[k], a.Manifests[k], a.Configs[k]}})
 	}
@@ -3833,22 +3850,27 @@ func (in *Installer) stackImages(env *EnvFile) []image {
 		prefix, _ := env.Get("STOWAGE_REGISTRY")
 		out = append(out, image{in.imageRef(prefix, backup.Key), []string{a.Images[backup.Key], a.Manifests[backup.Key], a.Configs[backup.Key]}})
 	}
-	return out
+	return out, nil
 }
 
-// goneImages are the release's images pinned by digest that the engine does not hold (an
-// offline install's, recorded by tag, are never pulled: none).
+// goneImages are the release's images pinned by digest the install runs that the engine does not
+// hold (an offline install's, recorded by tag, are never pulled: none); none when the install's
+// images cannot be listed, which the pull that follows reports.
 func (in *Installer) goneImages(ctx context.Context, env *EnvFile) []string {
-	gone, _ := in.goneOf(ctx, env)
+	gone, _, _ := in.goneOf(ctx, env)
 	return gone
 }
 
 // goneOf is goneImages with what each image it inspected answered, which fetchList takes so it
 // inspects none of them again.
-func (in *Installer) goneOf(ctx context.Context, env *EnvFile) ([]string, map[string]inspected) {
+func (in *Installer) goneOf(ctx context.Context, env *EnvFile) ([]string, map[string]inspected, error) {
 	var gone []string
 	seen := map[string]inspected{}
-	for _, im := range in.stackImages(env) {
+	ims, err := in.stackImages(env)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, im := range ims {
 		if !im.pinned() {
 			continue
 		}
@@ -3857,7 +3879,7 @@ func (in *Installer) goneOf(ctx context.Context, env *EnvFile) ([]string, map[st
 			gone = append(gone, im.ref)
 		}
 	}
-	return gone, seen
+	return gone, seen, nil
 }
 
 // inspected is an image's ID as the engine answered, or why it did not.
@@ -3878,7 +3900,11 @@ func (in *Installer) inspectImage(ctx context.Context, ref string) inspected {
 // the release manifest records. Which applies is decided by what was recorded at the first
 // install, not by this run's flags.
 func (in *Installer) fetchImages(ctx context.Context, env *EnvFile) error {
-	return in.fetchList(ctx, env, in.stackImages(env), nil)
+	ims, err := in.stackImages(env)
+	if err != nil {
+		return err
+	}
+	return in.fetchList(ctx, env, ims, nil)
 }
 
 // recordedImages are the images env records by digest (the front's, the volume helper's and each

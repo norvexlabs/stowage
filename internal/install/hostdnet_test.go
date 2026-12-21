@@ -797,7 +797,7 @@ func TestAStaticIPv6AddressBesideDHCP(t *testing.T) {
 		t.Fatalf("IPv6 off: %+v", n.Live)
 	}
 	// Turning IPv6 on, nothing else, moves the VM: it awaits confirmation.
-	if code := call(t, api, http.MethodPost, "/v1/network", NetRequest{NetConfig: NetConfig{Mode: "dhcp", IPv6: true}}, fresh(&a)); code != http.StatusOK || a.Pending == nil {
+	if code := call(t, api, http.MethodPost, "/v1/network", NetRequest{NetConfig: NetConfig{Mode: "dhcp", IPv6: true}, RevertSecs: intp(maxRevertSecs)}, fresh(&a)); code != http.StatusOK || a.Pending == nil {
 		t.Fatalf("IPv6 on: %d %+v", code, a)
 	}
 	call(t, api, http.MethodPost, "/v1/network/confirm", nil, fresh(&a))

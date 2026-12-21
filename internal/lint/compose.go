@@ -605,6 +605,40 @@ func ServiceProfiles(raw []byte) (map[string][]string, error) {
 	return p, nil
 }
 
+// ServiceImage is what an install reads of a compose service to know whether it pulls its
+// image: the key of images: its ${STOWAGE_IMAGE_<KEY>} names ("" for any other image) and its
+// profiles, inherited through extends.
+type ServiceImage struct {
+	Key      string
+	Profiles []string
+}
+
+// ServiceImages maps each service of a compose file to its image's key and its profiles; keys are
+// the release's images: keys.
+func ServiceImages(raw []byte, keys []string) (map[string]ServiceImage, error) {
+	c, err := parseCompose(raw, "compose.yaml")
+	if err != nil {
+		return nil, err
+	}
+	if errs := c.inherit(); len(errs) > 0 {
+		name := sortedKeys(errs)[0]
+		return nil, fmt.Errorf("compose.yaml: services.%s.extends: %w", name, errs[name])
+	}
+	vars := map[string]string{}
+	for _, k := range keys {
+		vars[ImageVar(k)] = k
+	}
+	out := map[string]ServiceImage{}
+	for name, svc := range c.Services {
+		si := ServiceImage{Profiles: svc.Profiles}
+		if m := imageVarRe.FindStringSubmatch(svc.Image); m != nil {
+			si.Key = vars[m[1]]
+		}
+		out[name] = si
+	}
+	return out, nil
+}
+
 // ServiceDevices maps each service of a compose file mapping host devices (devices:, its own and
 // those it extends) to their host paths, in the order it lists them.
 func ServiceDevices(raw []byte) (map[string][]string, error) {

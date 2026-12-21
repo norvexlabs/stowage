@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end test of examples/stateless (lookup) on the Docker shape: a project without a
-# database or a front, no image of its own built (one pulled image), served by its L4 route alone, the real
+# database or a front, no image of its own built (pulled images: the server's and its GPU choice's), served by its L4 route alone, the real
 # stowage and <short>-stow binaries, a real registry (zot) and the local Docker engine. Needs
 # Docker and network access.
 #
@@ -8,8 +8,9 @@
 #
 # Walks: ship 1.0.0 → the bootstrap one-liner installs it, with no TLS mode asked → the health path
 # and the L4 route serve, the volume was given the server's uid (the server writes into it), no
-# front runs → a re-run changes an input its page is rendered from (an inline config: the server is
-# made again) → status lists the L4 route → --tls is refused → a backup of its volume alone
+# front runs, the image of the GPU choice not taken never pulled → a re-run from inside the install
+# changes an input its page is rendered from (an inline config: the server is made again), making
+# no second install, and the generic installer re-runs it from there too → status lists the L4 route → --tls is refused → a backup of its volume alone
 # (volumes-age-rclone: the archive and a manifest, no dump) to WebDAV, and a restore that brings the
 # volume back → ship 1.0.1, `upgrade --version
 # 1.0.1` (nothing dumped) → rollback (no schema check) → reset-db is refused: the release has no
@@ -100,9 +101,22 @@ grep -q 'volume .*_state given to its uid' "$WORK/install.log" || { cat "$WORK/i
 	fail "a front runs"
 ! grep -q '^STOWAGE_TLS_MODE=\|^STOWAGE_URL_' "$D/.env" || fail "the install recorded a TLS mode or a route URL"
 ! grep -qi 'database\|snapshot' "$WORK/install.log" || { cat "$WORK/install.log"; fail "the install of a release without a database names one"; }
+# SERVER_DEVICE chose cpu (its default): the server's image alone is pulled and run, the GPU one
+# recorded, never pulled, and no device asked.
+gpu_ref=$(sed -n "s/^STOWAGE_IMAGE_SERVER_GPU='\(.*\)'$/\1/p" "$D/.env")
+[[ -n $gpu_ref ]] || fail "the install does not record the GPU choice's image"
+! docker image inspect "$gpu_ref" >/dev/null 2>&1 || fail "the install pulled the image of the choice not taken: $gpu_ref"
+grep -qF 'image: ${STOWAGE_IMAGE_SERVER}' "$D/stowage-front.yaml" || { cat "$D/stowage-front.yaml"; fail "the override does not run the chosen image"; }
+! grep -q nvidia "$D/stowage-front.yaml" || { cat "$D/stowage-front.yaml"; fail "the cpu choice asks for a GPU"; }
 
-step "a re-run changes an input its page is rendered from; status lists the L4 route; --tls is refused"
-"${CTL[@]}" --dir "$D" --no-input --set GREETING=salut >"$WORK/rerun.log" 2>&1 || { cat "$WORK/rerun.log"; fail "re-run"; }
+step "a re-run from inside the install changes an input its page is rendered from; status lists the L4 route; --tls is refused"
+# The installed lookup-stow, without --dir, acts on its own install: no second one inside it.
+(cd "$D" && "${OPERATOR[@]}" ./lookup-stow --no-input --set GREETING=salut) >"$WORK/rerun.log" 2>&1 || { cat "$WORK/rerun.log"; fail "re-run"; }
+[[ ! -e $D/lookup ]] || fail "the re-run from inside the install made another one in $D/lookup"
+# The generic installer run there, without --dir, acts on that install too.
+(cd "$D" && "${OPERATOR[@]}" sh "$WORK/lookup.sh" --no-input) >"$WORK/nested.log" 2>&1 || { cat "$WORK/nested.log"; fail "the generic installer's re-run inside the install"; }
+[[ ! -e $D/lookup ]] || fail "the generic installer run inside the install made another one in $D/lookup"
+[[ $(page) == salut ]] || fail "the generic installer's re-run changed the recorded input"
 grep -q 'changing GREETING: bonjour → salut' "$WORK/rerun.log" || { cat "$WORK/rerun.log"; fail "the re-run did not log the change"; }
 ! grep -q 'given to its uid' "$WORK/rerun.log" || { cat "$WORK/rerun.log"; fail "the re-run gave a volume it did not make a uid"; }
 [[ $(page) == salut ]] || fail "the route does not serve the changed input: its server was not made again"

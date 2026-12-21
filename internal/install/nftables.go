@@ -49,6 +49,14 @@ const (
 // of its rules is never empty a moment, at a load as at a start that finds the table held (when
 // they changed since the last start's script); a set no longer filled loads the table again,
 // which empties it of its last input's elements.
+// rerunCmd is the command re-running the install, which a refusal of a recorded value names.
+func (in *Installer) rerunCmd() string {
+	if in.O.Preloaded {
+		return "sudo " + in.R.Ctl() + " install"
+	}
+	return fmt.Sprintf("%s --dir %s", in.ctl(), in.O.Dir)
+}
+
 func (in *Installer) loadTables(ctx context.Context, get func(string) string) error {
 	if !in.gatewayApplies() {
 		return nil // gatewayStart says why
@@ -56,11 +64,7 @@ func (in *Installer) loadTables(ctx context.Context, get func(string) string) er
 	in.warnSocketFed()
 	want, err := in.R.TablesNow(get)
 	if err != nil {
-		rerun := fmt.Sprintf("%s --dir %s", in.ctl(), in.O.Dir)
-		if in.O.Preloaded {
-			rerun = "sudo " + in.R.Ctl() + " install"
-		}
-		return fmt.Errorf("%w: a re-run of the install, `%s --set <input>=<value>`, picks one", err, rerun)
+		return fmt.Errorf("%w: a re-run of the install, `%s --set <input>=<value>`, picks one", err, in.rerunCmd())
 	}
 	sets, err := in.setScripts(get)
 	if err != nil {

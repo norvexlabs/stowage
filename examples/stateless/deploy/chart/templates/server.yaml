@@ -1,6 +1,8 @@
 # The server, and a NodePort Service for each of the release's L4 routes (stowage.l4) to the
 # server, which their upstreams name.
-{{- $img := index .Values.stowage.images "server" }}
+{{- /* The image SERVER_DEVICE chooses (stowage.services.server), and whether it asks for a GPU. */}}
+{{- $choice := (.Values.stowage.services | default dict).server | default (dict "image" "server" "gpu" false) }}
+{{- $img := index .Values.stowage.images $choice.image }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -41,6 +43,11 @@ spec:
             - containerPort: 8080
           readinessProbe:
             httpGet: { path: /health, port: 8080 }
+          {{- if $choice.gpu }}
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+          {{- end }}
 {{- range .Values.stowage.l4 }}
 ---
 apiVersion: v1

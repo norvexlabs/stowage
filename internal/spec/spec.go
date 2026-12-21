@@ -327,6 +327,9 @@ type Service struct {
 	// FrontHosts is what a service on the host's network reaches the front's domains at: the
 	// loopback (FrontHostsLoopback, the default), Docker's host-gateway address, or what DNS answers.
 	FrontHosts string `yaml:"front_hosts"`
+	// Image is the image an input chooses for the service, among keys of images:, and whether
+	// that choice asks for an NVIDIA GPU: an install runs and pulls the chosen one alone.
+	Image *ImageChoice `yaml:"image"`
 }
 
 // The values of services.<name>.front_hosts.

@@ -117,7 +117,12 @@ the current directory. A release with no chart (published without the shape) is 
   hook) refuses these verbs before they change anything, naming it. Once `k8s provision` removes the
   label, deploys are judged again. helm gets a
   values file of the installer's, `stowage: {registry, secret, pullSecret, files, release:
-  {installer, installerRelease}}`, then each `--values FILE` in order (they win).
+  {installer, installerRelease}, services}`, then each `--values FILE` in order (they win).
+  `services` is written for a release whose inputs choose images (`services.<name>.image` in
+  [spec](spec.md)), on every install and upgrade: by such service, `{image: <key of images:>,
+  gpu: true|false}`, the choice its input's value takes (`stowage.services.classifier.image` is
+  `classifier-gpu`, say). The chart resolves the image through `stowage.images[<key>]`, which
+  keeps every key, and sets the GPU request itself (`nvidia.com/gpu`) from `gpu`.
   `release.installerRelease` is the release it was recorded for (`<version>/<revision>`), and
   `release.installer`, merged into
   the chart's `stowage.release`, is the release's installer image by the digest its release

@@ -510,7 +510,7 @@ const frontJSON = "/tmp/stowage-caddy.json"
 // ipv6 turns IPv6 on for the default network. onHost are the services on the host's network
 // (hostServices), whose L4 routes' ports are their own. frontV4 publishes the front's ports on
 // IPv4 alone (frontV4Only). uid is the front's user and group (frontUser).
-func frontCompose(f spec.Front, l4 []spec.L4Route, get func(string) string, mode string, host hostAPI, digest, ca string, noALPN, clientCA, acmeRoot, ipv6 bool, onHost, v4Only []string, frontV4 bool, uid int) ([]byte, error) {
+func frontCompose(f spec.Front, l4 []spec.L4Route, get func(string) string, mode string, host hostAPI, digest, ca string, noALPN, clientCA, acmeRoot, ipv6 bool, onHost, v4Only []string, frontV4 bool, uid int, chosen map[string]map[string]any) ([]byte, error) {
 	var ports []any
 	volumes := []string{FrontDataVolume + ":/data"}
 	if mode == Loopback {
@@ -575,13 +575,19 @@ func frontCompose(f spec.Front, l4 []spec.L4Route, get func(string) string, mode
 	if !f.Declared() {
 		services, volumesDoc = map[string]any{}, nil // no front: the L4 ports and the host API alone
 	}
+	for name, svc := range chosen {
+		services[name] = svc
+	}
 	for _, svc := range host.services {
-		services[svc] = map[string]any{
-			"volumes": []string{host.dir + ":" + HostAppMount + ":ro"},
-			"environment": map[string]string{
-				HostSocketVar: HostAppMount + "/" + appSocketName,
-				HostTokenVar:  "${" + spec.HostTokenVar(svc) + "}",
-			},
+		entry, _ := services[svc].(map[string]any)
+		if entry == nil {
+			entry = map[string]any{}
+			services[svc] = entry
+		}
+		entry["volumes"] = []string{host.dir + ":" + HostAppMount + ":ro"}
+		entry["environment"] = map[string]string{
+			HostSocketVar: HostAppMount + "/" + appSocketName,
+			HostTokenVar:  "${" + spec.HostTokenVar(svc) + "}",
 		}
 	}
 	// Each L4 route's host port, on every address or its bind address, to its upstream as it is:

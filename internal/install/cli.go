@@ -66,8 +66,14 @@ func newCommandOn(platform string, r *Release, self string, stdout, stderr io.Wr
 			}
 		})
 	}
+	var dirGiven, dirVerb bool // --dir given; the running verb takes it (markDirVerbs)
 	prepare := func() error {
 		var err error
+		if dirVerb && !dirGiven {
+			if o.Dir, err = defaultDir(name, r.Ctl(), self, workDir()); err != nil {
+				return err
+			}
+		}
 		if o.Ports, err = parsePorts(ports); err != nil {
 			return err
 		}
@@ -136,7 +142,10 @@ func newCommandOn(platform string, r *Release, self string, stdout, stderr io.Wr
 		},
 	}
 	root.SetOut(stdout) // --version, as every verb's output
-	dirFlag := func(c *cobra.Command) { c.Flags().StringVar(&o.Dir, "dir", "./"+name, "install directory") }
+	o.Dir = "./" + name
+	dirFlag := func(c *cobra.Command) {
+		c.Flags().Var(dirValue{&o.Dir, &dirGiven}, "dir", "install directory; without it, the installed "+r.Ctl()+"'s own directory, else")
+	}
 	dirFlag(root)
 	rf := root.Flags()
 	rf.StringSliceVar(&ports, "ports", nil, "a route's port, route=port (loopback mode; a re-run changes it)")
@@ -506,7 +515,26 @@ func newCommandOn(platform string, r *Release, self string, stdout, stderr io.Wr
 	}
 	onTargetOnly(root, r, platform, finish)
 	guardStale(root, r, &o)
+	markDirVerbs(root, &dirVerb)
 	return root
+}
+
+// markDirVerbs makes each verb of root say, as it runs, whether it takes --dir: only those resolve
+// the directory a run without it acts on (defaultDir); another (k8s, mirror, vm, tune) has none.
+func markDirVerbs(root *cobra.Command, dirVerb *bool) {
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		for _, sub := range c.Commands() {
+			walk(sub)
+		}
+		if run := c.RunE; run != nil {
+			c.RunE = func(cmd *cobra.Command, args []string) error {
+				*dirVerb = cmd.Flags().Lookup("dir") != nil
+				return run(cmd, args)
+			}
+		}
+	}
+	walk(root)
 }
 
 // operatorVerbs are the verbs an operator's machine runs, on any platform: the bootstrap script,

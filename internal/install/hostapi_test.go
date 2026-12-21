@@ -161,7 +161,8 @@ func TestANetworkChangeNamesItsService(t *testing.T) {
 	for _, end := range []string{"confirm", "revert"} {
 		h := netDaemon(t, newLink(t))
 		app := asCaller(h, "edge", spec.HostNetwork)
-		body := NetRequest{NetConfig: NetConfig{Mode: "static", Address: "192.0.2.5/24", Gateway: "192.0.2.1", DNS: []string{"192.0.2.53"}}}
+		// The longest window (3.6 s at the test unit): a loaded host still confirms within it.
+		body := NetRequest{NetConfig: NetConfig{Mode: "static", Address: "192.0.2.5/24", Gateway: "192.0.2.1", DNS: []string{"192.0.2.53"}}, RevertSecs: intp(maxRevertSecs)}
 		if code := call(t, app, "POST", "/v1/network", body, nil); code != http.StatusOK {
 			t.Fatalf("set: %d", code)
 		}

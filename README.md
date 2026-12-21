@@ -263,7 +263,7 @@ its signature checked, from the registry alone; `stowage fetch --json` unpacks i
 | [docs/contracts.md](docs/contracts.md) | every rule `lint` enforces, and the contract of each provider and hook |
 | [docs/spec.md](docs/spec.md) | every key of `stowage.yaml` |
 | [docs/installer.md](docs/installer.md) | the installer on a Docker host: install, re-run, the front and TLS, upgrade, rollback, secrets, backups, uninstall |
-| [docs/host.md](docs/host.md) | what a service asks of the host (`services`): memory shares, whole cores, its nftables table, an address of its own, an upgrade that overlaps |
+| [docs/host.md](docs/host.md) | what a service asks of the host (`services`): memory shares, whole cores, its nftables table, an address of its own, an upgrade that overlaps; the image an input chooses and its GPU in [docs/spec.md](docs/spec.md) |
 | [docs/tuning.md](docs/tuning.md) | the host's network tuning (`tune`) |
 | [docs/kubernetes.md](docs/kubernetes.md) | the installer on Kubernetes (`k8s`) |
 | [docs/kits.md](docs/kits.md) | handoff kits: what one install issues to another, sealed with a code |

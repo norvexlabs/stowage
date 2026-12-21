@@ -554,6 +554,9 @@ func (in *Installer) k8sInputs() []input {
 	for _, i := range in.R.Spec.Inputs {
 		if i.OnKubernetes() {
 			check := textInputCheck
+			if pick := in.imagePick(i.Key); pick != nil {
+				check = chainChecks(check, pick)
+			}
 			if i.File() {
 				check = fileInputCheck(i)
 			}
@@ -1156,6 +1159,15 @@ func (in *Installer) k8sDeploy(ctx context.Context, upgrade bool) (err error) {
 		vals["secretFiles"] = k.secretFilesSecret()
 	}
 	vals["asFile"] = append([]string{}, d.asFile...)
+	// Given on every deploy of a release whose inputs choose images, both keys of each: a reused
+	// value would keep the choice replaced.
+	chosen, err := in.k8sChosenOrRefuse(d.env)
+	if err != nil {
+		return err
+	}
+	if len(chosen) > 0 {
+		vals["services"] = k8sChosen(chosen)
+	}
 	if u := k.UnsafeSysctls; u != nil {
 		sysctls = *u
 	}
@@ -1473,6 +1485,11 @@ func (in *Installer) k8sEnv(ctx context.Context, upgrade bool) (env map[string]s
 			}
 			return nil, nil, nil, in.unreadable(i.Input)
 		case !ok, !upgrade && (set || ans), given, i.File() && i.Required && rv == "":
+			list = append(list, i)
+		// A recorded value choosing no image of the release is taken as an input it adds, as on
+		// Docker (addedInputs): a reused stowage.services would name the image replaced.
+		case upgrade && in.imagePick(i.Key) != nil && in.imagePick(i.Key)(rv) != nil:
+			o.logf("note: %s: %s: it is given, asked or defaulted again", i.Key, in.refusedRecord(i, rv))
 			list = append(list, i)
 		}
 	}

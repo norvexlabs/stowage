@@ -3174,6 +3174,33 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   leak it whatever the chart does. Rotation is refused with it: its passes hand the services two
   more values as variables. A `command` provider listing it in its `env` gets its file, as the
   provision hook does.
+- **An input chooses a service's image among `images:` keys, not variants of one image** — a
+  CPU build and a CUDA build differ in their base and their args, which two image keys already
+  express: ship, the build graph's digests, the audit and the mirror stay as they are, each
+  choice being an ordinary image. Compose has no conditional key, an input's profile only adds a
+  service (the front route, the health check and the endpoint name one), and Docker refuses a GPU
+  reservation on a host without the NVIDIA toolkit, so the choice is written into Stowage's own
+  override (`stowage-front.yaml`), regenerated at each start from the recorded values, and the
+  compose file keeps one of the choices' images so it still runs as it is. The chart resolves the
+  key through `stowage.images`, which keeps every key, and owns its GPU request. A GPU choice is
+  refused where the kairos shape runs the service: its OS bundle preloads every image, built
+  before any input is known, and carries no NVIDIA toolkit.
+- **An install pulls the images it runs, and records every key** — one function
+  (`runImages`: the compose services of the profiles turned on, each choice's image, the hooks'
+  and handoffs') decides what a Docker start pulls and what the check for images gone from the
+  engine reads, so a pull and its check never disagree. Every `STOWAGE_IMAGE_<KEY>` stays
+  recorded: Compose interpolates the services of a profile left off too, and the re-run turning a
+  profile on or choosing another image pulls it through the same path. The mirror and the audit
+  keep every image (hosts with different values share them); the VM's OS bundle keeps preloading
+  every image.
+- **A run without `--dir` acts on the install its `<short>-stow` lives in** — the copy an install
+  keeps is run from its own directory (`./<short>-stow --set …`), where a default of `./<name>`
+  nested a second compose project, on the same ports, inside the first. The installed copy knows
+  its install by its own path; any other installer run from inside an install acts on it, as
+  `--dir .` would: a release other than the one the install runs meets the refusals it meets
+  there anyway, and `audit` or `sbom export` there reads the installed release, as documented.
+  Two installs of the project, the copy's and the current directory's, leave the one meant
+  unknown: that is refused, never guessed.
 - **A `command` provider's container receives only the keys its `env` lists**, as the provision
   hook's: a readiness or schema probe holding every secret of the install is a leak waiting for a
   bug in the project's tool. One rule (`providers.CheckEnv`, the linter's check of recorded keys,

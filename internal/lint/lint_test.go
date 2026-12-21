@@ -351,6 +351,7 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		write map[string]string
 		want  string
 	}{
+		{"table input a file", []edit{{sp, "default: observe, shapes: [docker, kairos] }", "default: observe, shapes: [docker, kairos], type: file }"}}, nil, "services.ingest.nftables.input: INGEST_POSTURE holds a file (type: file)"},
 		{"opentofu dir missing", []edit{{sp, "dir: deploy/opentofu   #", "dir: deploy/nothere   #"}}, nil, "opentofu.dir: deploy/nothere does not exist"},
 		{"opentofu dir key", []edit{{sp, "dir: deploy/opentofu   #", "dirs: deploy/opentofu   #"}}, nil, "field dirs not found"},
 		{"opentofu root without lock", nil, map[string]string{"deploy/opentofu/k8s/main.tf": "output \"x\" { value = 1 }\n"}, "opentofu.dir: deploy/opentofu: k8s: no .terraform.lock.hcl"},
@@ -702,12 +703,12 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"backup exclude pattern", []edit{{sp, "lean: { exclude: [events", "lean: { exclude: [events-x"}}, nil, "is not a table pattern"},
 		{"backup profile name", []edit{{sp, "    config: [organisations", "    con-fig: [organisations"}}, nil, "lowercase letters and digits"},
 		{"postgres mode", []edit{{sp, "postgres_modes: [embedded, external]", "postgres_modes: [rds]"}}, nil, "unknown mode \"rds\""},
-		{"guarded empty", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: []"}}, nil, "stowage.yaml:250: shapes.kubernetes.guarded is written with nothing under it"},
+		{"guarded empty", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: []"}}, nil, "stowage.yaml:252: shapes.kubernetes.guarded is written with nothing under it"},
 		{"guarded twice", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [api, api]"}}, nil, "shapes.kubernetes.guarded[1]: api is given twice"},
 		{"guarded no route", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [metrics]"}}, nil, "shapes.kubernetes.guarded[0]: metrics is neither a front route (front.routes[].name) nor an L4 route"},
 		{"guarded no guard", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [console]"}}, nil, "shapes.kubernetes.guarded[0]: console: the route has no guard"},
 		{"guarded key", []edit{{sp, "guarded: [api, ops, echo-udp]", "guard: [api, ops, echo-udp]"}}, nil, "field guard not found"},
-		{"unserved empty", []edit{{sp, "unserved: [ingest]", "unserved: []"}}, nil, "stowage.yaml:249: shapes.kubernetes.unserved is written with nothing under it"},
+		{"unserved empty", []edit{{sp, "unserved: [ingest]", "unserved: []"}}, nil, "stowage.yaml:251: shapes.kubernetes.unserved is written with nothing under it"},
 		{"unserved twice", []edit{{sp, "unserved: [ingest]", "unserved: [ingest, ingest]"}}, nil, "shapes.kubernetes.unserved[1]: ingest is given twice"},
 		{"unserved no route", []edit{{sp, "unserved: [ingest]", "unserved: [metrics]"}}, nil, "shapes.kubernetes.unserved[0]: metrics is neither a front route (front.routes[].name) nor an L4 route"},
 		{"unserved no guard", []edit{{sp, "unserved: [ingest]", "unserved: [status]"}}, nil, "shapes.kubernetes.unserved[0]: status: the route has no guard"},
@@ -2831,6 +2832,7 @@ const memShares = `services:                                                    
 // servicesBlock is examples/full's whole services block: its memory shares, then the services' cores,
 // nftables table and address of their own.
 const servicesBlock = memShares + `  echo: { cpus: 1, irq: on }                                   # a whole core of its own, the NICs' interrupts on it too
+  echo-check: { image: { input: CHECK_IMAGE, choices: { ingest: { image: ingest }, api: { image: api } } } }   # the image an input chooses (an install pulls the chosen one alone; gpu: true would ask for an NVIDIA GPU, refused here as the kairos shape runs it)
   ingest: { nftables: { input: INGEST_POSTURE, files: { observe: deploy/ingest.nft, enforce: deploy/ingest-enforce.nft } }, sets: { trusted: TRUSTED_PROBES }, flush_conntrack: true }   # its own nftables table, loaded on the VM, the input picking which; its trusted set filled from an input at each start; the host's connection tracking flushed when another table loads
   relay: { interface: edge, address_input: RELAY_ADDRESS }     # an address of its own on the edge NIC (an ipvlan network)
   vpn: { host_network: true, nftables: deploy/vpn.nft, transparent: [vpn0], front_hosts: host-gateway }   # on the host's network; its table steers vpn0's traffic to its own sockets; the front's domains at Docker's host-gateway address
@@ -3426,6 +3428,7 @@ func TestAVMsDataVolumesWithoutABackupAreWarned(t *testing.T) {
 		root := testutil.CopyExample(t, "stateless")
 		testutil.Edit(t, root, specFile, "  docker: {}\n", kairos)
 		testutil.Edit(t, root, specFile, "upstream: server:8080", "upstream: server:8090")
+		testutil.Edit(t, root, specFile, "gpu: { image: server-gpu, gpu: true }", "gpu: { image: server-gpu }") // no GPU where kairos runs it
 		if !backup {
 			testutil.Edit(t, root, specFile, "backup: { provider: volumes-age-rclone, volumes: [state] }", "")
 		}
