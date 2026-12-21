@@ -71,6 +71,19 @@ Cloud alone proven.
    build carrying the package: repin it, then drop the raise), the `apk upgrade` and any module the
    release does not require it leaves to judge, base repins, and the findings with no fix yet.
 
+### Installer
+
+1. **An installer run from inside its own install directory acts on that install, never makes a
+   second one.** Today `<app>-stow` (the installed copy, run as `./<app>-stow` from the directory
+   it lives in) takes the current directory as the parent of a new install and creates
+   `./<app>/<app>`: a new compose project beside the running one, on the same ports and host,
+   whose containers start next to the first install's (one was OOM-killed there). Found
+   2026-12-21 changing an input with `--set` from inside the install directory. The installed
+   `-stow` knows its install (its own directory holds the install's `.env`): every verb it runs,
+   a re-run with `--set` included, acts on that install whatever the current directory; the
+   generic installer (`sh <app>.sh`) run inside an existing install's directory refuses, naming
+   the install's own `-stow` command. A test runs each from inside and beside the install.
+
 ### Blocked — upstream or accounts
 
 1. **The front's go-jose/v3 3.0.5**: Caddy 2.11.9 (the latest) links it beside v4,
