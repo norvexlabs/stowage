@@ -84,6 +84,31 @@ Cloud alone proven.
    generic installer (`sh <app>.sh`) run inside an existing install's directory refuses, naming
    the install's own `-stow` command. A test runs each from inside and beside the install.
 
+1. **An install pulls only the images it runs (proposal, to evaluate first).** Today a Docker
+   install (`stackImages`), an upgrade, the VM's preload and the offline mirror take every key of
+   `images:`, used or not: a project that ships a CPU image and a GPU image of one service makes
+   every CPU host download the GPU one (about 11 GB of a CUDA server, never run). Lint already
+   knows which images a compose service or a hook uses (`images.<key>: used by no compose service
+   and no hook`). Proposal: one function, shared by lint and the installer, gives the images an
+   install runs (the compose services of its active profiles, its hooks, Stowage's own); the pull,
+   the upgrade, the preload and the mirror take that set; the audit still scans every image of the
+   release. A Kubernetes install is unchanged (the cluster pulls what the pods name). Evaluate:
+   the record of a skipped image (`STOWAGE_IMAGE_<KEY>` still written, so a profile turned on
+   later pulls it then), rollback, an offline kit holding only the used images. Est. ~1 day.
+
+1. **An input chooses a service's image variant and its GPU (proposal, to evaluate; after the
+   pull above).** A service that runs on CPU or on an NVIDIA GPU cannot be switched by an input:
+   compose's GPU request (`deploy.resources.reservations.devices`, driver `nvidia`) makes Docker
+   refuse the container on a host without the NVIDIA Container Toolkit, compose has no
+   conditional key, and an input's profile only adds a service (the front route, the health check
+   and the endpoint name one service). Proposal: `images.<key>.variants.<name>` (build args over
+   the base image's), an input that selects the variant (`selects: images.<key>`), and a `gpu`
+   ask in the spec's `services:` block that Stowage writes into the compose override it generates
+   only when the selected variant declares it; ship builds and audits each variant, the install
+   records and pulls only the selected one, upgrade and rollback keep the selection, the
+   Kubernetes values carry it (the chart adds `nvidia.com/gpu`), the kairos shape refuses a GPU
+   variant. Est. several days with the real-VM suite.
+
 ### Blocked — upstream or accounts
 
 1. **The front's go-jose/v3 3.0.5**: Caddy 2.11.9 (the latest) links it beside v4,
