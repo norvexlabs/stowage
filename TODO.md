@@ -71,6 +71,92 @@ Cloud alone proven.
    build carrying the package: repin it, then drop the raise), the `apk upgrade` and any module the
    release does not require it leaves to judge, base repins, and the findings with no fix yet.
 
+### GitHub — a release built, signed and published by a workflow
+
+Beyond parity, required for the first version (user, 2026-12-25): a project's whole release made by
+a GitHub Actions workflow on GitHub-hosted runners, signed keyless with the workflow's identity, no
+private key kept anywhere. Validated on 2026-12-25 against the spec and the code: `signing` is a list
+that takes `none` and `cosign-key` alone (`providers.Signing`), its readers know keys only, and
+`sigverify` trusts bare public keys, with no certificate, timestamp or transparency log. A release
+signed in a way no install trusts must never be publishable: installs learn to check an identity
+(item 2) before the spec accepts one (items 1 and 3).
+
+1. **`signing: cosign-keyless`, the publisher's side**: the spec names the identity installs trust:
+   the OIDC issuer, the repository (its name and its numeric id, so a name taken over later is
+   not trusted), the workflow file and the form of the tags.
+   - Signed: all that `cosign-key` signs, each by digest before its tag moves, and the
+     attestations (SBOM, VEX, gate record). `yank` and `promote` sign too, so each runs in that
+     workflow, on a tag; `prune` signs nothing.
+   - P-384 with SHA-384, by the cryptography rule: `cosign sign` (3.1.7) has no algorithm flag and
+     makes P-256 keys, so sign in process with sigstore-go (`sign.NewEphemeralKeypair` takes the
+     algorithm). Sigstore's default log (Rekor v1) refuses a P-384 attestation; Rekor v2 takes it,
+     through the signing config Sigstore distributes for it (`signing_config_rekor_v2.v0.2.json`,
+     fetched by TUF, never a fixed URL). That config lists v1 too: only v2 is accepted, else
+     signing refuses. DESIGN § 5.3 gains its rows (the ephemeral key, Fulcio, Rekor, the timestamp).
+   - The certificate lives minutes, so the bundle carries an RFC 3161 timestamp (Rekor v2 gives no
+     time of its own) and the log's inclusion proof. DESIGN § 5.1's "no transparency log" then holds for
+     `cosign-key` alone; the docs say that the repository, workflow and tag become public for good.
+   - An artifact a later release reuses keeps the signature of the tag that made it: a digest is
+     trusted from any tag of the form, a release manifest from the tag of its own version and
+     package revision (`-r<N>`) alone.
+   - Run where there is no workflow identity, a writing command refuses before it writes anything.
+     Test releases keep `--test-key`.
+2. **Installs trust an identity as they trust a key**: one trust list of typed entries (a key, an
+   identity), read by every place that reads keys today: `sigverify`, the installer's payload,
+   the VM, the chart's `stowage:` values, the build graph's inputs, `resolve --key`, `fetch`,
+   `lint`, `k8s upgrade`'s narrowing to the entries both sides hold, and the printed `cosign
+   verify` commands.
+   - Verified offline and through a mirror: Sigstore's trusted root ships in the installer, and
+     nothing calls Sigstore at install or upgrade.
+   - Sigstore rotating its root must not strand an install: an older installer still finds a
+     release it can verify, or says which one to cross first. The shipped root is not enough: Rekor
+     v2's log changes over time, so a project silent across a change has no release its installs
+     can verify. The root needs a renewal of its own, verified from the one shipped.
+   - A signature by another repository, workflow, branch or tag form, by a pull request's run, or
+     with no proof of its time is refused, one test each.
+   - The OpenTofu provider has its own copy of the verifier: it checks an identity too before the
+     Stowage release that brings this one. stowage-deploy reads `resolve`'s answer alone.
+3. **From a key to keyless without stranding an install**: `signing` lists its providers, so a key
+   and an identity can both sign a release. The steps are those of a key rotation:
+   releases signed by both and listing both, then the key dropped once every install has crossed
+   one; an install that has not is told the release to upgrade to first, as for a key.
+4. **`ship` inside hosted runners, split over jobs**: GitHub states 14 GB of disk and 6 hours for a
+   job on a standard runner. The disks alone need about 15 GB while they are made
+   ([publisher](docs/publisher.md)), and one Rust image's tests can leave a 6 GB layer. So one job
+   per image, one for the OS bundle and one per disk format (or one format at a time, freed once
+   pushed), then one last job that signs and moves the tags and the channel, once every artifact
+   is there. Measure each job's peak on a real runner first, grype's database (about 1 GB)
+   counted.
+   - What a job hands to the next is several GB (an OS bundle is about 2 GB compressed): settle
+     how it travels, as GitHub's artifact storage is 500 MB on the free plan (whether that binds a
+     public repository is to be checked) and a build job that could push would hold a write token.
+   - ghcr stops an upload after 10 minutes: check that a disk (over 2 GB) goes up from a runner.
+   - A failed run is run again on the same tag, and ships only what is missing.
+5. **The release workflow, documented and generated**: a reference workflow for a project, every
+   action pinned by commit.
+   - As in Stowage's own `release.yml`, no project code runs where the release can be written or
+     signed: the builds and the project's `command` providers run with a read-only token, and a job
+     that runs none of them pushes and signs. `ship` does all of it in one process today, so it
+     needs that split, the second half checking the digests the first one hands over. The SBOMs and
+     scans parse built content: they run in a job of their own, with no write or signing right.
+   - A first job refuses any ref but a release tag, a read-only job verifies every artifact before
+     the channel moves, and a scheduled one verifies the past releases again.
+   - The push account is the job's own `GITHUB_TOKEN` (`packages: write`), no personal token.
+     Packages first pushed by hand must each grant the repository access once: `ship` names, before
+     it builds, each one that refuses it. The token does for
+     `registry.delete: github` when the repository is admin of the package, as others' workflows
+     show; confirm it on a real run. ghcr refuses to delete a package's last tagged version.
+   - An image's `untracked` files come from earlier jobs (a macOS runner's build), checked by the
+     SHA-256 the release records.
+   - GitHub's build provenance attestation is added beside the signature. It is never what an
+     install checks.
+   - The docs say who can release: whoever can push a tag of the form, so a tag ruleset is part of
+     the setup. They also say what keyless does not replace: Authenticode and Apple's signing and
+     notarization stay the project's, with its own keys.
+6. **Proven on GitHub, not only against a fake**: a public example project released by the
+   workflow to ghcr with no secret set, then installed, upgraded across item 3's steps and verified
+   offline on the three shapes.
+
 ### Blocked — upstream or accounts
 
 1. **The front's go-jose/v3 3.0.5**: Caddy 2.11.9 (the latest) links it beside v4,
