@@ -55,14 +55,12 @@ func cloudEnv(p *project.Project) []string {
 		}
 	}
 	vault := false
-	if s := p.Spec.Signing; s != nil && s.Name == "cosign-key" {
-		if c, err := providers.CosignKey(s); err == nil {
-			for _, k := range c.Keys {
-				if v, ok := strings.CutPrefix(k, "env://"); ok {
-					hide[v] = true
-				}
-				vault = vault || strings.HasPrefix(k, "hashivault://")
+	if c, err := providers.SigningKeys(p.Spec.Signing); err == nil {
+		for _, k := range c.Keys {
+			if v, ok := strings.CutPrefix(k, "env://"); ok {
+				hide[v] = true
 			}
+			vault = vault || strings.HasPrefix(k, "hashivault://")
 		}
 	}
 	return slices.DeleteFunc(os.Environ(), func(kv string) bool {

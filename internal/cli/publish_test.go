@@ -181,7 +181,7 @@ func TestShipPrintsTheBootstrapByDigest(t *testing.T) {
 		writeKey(t, filepath.Join(root, "keys", f), testutil.NewKeySignerOn(t, c).PEM)
 	}
 	p := &project.Project{Root: root, Spec: &spec.Spec{Registry: spec.Registry{Prefix: "ghcr.io/acme/notes"},
-		Signing: &spec.Provider{Name: "cosign-key", Config: map[string]any{"keys": []any{"env://K"}, "public_keys": []any{"keys/old.pub", "keys/new.pub", "keys/p521.pub"}}}}}
+		Signing: spec.Signing{{Name: "cosign-key", Config: map[string]any{"keys": []any{"env://K"}, "public_keys": []any{"keys/old.pub", "keys/new.pub", "keys/p521.pub"}}}}}}
 	r := &publish.Ref{Manifest: &release.Manifest{Name: "notes", Artifacts: release.Artifacts{Installer: "sha256:abc"}}}
 	o.printBootstrap(p, r)
 	const pinned = "ghcr.io/acme/notes/notes-installer@sha256:abc"
@@ -202,7 +202,7 @@ func TestShipPrintsTheBootstrapByDigest(t *testing.T) {
 	}
 	// A key it cannot name is said, never taken for no signing.
 	b.Reset()
-	p.Spec.Signing.Config["public_keys"] = []any{"../outside.pub"}
+	p.Spec.Signing[0].Config["public_keys"] = []any{"../outside.pub"}
 	if o.printBootstrap(p, r); !strings.Contains(b.String(), "Check the installer with the project's public key: signing.public_keys: ") || strings.Contains(b.String(), "Not signed") {
 		t.Errorf("an unreadable key:\n%s", b.String())
 	}
@@ -249,7 +249,7 @@ func TestReleasesNeedsNoSigner(t *testing.T) {
 	}
 	// Signing on, with no public key on disk, no cosign and no cache directory for its config:
 	// listing still works, checking does not.
-	testutil.Edit(t, root, "stowage.yaml", "images:", "signing: { provider: cosign-key, keys: [env://K], public_keys: [keys/gone.pub] }\nimages:")
+	testutil.Edit(t, root, "stowage.yaml", "images:", "signing: [{ provider: cosign-key, keys: [env://K], public_keys: [keys/gone.pub] }]\nimages:")
 	t.Setenv("HOME", "")
 	t.Setenv("XDG_CACHE_HOME", "")
 	if out, _, err := run(t, b, map[string]string{"STOWAGE_COSIGN": "/nonexistent/cosign"}, "-C", root, "releases"); err != nil || !strings.Contains(out, "beta-1.0.0") {
@@ -336,7 +336,7 @@ func TestCloudEnvHidesStowagesSecrets(t *testing.T) {
 	}
 	p := &project.Project{Spec: &spec.Spec{
 		Registry: spec.Registry{Push: token("REG_PUSH"), Pull: token("REG_PULL")},
-		Signing:  &spec.Provider{Name: "cosign-key", Config: map[string]any{"keys": []any{"env://SIGN_KEY"}, "public_keys": []string{"k.pub"}}},
+		Signing:  spec.Signing{{Name: "cosign-key", Config: map[string]any{"keys": []any{"env://SIGN_KEY"}, "public_keys": []string{"k.pub"}}}},
 	}}
 	got := map[string]bool{}
 	for _, kv := range cloudEnv(p) {
@@ -348,7 +348,7 @@ func TestCloudEnvHidesStowagesSecrets(t *testing.T) {
 		t.Error("VAULT_TOKEN hidden with an env:// key")
 	}
 	// Any of the keys: the second one here.
-	p.Spec.Signing.Config["keys"] = []any{"env://SIGN_KEY", "hashivault://release"}
+	p.Spec.Signing[0].Config["keys"] = []any{"env://SIGN_KEY", "hashivault://release"}
 	for _, kv := range cloudEnv(p) {
 		if strings.HasPrefix(kv, "VAULT_TOKEN=") {
 			t.Error("VAULT_TOKEN given to OpenTofu with a hashivault:// key")

@@ -272,7 +272,7 @@ func (o *options) signer(ctx context.Context, p *project.Project, kc authn.Keych
 	if !p.Spec.Signs() {
 		return nil, nil
 	}
-	c, err := providers.CosignKey(p.Spec.Signing)
+	c, err := providers.SigningKeys(p.Spec.Signing)
 	if err != nil {
 		return nil, fmt.Errorf("signing: %w", err)
 	}
@@ -425,7 +425,7 @@ func (o *options) printBootstrap(p *project.Project, r *publish.Ref) {
 	ref := p.Spec.Registry.Prefix + "/" + m.Name + "-installer@" + m.Artifacts.Installer
 	var keys []string
 	if p.Spec.Signs() {
-		c, err := providers.CosignKey(p.Spec.Signing)
+		c, err := providers.SigningKeys(p.Spec.Signing)
 		if err != nil {
 			fmt.Fprintf(o.out, "Check the installer with the project's public key: signing: %v\n", err)
 		}

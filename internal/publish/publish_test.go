@@ -571,7 +571,7 @@ func (e *env) sign() {
 	e.t.Helper()
 	testutil.Write(e.t, e.root, "keys/release.pub", readFile(e.t, "../../examples/full/keys/release-2026.pub"))
 	testutil.Write(e.t, e.root, "stowage.yaml", strings.Replace(readFile(e.t, e.root+"/stowage.yaml"), "images:",
-		"signing: { provider: cosign-key, keys: [env://SIGNING_KEY], public_keys: [keys/release.pub] }\nimages:", 1))
+		"signing: [{ provider: cosign-key, keys: [env://SIGNING_KEY], public_keys: [keys/release.pub] }]\nimages:", 1))
 	e.signer = &fakeSigner{sigs: map[string]bool{}}
 }
 

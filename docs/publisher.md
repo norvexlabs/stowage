@@ -1079,7 +1079,7 @@ cause. A registry that refuses the first chunk of a disk's upload, before any wa
 An upload given up (lost, failed, or replaced by the one stream) is deleted, unless it holds every
 byte: its commit may be under way.
 
-**Signing** (`signing: { provider: cosign-key, keys: […], public_keys: [...] }`): every image, chart,
+**Signing** (`signing: [{ provider: cosign-key, keys: […], public_keys: [...] }]`): every image, chart,
 OS bundle, disk image, OpenTofu package, installer (its index and each of its images) and release manifest is signed
 by digest before its tag moves, with the `cosign` CLI (v3, on
 `PATH`, or `STOWAGE_COSIGN`); a key whose signature a digest already carries does not sign it

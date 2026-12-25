@@ -164,7 +164,7 @@ func (p *Publisher) payloadFiles(file string, man []byte, view spec.Spec) (paylo
 		}
 	}
 	if s.Signs() {
-		c, err := providers.CosignKey(s.Signing)
+		c, err := providers.SigningKeys(s.Signing)
 		if err != nil {
 			return nil, fmt.Errorf("signing: %w", err)
 		}

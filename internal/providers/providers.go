@@ -204,8 +204,24 @@ type CosignKeyConfig struct {
 	PublicKeys []string `yaml:"public_keys"`
 }
 
-// CosignKey decodes and checks a cosign-key provider.
-func CosignKey(p *spec.Provider) (CosignKeyConfig, error) {
+// SigningKeys is the configuration of signing's cosign-key provider: the keys that sign and those
+// installs trust; none when no provider of the list is one. Every reader of the project's keys
+// goes through it, so it refuses what Signing refuses: a command that runs no lint never signs
+// with a part of a bad list.
+func SigningKeys(l spec.Signing) (CosignKeyConfig, error) {
+	if err := Signing(l); err != nil {
+		return CosignKeyConfig{}, err
+	}
+	for _, p := range l {
+		if p.Name == "cosign-key" {
+			return cosignKey(p)
+		}
+	}
+	return CosignKeyConfig{}, nil
+}
+
+// cosignKey decodes and checks a cosign-key provider.
+func cosignKey(p spec.Provider) (CosignKeyConfig, error) {
 	var c CosignKeyConfig
 	if k, ok := p.Config["key"].(string); ok {
 		return c, fmt.Errorf("cosign-key: key is now keys, a list (every key in it signs every artifact): keys: [%s]", k)
@@ -233,21 +249,33 @@ func CosignKey(p *spec.Provider) (CosignKeyConfig, error) {
 	return c, nil
 }
 
-// Signing validates `signing`; nil means off.
-func Signing(p *spec.Provider) error {
-	if p == nil {
-		return nil
+// Signing validates `signing`; an empty list means off. A provider is listed once (cosign-key
+// takes every key), and none alone.
+func Signing(l spec.Signing) error {
+	seen := map[string]bool{}
+	for _, p := range l {
+		if seen[p.Name] {
+			return fmt.Errorf("provider %q is listed twice (cosign-key takes several keys)", p.Name)
+		}
+		seen[p.Name] = true
+		switch p.Name {
+		case "none":
+			var c struct{}
+			if err := p.Decode(&c); err != nil {
+				return err
+			}
+		case "cosign-key":
+			if _, err := cosignKey(p); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unknown provider %q (none, cosign-key)", p.Name)
+		}
 	}
-	switch p.Name {
-	case "none":
-		var c struct{}
-		return p.Decode(&c)
-	case "cosign-key":
-		_, err := CosignKey(p)
-		return err
-	default:
-		return fmt.Errorf("unknown provider %q (none, cosign-key)", p.Name)
+	if seen["none"] && len(l) > 1 {
+		return errors.New("none is listed beside another provider: remove it, as the project signs")
 	}
+	return nil
 }
 
 // HTTPProbe is the config shared by the http-json and http-status health providers.

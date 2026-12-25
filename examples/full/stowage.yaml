@@ -21,9 +21,9 @@ registry:
   push: { provider: token, user: publisher, token_env: STOWAGE_PUSH_TOKEN }     # publisher only
 
 signing:
-  provider: cosign-key
-  keys: [env://ATLAS_SIGNING_KEY]
-  public_keys: [keys/release-2026.pub]
+  - provider: cosign-key
+    keys: [env://ATLAS_SIGNING_KEY]
+    public_keys: [keys/release-2026.pub]
 # Before a channel points at a release, its SBOMs are scanned: a fixable critical stops the ship,
 # unless an entry of audit-allow.yaml accepts it for a while.
 audit: { fail_on: critical, fixable_only: true, allow: audit-allow.yaml }

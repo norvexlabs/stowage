@@ -635,7 +635,9 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
 - **The front** routes by hostname, then by path: each route maps a `domain_input` (and, for
   routes sharing one, a `path` prefix) to `<service>:<port>`; `front.portal` names the route whose
   URL the installer prints at the end.
-- **Signing** (`cosign-key`): `keys` (a list; every key signs every artifact) and `public_keys`
+- **Signing**: `signing` is a list of providers, each at most once, `none` never beside another; a
+  provider written without the list (`signing: { provider: … }`) is refused, naming the edit.
+  `cosign-key`: `keys` (a list; every key signs every artifact) and `public_keys`
   are required (the one-key `key:` is refused, naming `keys: [K]`); each public key is a project
   file holding a PEM `PUBLIC KEY` block (as `cosign import-key-pair` writes it for a P-384 key, or
   `cosign generate-key-pair` for a P-256 one; see "Signing keys" in the [publisher](publisher.md)).

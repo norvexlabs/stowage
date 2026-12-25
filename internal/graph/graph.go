@@ -166,7 +166,7 @@ func Build(p *project.Project, r Release) (*Graph, error) {
 	// chart values, OS bundle, installer — hashes their contents.
 	var trusted []string
 	if s.Signs() {
-		c, err := providers.CosignKey(s.Signing)
+		c, err := providers.SigningKeys(s.Signing)
 		if err != nil {
 			return nil, fmt.Errorf("signing: %w", err)
 		}

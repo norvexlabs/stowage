@@ -594,7 +594,11 @@ yanked release and warn when *running* one.
 
 ### 5.1 Signing — a dedicated release key
 
-Off until the project configures a key (`signing: { provider: cosign-key, keys: […] }`); then mandatory.
+Off until the project configures a key (`signing: [{ provider: cosign-key, keys: […] }]`); then mandatory.
+`signing` is a list, so that several ways of signing overlap as keys do. A payload records a single
+provider as an object and several as an array (`spec.Signing`): an installer reads the spec of the
+installer it replaces, and the one it may roll back to reads its own, so the common case keeps one
+form across Stowages.
 
 - **Key**: dedicated signing keys per project, usually one; two while one replaces the other, each
   signing every artifact. The private key is a publisher secret (a file, an

@@ -200,9 +200,9 @@ registry:
   pull: { provider: token, user: notes-pull, token_env: STOWAGE_PULL_TOKEN }   # baked into every installer
   push: { provider: token, user: publisher,  token_env: STOWAGE_PUSH_TOKEN }   # the publisher's only
 signing:
-  provider: cosign-key
-  keys: [env://NOTES_SIGNING_KEY]           # each a file, env://, or a KMS / Vault URI; each signs
-  public_keys: [keys/release.pub]           # what every install trusts
+  - provider: cosign-key
+    keys: [env://NOTES_SIGNING_KEY]         # each a file, env://, or a KMS / Vault URI; each signs
+    public_keys: [keys/release.pub]         # what every install trusts
 ```
 
 The pull account is read-only and ships to operators; it may not share a secret with the push

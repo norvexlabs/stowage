@@ -41,7 +41,7 @@ type Spec struct {
 	Changelog Provider           `yaml:"changelog"`
 	Channels  map[string]Channel `yaml:"channels"`
 	Registry  Registry           `yaml:"registry"`
-	Signing   *Provider          `yaml:"signing"`
+	Signing   Signing            `yaml:"signing"`
 	// Audit is the gate a signing release passes before a channel points at it: its SBOMs scanned,
 	// a finding the policy refuses stopping the ship. The publisher's alone (RuntimeView drops it).
 	Audit *Audit `yaml:"audit"`
@@ -1644,7 +1644,9 @@ func (s *Spec) Short() string { return cmp.Or(s.ShortName, s.Name) }
 func (s *Spec) HasFront() bool { return s.Front.Declared() }
 
 // Signs reports whether the project signs its releases: a signing provider other than none.
-func (s *Spec) Signs() bool { return s.Signing != nil && s.Signing.Name != "none" }
+func (s *Spec) Signs() bool {
+	return slices.ContainsFunc(s.Signing, func(p Provider) bool { return p.Name != "none" })
+}
 
 // RuntimeView is the part of the spec that reaches an install: the spec without the fields only
 // the publisher reads (version and changelog providers, channels, push credentials, the signing
@@ -1661,12 +1663,13 @@ func (s *Spec) RuntimeView() Spec {
 	v.Channels = nil
 	v.Registry.Push = Provider{}
 	v.Registry.Delete = Provider{}
-	if s.Signing != nil {
-		pub := Provider{Name: s.Signing.Name}
-		if keys, ok := s.Signing.Config["public_keys"]; ok {
+	v.Signing = nil
+	for _, p := range s.Signing {
+		pub := Provider{Name: p.Name}
+		if keys, ok := p.Config["public_keys"]; ok {
 			pub.Config = map[string]any{"public_keys": keys}
 		}
-		v.Signing = &pub
+		v.Signing = append(v.Signing, pub)
 	}
 	if k := s.Shapes.Kairos; k != nil {
 		c := *k

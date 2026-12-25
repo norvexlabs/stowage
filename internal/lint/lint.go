@@ -345,7 +345,7 @@ func (l *linter) registry() {
 	if err := providers.Signing(l.s.Signing); err != nil {
 		l.errf("signing", "%v", err)
 	} else if l.s.Signs() {
-		c, _ := providers.CosignKey(l.s.Signing)
+		c, _ := providers.SigningKeys(l.s.Signing)
 		curves := make([]sigverify.KeyCurve, len(c.PublicKeys))
 		strong := false // a key lint does not warn of is listed
 		for i, k := range c.PublicKeys {

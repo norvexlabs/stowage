@@ -44,23 +44,49 @@ func TestRegistryAuth(t *testing.T) {
 func TestSigning(t *testing.T) {
 	check(t, "off", Signing(nil), "")
 	p := prov("cosign-key", "keys", []any{"env://K", "keys/new.key"}, "public_keys", []any{"a.pub"})
-	check(t, "cosign", Signing(&p), "")
+	check(t, "cosign", Signing(spec.Signing{p}), "")
 	p = prov("cosign-key", "public_keys", []any{"a.pub"})
-	check(t, "no key", Signing(&p), "keys is required")
+	check(t, "no key", Signing(spec.Signing{p}), "keys is required")
 	p = prov("cosign-key", "keys", []any{}, "public_keys", []any{"a.pub"})
-	check(t, "an empty list", Signing(&p), "keys is required")
+	check(t, "an empty list", Signing(spec.Signing{p}), "keys is required")
 	p = prov("cosign-key", "keys", []any{"k"})
-	check(t, "no public keys", Signing(&p), "public_keys is required")
+	check(t, "no public keys", Signing(spec.Signing{p}), "public_keys is required")
 	p = prov("cosign-key", "key", "env://K", "public_keys", []any{"a.pub"})
-	check(t, "the scalar key", Signing(&p), "key is now keys, a list (every key in it signs every artifact): keys: [env://K]")
+	check(t, "the scalar key", Signing(spec.Signing{p}), "key is now keys, a list (every key in it signs every artifact): keys: [env://K]")
 	p = prov("cosign-key", "keys", "env://K", "public_keys", []any{"a.pub"})
-	check(t, "keys not a list", Signing(&p), "keys is a list: keys: [env://K]")
+	check(t, "keys not a list", Signing(spec.Signing{p}), "keys is a list: keys: [env://K]")
 	p = prov("cosign-key", "keys", []any{"env://K", ""}, "public_keys", []any{"a.pub"})
-	check(t, "an empty key", Signing(&p), "keys[1] is empty")
+	check(t, "an empty key", Signing(spec.Signing{p}), "keys[1] is empty")
 	p = prov("cosign-key", "keys", []any{"env://K", "env://K"}, "public_keys", []any{"a.pub"})
-	check(t, "a key twice", Signing(&p), "keys lists env://K twice")
+	check(t, "a key twice", Signing(spec.Signing{p}), "keys lists env://K twice")
 	p = prov("gpg")
-	check(t, "unknown", Signing(&p), "unknown provider")
+	check(t, "unknown", Signing(spec.Signing{p}), "unknown provider")
+	key := prov("cosign-key", "keys", []any{"env://K"}, "public_keys", []any{"a.pub"})
+	check(t, "none", Signing(spec.Signing{prov("none")}), "")
+	check(t, "none beside a key", Signing(spec.Signing{key, prov("none")}), "none is listed beside another provider")
+	check(t, "a provider twice", Signing(spec.Signing{key, key}), `provider "cosign-key" is listed twice`)
+	check(t, "the second is bad", Signing(spec.Signing{key, prov("gpg")}), "unknown provider")
+	for _, l := range []spec.Signing{nil, {prov("none")}} {
+		if c, err := SigningKeys(l); err != nil || len(c.Keys)+len(c.PublicKeys) != 0 {
+			t.Errorf("%v: keys %+v, %v", l, c, err)
+		}
+	}
+	if c, err := SigningKeys(spec.Signing{key}); err != nil || !slices.Equal(c.PublicKeys, []string{"a.pub"}) {
+		t.Errorf("keys %+v, %v", c, err)
+	}
+	// A bad list is an error, never no key nor a part of the keys: yank, prune and verify run no lint.
+	for want, l := range map[string]spec.Signing{
+		"keys is required":               {prov("cosign-key")},
+		"is listed twice":                {key, key},
+		`unknown provider "cosign-keys"`: {prov("cosign-keys")},
+		"none is listed beside another":  {prov("none"), key},
+	} {
+		c, err := SigningKeys(l)
+		check(t, "keys of a bad list", err, want)
+		if len(c.Keys)+len(c.PublicKeys) != 0 {
+			t.Errorf("%s: keys %+v beside the error", want, c)
+		}
+	}
 }
 
 func TestHealth(t *testing.T) {

@@ -32,7 +32,7 @@ func trProject(t *testing.T, signs, tokens bool) *project.Project {
 	testutil.Write(t, root, "keys/release.key", "the project's private key\n")
 	testutil.Write(t, root, "copy-of-release.key", "the project's private key\n")
 	if signs {
-		testutil.Edit(t, root, "stowage.yaml", "images:", "signing: { provider: cosign-key, keys: [keys/release.key], public_keys: [keys/release.pub] }\nimages:")
+		testutil.Edit(t, root, "stowage.yaml", "images:", "signing: [{ provider: cosign-key, keys: [keys/release.key], public_keys: [keys/release.pub] }]\nimages:")
 	}
 	if tokens {
 		testutil.Edit(t, root, "stowage.yaml", "pull: { provider: none }", "pull: { provider: token, user: notes-pull, token_env: NOTES_PULL_TOKEN }")
@@ -125,10 +125,10 @@ func TestTestReleaseApply(t *testing.T) {
 	}
 	s := p.Spec
 	abs, _ := filepath.Abs("k.key")
-	if s.Registry.Prefix != "localhost:5000/notes" || !reflect.DeepEqual(s.Signing.Config["keys"], []any{abs}) || s.Registry.Delete.Name != "" {
+	if s.Registry.Prefix != "localhost:5000/notes" || !reflect.DeepEqual(s.Signing[0].Config["keys"], []any{abs}) || s.Registry.Delete.Name != "" {
 		t.Fatalf("applied: %+v %+v", s.Registry, s.Signing)
 	}
-	if keys := s.Signing.Config["public_keys"].([]any); len(keys) != 1 || keys[0] != "keys/test.pub" {
+	if keys := s.Signing[0].Config["public_keys"].([]any); len(keys) != 1 || keys[0] != "keys/test.pub" {
 		t.Fatalf("the trusted keys: %v", keys)
 	}
 	if s.Registry.Push.Config["token_env"] != "RUN_PUSH" || s.Registry.Pull.Config["user"] != "pull" || s.Registry.Pull.Config["token_env"] != "RUN_PULL" {
@@ -144,7 +144,7 @@ func TestTestReleaseApply(t *testing.T) {
 	// host-scoped credentials needs neither key nor account.
 	p = trProject(t, false, false)
 	if err := (testRelease{Registry: "localhost:5000/notes", Key: "env://RUN_KEY", Public: "keys/test.pub", Shapes: []string{"docker", "kubernetes"}, Pull: "none"}).apply(p); err != nil ||
-		!reflect.DeepEqual(p.Spec.Signing.Config["keys"], []any{"env://RUN_KEY"}) || p.Spec.Shapes.Kairos != nil || p.Spec.Shapes.Docker == nil || p.Spec.Registry.Pull.Name != "none" || p.Spec.Registry.Push.Name != "docker-config" {
+		!reflect.DeepEqual(p.Spec.Signing[0].Config["keys"], []any{"env://RUN_KEY"}) || p.Spec.Shapes.Kairos != nil || p.Spec.Shapes.Docker == nil || p.Spec.Registry.Pull.Name != "none" || p.Spec.Registry.Push.Name != "docker-config" {
 		t.Fatalf("env:// key: %v %+v", err, p.Spec.Registry)
 	}
 	p = trProject(t, false, false)
@@ -197,7 +197,7 @@ func TestTestReleaseKeyIsItsPublicKeysPair(t *testing.T) {
 	own, theRun := testutil.NewKeySigner(t), testutil.NewKeySigner(t)
 	testutil.Write(t, root, "keys/release.pub", string(own.PEM))
 	testutil.Write(t, root, "keys/test.pub", string(theRun.PEM))
-	testutil.Edit(t, root, "stowage.yaml", "images:", "signing: { provider: cosign-key, keys: [env://PROJECT_KEY], public_keys: [keys/release.pub] }\nimages:")
+	testutil.Edit(t, root, "stowage.yaml", "images:", "signing: [{ provider: cosign-key, keys: [env://PROJECT_KEY], public_keys: [keys/release.pub] }]\nimages:")
 	cosign := filepath.Join(t.TempDir(), "cosign")
 	// It derives the public key FAKE_PUB names and signs nothing: the run past the key check
 	// stops at its first signature, not after the minute a signature is waited for.
@@ -238,7 +238,7 @@ func TestEachSigningKeyIsListed(t *testing.T) {
 	one, two := testutil.NewKeySigner(t), testutil.NewKeySigner(t)
 	testutil.Write(t, root, "keys/one.pub", string(one.PEM))
 	testutil.Write(t, root, "keys/two.pub", string(two.PEM))
-	testutil.Edit(t, root, "stowage.yaml", "images:", "signing: { provider: cosign-key, keys: [env://ONE, keys/two.key], public_keys: [keys/one.pub] }\nimages:")
+	testutil.Edit(t, root, "stowage.yaml", "images:", "signing: [{ provider: cosign-key, keys: [env://ONE, keys/two.key], public_keys: [keys/one.pub] }]\nimages:")
 	testutil.Write(t, root, "keys/two.key", "the second key")
 	cosign := filepath.Join(t.TempDir(), "cosign")
 	// env://ONE derives keys/one.pub, the key file keys/two.pub (cosign is given a copy of it); it
@@ -326,7 +326,7 @@ func TestTestReleaseRefusesAnUnreadProjectKey(t *testing.T) {
 func TestTestReleaseKeyForms(t *testing.T) {
 	t.Parallel()
 	p := trProject(t, true, false)
-	p.Spec.Signing.Config["public_keys"] = []any{"keys/not-a-key.pub"}
+	p.Spec.Signing[0].Config["public_keys"] = []any{"keys/not-a-key.pub"}
 	if err := (testRelease{Registry: "localhost:5000/notes", Key: "env://RUN", Public: "keys/test.pub"}).apply(p); err == nil || !strings.Contains(err.Error(), "signing.public_keys keys/not-a-key.pub: not a PEM public key") {
 		t.Errorf("an unparsed project key: %v", err)
 	}

@@ -3,6 +3,15 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.76.0]
+
+### Changed
+
+- **`signing` in `stowage.yaml` is a list of providers.** Put `- ` before `provider:` and indent its
+  other keys under it, or on one line `signing: [{ provider: cosign-key, … }]`. The form without
+  the list is refused, naming this edit. Nothing changes for an install: same keys, same
+  signatures, and no artifact is rebuilt for it.
+
 ## [0.75.0] - 2026-12-21
 
 ### Added

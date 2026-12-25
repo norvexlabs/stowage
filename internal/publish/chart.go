@@ -48,7 +48,7 @@ func (p *Publisher) chartManifest(m *release.Manifest) (registry.Manifest, error
 		return registry.Manifest{}, err
 	}
 	if s.Signs() {
-		ck, err := providers.CosignKey(s.Signing)
+		ck, err := providers.SigningKeys(s.Signing)
 		if err != nil {
 			return registry.Manifest{}, fmt.Errorf("signing: %w", err)
 		}

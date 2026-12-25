@@ -218,7 +218,7 @@ func (t testRelease) signing(p *project.Project) error {
 		}
 	}
 	if s.Signs() {
-		c, err := providers.CosignKey(s.Signing)
+		c, err := providers.SigningKeys(s.Signing)
 		if err != nil {
 			return fmt.Errorf("signing: %w", err)
 		}
@@ -250,7 +250,7 @@ func (t testRelease) signing(p *project.Project) error {
 			}
 		}
 	}
-	s.Signing = &spec.Provider{Name: "cosign-key", Config: map[string]any{"keys": []any{key}, "public_keys": []any{t.Public}}}
+	s.Signing = spec.Signing{{Name: "cosign-key", Config: map[string]any{"keys": []any{key}, "public_keys": []any{t.Public}}}}
 	return nil
 }
 
