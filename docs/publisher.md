@@ -1020,7 +1020,9 @@ the projects a host ships that day with the same pins share them. What `ship` do
    `application/vnd.stowage.disk-set.v1+json`: `{channel, release, stowage_version, disks}`,
    signed), moves each `latest-<format>` to them (on the channel moving latest), then removes,
    with their signatures, the disks the channel's releases name (their own, or the set they
-   boot) that no channel's set holds: the registry then holds one disk set per channel. Only
+   boot) that no channel's set holds: the registry then holds one disk set per channel. The set's
+   record it replaced stays, tagged `held-<digest>`, until the next ship that publishes disks, for a
+   `vm create` reading it meanwhile. Only
    disks a release manifest of the channel names are removed, so a ship running on another
    channel never loses the disks it is pushing; a disk no release names (a failed ship's) is left.
    A release shipped while its channel points at a later one publishes its disks and leaves the
@@ -1248,14 +1250,18 @@ What each job may do:
 
 No secret is set but `registry.pull`'s password when it is not `none`: give it as a repository secret
 named as its `token_env`. `registry.push` is a `token` whose `token_env` receives the job's own
-`GITHUB_TOKEN`; `registry.delete: github` takes the same one, and is required of a project with disks, whose older ones each new set
-replaces. A release published whose cleanup failed (`ship`'s exit 3) is a warning of the run, not a failure. Every action is pinned by commit.
+`GITHUB_TOKEN`; `registry.delete: { provider: github }` is required and takes the same one: ghcr deletes nothing otherwise, and a yank or a new set of disks does. A release published whose cleanup failed (`ship`'s exit 3) is a warning of the run, not a failure. Every action is pinned by commit.
+A disk's job wrote about 17 GB for a small project (measured 2026-12-26, 69 GB left free), more than the 14 GB GitHub promises on its runners.
 The disks are made by every tag's push with `shapes.kairos.disks: always`; else by the pushes made while the
 repository variable `STOWAGE_DISKS` is `true` (`gh variable set STOWAGE_DISKS --body true`, before the tag is pushed), or by starting
 the workflow by hand with `disks` (the variable, set on the repository and not on the environment, is for pushed tags alone). A release out without disks on an immutable channel stays without: set the variable and push its next revision's tag. In a public repository `publish` and `promote` add GitHub's build provenance to each
 artifact (`gh attestation verify oci://<artifact>@sha256:… --repo <owner>/<name>`): it is never what an install checks.
+One release or promotion of a project runs at a time, those started meanwhile wait their turn (up to 100): one that waits for a
+reviewer's approval holds the others until it is approved, rejected or cancelled. A yank waits only for one that is
+publishing. A yank while the next release is being built may stop that one before it publishes (it counted on what the yanked one
+published): run every job of it again, or yank first and push the tag after.
 A failed run is run again from its failed jobs, within 3 days (what the jobs hand over is kept that long), or whole
-from the same tag: what is published already is not made again.
+from the same tag (every job: after 3 days, or once another release of the project was published or yanked since): what is published already is not made again.
 
 Set up once, in the repository's settings:
 

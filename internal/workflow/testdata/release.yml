@@ -6,7 +6,7 @@
 # jobs that write and sign run none of it, and take a part only for the digest its job gave as an
 # output. Started by hand on a release's tag, it publishes that release again, promotes it to
 # another channel or yanks it.
-name: release
+name: release notes
 run-name: ${{ inputs.action || 'release' }} ${{ github.ref_name }}
 on:
   push:
@@ -40,6 +40,13 @@ on:
         type: boolean
         default: false
 permissions: {}
+# One release or promotion runs at a time, whole: one published meanwhile would change what the jobs of
+# another find in the registry. A yank waits for no build, only for one that is writing: a release it
+# overtakes may then stop before it publishes, and every job of it is run again.
+concurrency:
+  group: ${{ inputs.action == 'yank' && format('stowage-yank-notes-{0}', github.run_id) || 'stowage-release-notes' }}
+  cancel-in-progress: false
+  queue: max
 defaults:
   run:
     shell: bash
@@ -419,10 +426,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     environment: release
-    # One run writes at a time. GitHub keeps one more waiting and cancels any other: run that again.
+    # One run writes at a time, the others wait their turn: by default GitHub keeps one waiting and
+    # cancels any other.
     concurrency:
-      group: stowage-publish
+      group: stowage-publish-notes
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: write
@@ -544,8 +553,9 @@ jobs:
     timeout-minutes: 120
     environment: release
     concurrency:
-      group: stowage-publish
+      group: stowage-publish-notes
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: write
@@ -605,8 +615,9 @@ jobs:
     timeout-minutes: 30
     environment: release
     concurrency:
-      group: stowage-publish
+      group: stowage-publish-notes
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: write

@@ -174,18 +174,17 @@ func Generate(s *spec.Spec, o Options) (Files, error) {
 		return nil, fmt.Errorf("registry.pull: %s is neither none nor token: the workflow has no file of accounts", s.Registry.Pull.Name)
 	}
 	d := s.Registry.Delete
-	if k := s.Shapes.Kairos; k != nil && len(k.Formats()) > 0 && d.Or("oci").Name != "github" {
-		return nil, errors.New("registry.delete: a release's new disks replace the channel's older ones, and ghcr deletes nothing through the registry's own interface: set `delete: { provider: github }`")
+	if d.Or("oci").Name != "github" {
+		return nil, errors.New("registry.delete: ghcr deletes nothing through the registry's own interface, and a yank deletes the pointer of a channel left with no release, a ship its older disks: set `delete: { provider: github }`")
 	}
-	if d.Or("oci").Name == "github" {
-		c, err := providers.GitHubDelete(d, s.Registry.Push)
-		if err != nil {
-			return nil, fmt.Errorf("registry.delete: %w", err)
-		}
-		if c.TokenEnv != v.PushEnv {
-			return nil, fmt.Errorf("registry.delete: token_env %s is not registry.push's: the workflow has one token, its own", c.TokenEnv)
-		}
+	c, err := providers.GitHubDelete(d, s.Registry.Push)
+	if err != nil {
+		return nil, fmt.Errorf("registry.delete: %w", err)
 	}
+	if c.TokenEnv != v.PushEnv {
+		return nil, fmt.Errorf("registry.delete: token_env %s is not registry.push's: the workflow has one token, its own", c.TokenEnv)
+	}
+
 	if s.Version.Scheme.Name == "command" {
 		return nil, errors.New("version.scheme: command: the job that signs runs none of the project's code: use a built-in scheme")
 	}

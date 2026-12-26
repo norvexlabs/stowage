@@ -31,6 +31,25 @@ follow [SemVer](https://semver.org/).
 - A ship whose account may not write a repository of the release is refused before it builds, naming
   every such repository.
 
+### Fixed
+
+- The first release of a project to ghcr failed (`DENIED: requested access to the resource is denied`)
+  while copying an image of several platforms: GitHub refuses what arrives while it makes the package.
+- What Stowage deletes from a registry (an older disk, a pruned release) takes its signatures and SBOMs
+  with it, as documented: they stayed, some 33 MB a disk. The record of a channel's older disk set goes
+  too. What earlier versions left on ghcr is untagged: delete it on the package's page.
+- A VM's own `<short>-stow` answers `vm seed --json --disk-only`: whether the registry still holds a disk
+  to make the VM again. The OpenTofu provider asks it before a destroy, and was told `unknown flag:
+  --json`.
+- `vm create` and `vm seed` no longer fail on a channel's disks (unsigned, or none there) when a release
+  replaces them while they are read. A registry that holds no disk for the release is a refusal (exit 3)
+  with its fix, as documented, no longer exit 1.
+- `stowage resolve` and `fetch`, refusing a release no `--key` signs, name a workflow's identity beside a
+  public key.
+- On a registry without the referrers API (ghcr), `releases`, `ship` and the cleanups no longer print
+  `warning: skipping sha256-…` for each signed release, and older charts of a mutable channel are
+  cleaned up there.
+
 ## [0.75.0] - 2026-12-21
 
 ### Added

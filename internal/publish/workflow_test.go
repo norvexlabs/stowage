@@ -266,3 +266,35 @@ func TestTheWorkflowSignsBesideAKey(t *testing.T) {
 		t.Fatalf("signed by both: lacking %v %v", lacking, err)
 	}
 }
+
+// A manifest deleted takes every referrer with it, whatever its type: its signatures, its SBOM and the
+// Sigstore root they name, and their fallback index; the fallback index's tag is no release.
+func TestADeletedManifestLeavesNoReferrer(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	j := newJob(e, "v1.0.0")
+	r, err := j.ship()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	ctx := context.Background()
+	p, _ := j.publisher()
+	if rs, err := p.Releases(ctx, "stable"); err != nil || len(rs) != 1 {
+		t.Fatalf("%d releases, %v", len(rs), err)
+	}
+	eq(t, "warnings", strings.Contains(e.log.String(), "warning: skipping"), false)
+	api := r.Manifest.Artifacts.Images["api"]
+	d := mustDigest(t, e, "notes-api", api)
+	refs, err := e.reg.Referrers(ctx, d, "")
+	if err != nil || len(refs) < 3 {
+		t.Fatalf("%d referrers, %v", len(refs), err)
+	}
+	if err := p.remove(ctx, p.Project.Spec.Registry.Prefix+"/notes-api", api); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range refs {
+		if h, err := e.reg.Head(ctx, mustDigest(t, e, "notes-api", ref.Digest.String())); err != nil || h != nil {
+			t.Errorf("the referrer %s (%s) stayed: %v", ref.Digest, ref.ArtifactType, err)
+		}
+	}
+}

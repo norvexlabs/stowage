@@ -60,7 +60,7 @@ type building struct {
 func (b *building) wants(node string) bool { return slices.Contains(b.nodes, node) }
 
 // sameInputs is what the jobs of one release share.
-const sameInputs = "every job works from the same commit, untracked files (images.<key>.untracked) and pull account, with the same channel and revision"
+const sameInputs = "every job works from the same commit, untracked files (images.<key>.untracked) and pull account, with the same channel and revision, and no other release of the project is published or yanked meanwhile (one was: run every job again, not the failed ones alone)"
 
 // given is the part node, made of the inputs key for repo; nil when this run is to build it, and an
 // error when it is not and was given none.
@@ -71,7 +71,7 @@ func (p *Publisher) given(node, repo, key string) (*Part, error) {
 			return nil, fmt.Errorf("%s: the registry holds none of these inputs, and no part %s was given (--parts): run its job first (stowage build %s)", node, node, node)
 		}
 		if p.building == nil && p.Parts != nil {
-			return nil, fmt.Errorf("%s: the registry holds none of these inputs (%s), and no part of it was given: run its job again (stowage build %s)", node, key, node)
+			return nil, fmt.Errorf("%s: the registry holds none of these inputs (%s), and no part of it was given: run its job again (stowage build %s), or every job if a release of the project was published or yanked since the first", node, key, node)
 		}
 		return nil, nil
 	}

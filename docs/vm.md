@@ -123,7 +123,7 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   `boot` and `boot-rollback` (the install's own `<short>-stow` going back, or finishing a stopped
   run without bringing the database up) are the boot's verbs, hidden from the help, and so is
   `health-gate`. Hidden flags:
-  `--dir` (default `/usr/local/<name>`) on `install`, `boot`, `boot-rollback`, `health-gate`, `hostd` and `registry-login`;
+  `--dir` (default `/usr/local/<name>`) on `install`, `boot`, `boot-rollback`, `health-gate`, `hostd`, `registry-login` and `vm seed`;
   `--settings` (default `/etc/<name>/install.yaml`) on `install`, `boot` and `registry-login`;
   `--socket` (default `/run/<name>/host.sock`) on every verb — the socket a verb asks, and the one
   `hostd` serves on.
@@ -142,6 +142,14 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   `registry`, `short_name`, `address`, `registry_ca` (`sha256:` of the registry CA the install
   keeps; left out when it keeps none, or when it cannot be read: the status always answers, and
   a poll logs nothing) — and the VM's own fields.
+- `vm seed --json --disk-only --platform P [--registry R]` (as root) prints the disk set a VM of this
+  release boots on P as the registry holds it, `{format, platform, disk: {<platform>: {format, image,
+  os_gib, image_gib}}}`: whether this VM can be made again, which a program asks before it destroys it.
+  It is the operator's [`vm seed --disk-only`](vm-create.md) without `app_gib`, `disk_gib` and
+  `cloud_image`, which the VM's OS does not carry. It reads the release the OS carries in the install's
+  registry (or R, a mirror), on whatever channel it was published and yanked or not; a registry without
+  the release, or without a disk P boots, is refused (exit 3). A whole seed is the operator's
+  installer's to write;
 - `registry-login FILE|-` (as root) records the VM's own login to the registry it reads — the
   release's own or its mirror — a Docker config holding one `auths` entry for that host, `{"auths": {"HOST": {"auth":
   "BASE64(USER:PASSWORD)"}}}` (or `username` and `password` for `auth`), from FILE or standard

@@ -254,7 +254,7 @@ func TestResolveRefusals(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{"another key", []string{"2.1.0"}, []string{"notes 2.1.0 (revision 1, 2.1.0-stable-1) is not signed by a key given (--key)", "give --key a public key notes signs its releases with (one its project lists in signing.public_keys)"}},
+		{"another key", []string{"2.1.0"}, []string{"notes 2.1.0 (revision 1, 2.1.0-stable-1) is not signed by a key given (--key)", "give --key what notes signs its releases with (a public key its project lists in signing.public_keys, or its release workflow's identity)"}},
 		{"no such version", []string{"9.0.0"}, []string{"notes 9.0.0 is not published in", "choose a version published in"}},
 		{"not on the channel", []string{"2.0.0", "--channel", "beta"}, []string{"notes 2.0.0 is not published on beta", "choose a version published on beta"}},
 		{"no such revision", []string{"2.0.0", "--revision", "2"}, []string{"notes 2.0.0 (revision 2) is not published in", "choose a revision published in"}},

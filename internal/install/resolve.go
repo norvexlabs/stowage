@@ -207,7 +207,7 @@ func resolveRelease(ctx context.Context, c *registry.Client, q ResolveRequest) (
 // keysGiven is how a refusal for want of a signature names the keys `resolve --key` gives, and
 // its fix.
 func keysGiven(name string) trustee {
-	return trustee{"a key given (--key)", "give --key a public key " + name + " signs its releases with (one its project lists in signing.public_keys), or choose a release it signs"}
+	return trustee{"a key given (--key)", "give --key what " + name + " signs its releases with (a public key its project lists in signing.public_keys, or its release workflow's identity), or choose a release it signs"}
 }
 
 // readFailed is the first error a read of the release repository ended with, a manifest from a

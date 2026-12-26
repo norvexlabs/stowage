@@ -424,6 +424,12 @@ type channelRead struct {
 // readChannel reads the release manifests of name's release repository at prefix, as findRelease
 // judges them; an error is the listing's, each tag's own is in its errs.
 func readChannel(ctx context.Context, c *registry.Client, prefix, name, channel string) (*channelRead, error) {
+	return readReleases(ctx, c, prefix, name, channel, func(err error) bool { return errors.As(err, new(foreignManifest)) })
+}
+
+// readReleases is readChannel, a tag's error for which over answers true left in errs alone: any other
+// stops the read.
+func readReleases(ctx context.Context, c *registry.Client, prefix, name, channel string, over func(error) bool) (*channelRead, error) {
 	repo, err := c.Repo(prefix + "/" + name + "-release")
 	if err != nil {
 		return nil, err
@@ -433,7 +439,7 @@ func readChannel(ctx context.Context, c *registry.Client, prefix, name, channel 
 		return nil, err
 	}
 	tags = slices.DeleteFunc(tags, func(t string) bool {
-		return t == channel || slices.Contains(version.ReservedTags, t) || strings.HasPrefix(t, "sha256-")
+		return t == channel || slices.Contains(version.ReservedTags, t) || registry.IsReferrerTag(t)
 	})
 	slices.Sort(tags) // a tie between equal spellings does not depend on the registry's listing
 	r := &channelRead{repo: repo, tags: tags, ms: make([]*release.Manifest, len(tags)), hs: make([]v1.Hash, len(tags)), errs: make([]error, len(tags))}
@@ -445,7 +451,7 @@ func readChannel(ctx context.Context, c *registry.Client, prefix, name, channel 
 	for i, t := range tags {
 		g.Go(func() error {
 			r.ms[i], r.hs[i], r.errs[i] = readRelease(gctx, c, repo.String(), t)
-			if errors.As(r.errs[i], new(foreignManifest)) {
+			if over(r.errs[i]) {
 				return nil
 			}
 			return r.errs[i]

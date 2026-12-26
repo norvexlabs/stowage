@@ -134,7 +134,7 @@ type SeedDisk struct {
 	Image      string `json:"image"`
 	OSGiB      int    `json:"os_gib"`
 	ImageGiB   int    `json:"image_gib"`
-	DiskGiB    int    `json:"disk_gib"`
+	DiskGiB    int    `json:"disk_gib,omitempty"` // left out by the VM's own vm seed --disk-only
 	CloudImage string `json:"cloud_image,omitempty"`
 }
 
@@ -262,14 +262,15 @@ type VMDiskSet struct {
 	Format   int                 `json:"format"` // MachineFormat
 	Platform string              `json:"platform"`
 	Disk     map[string]SeedDisk `json:"disk"`
-	AppGiB   int                 `json:"app_gib"`
+	AppGiB   int                 `json:"app_gib,omitempty"` // left out by the VM's own (RemakeDiskSet)
 }
 
 // SeedDiskSet answers `vm seed --disk-only`: the registry (--registry) read and --platform's disk
-// looked up as SeedVM does, refused as it refuses them; no machine setting is read.
+// looked up as SeedVM does, refused as it refuses them; no machine setting is read, nor is one asked
+// (--tls, of a front whose modes a VM is not created with by default).
 func (in *Installer) SeedDiskSet(ctx context.Context, platform string) (*VMDiskSet, error) {
 	in.O.Prompt, in.seeding = nil, true
-	if err := in.seedable(); err != nil {
+	if err := in.publishesOS(); err != nil {
 		return nil, err
 	}
 	prefix, cl, err := in.seedRegistry(ctx, &platform)

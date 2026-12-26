@@ -22,12 +22,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/norvexlabs/stowage/internal/testutil"
 
 	"github.com/diskfs/go-diskfs/backend/file"
 	"github.com/diskfs/go-diskfs/filesystem/iso9660"
+	"github.com/google/go-containerregistry/pkg/name"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/norvexlabs/stowage/internal/kairos"
@@ -1128,6 +1130,90 @@ func TestVMCreateBootsTheChannelsDiskSetRecord(t *testing.T) {
 	}
 	if !strings.Contains(v.log.String(), "disk of 0.9.0") {
 		t.Errorf("log %s", v.log)
+	}
+}
+
+// A publisher moving the channel's record between its read and its signature's check: the record
+// the tag then names is read; one no trusted key signs, the tag unmoved, is refused.
+func TestADiskSetReplacedWhileReadIsReadAgain(t *testing.T) {
+	t.Parallel()
+	v := newVMCreate(t, "qcow2")
+	ctx, c, s := context.Background(), registry.New(nil), testutil.NewKeySigner(t)
+	trust, err := trusted("test", map[string][]byte{"a.pub": s.PEM})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(rel string, signed bool) name.Tag {
+		t.Helper()
+		data, _ := json.Marshal(release.DiskSet{Channel: "stable", Release: rel, Stowage: "0.6.0", Disks: v.r.Manifest.Artifacts.Disks})
+		tag, _ := c.Tag(v.prefix+"/notes-disk", release.DiskSetTag("stable"))
+		h, err := c.PutArtifact(ctx, tag, registry.Artifact{Type: release.DiskSetMediaType, Data: data})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if signed {
+			s.Sign(t, tag.Context().Digest(h.String()))
+		}
+		return tag
+	}
+	tag := put("0.8.0", false) // its signature went with the publisher's cleanup
+	if _, _, err := diskSetRecord(ctx, c, tag, trust); err == nil || !strings.Contains(err.Error(), "is not signed by a key this installer trusts") {
+		t.Fatalf("an unsigned record: %v", err)
+	}
+	var moved atomic.Bool
+	v.onGet = func(path string) {
+		if strings.Contains(path, "/notes-disk/manifests/sha256-") && moved.CompareAndSwap(false, true) {
+			put("0.9.0", true)
+		}
+	}
+	a, _, err := diskSetRecord(ctx, c, tag, trust)
+	if err != nil || a == nil || !strings.Contains(string(a.Data), "0.9.0") || !moved.Load() {
+		t.Fatalf("moved %v: %v %v", moved.Load(), a, err)
+	}
+}
+
+// A publisher deleting the disks of the record it just replaced: the record the tag now names boots.
+func TestADiskSetWhoseDisksGoWhileReadIsReadAgain(t *testing.T) {
+	t.Parallel()
+	v := newVMCreate(t, "qcow2")
+	disks := maps.Clone(v.r.Manifest.Artifacts.Disks)
+	gone := "sha256:" + strings.Repeat("e", 64)
+	v.r.Manifest.Artifacts.Disks = nil
+	c := registry.New(nil)
+	tag, _ := c.Tag(v.prefix+"/notes-disk", release.DiskSetTag(v.r.Manifest.Channel))
+	put := func(rel string, disks map[string]string) {
+		t.Helper()
+		data, _ := json.Marshal(release.DiskSet{Channel: v.r.Manifest.Channel, Release: rel, Stowage: "0.6.0", Disks: disks})
+		if _, err := c.PutArtifact(context.Background(), tag, registry.Artifact{Type: release.DiskSetMediaType, Data: data}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("0.8.0", map[string]string{"qcow2": gone})
+	walk := func() (*diskWalk, error) {
+		return v.installer(nil).walkDisks(context.Background(), c, v.prefix, func(*diskWalk) bool { return false })
+	}
+	if w, err := walk(); err != nil || len(w.sets) != 0 || !isRefused(w.end) {
+		t.Fatalf("a record whose disks are gone, the tag unmoved: %+v %v", w, err)
+	}
+	var moved atomic.Bool
+	v.onGet = func(path string) {
+		if strings.HasSuffix(path, "/notes-disk/manifests/"+gone) && moved.CompareAndSwap(false, true) {
+			put("0.9.0", disks)
+		}
+	}
+	w, err := walk()
+	if err != nil || len(w.sets) != 1 || w.sets[0].release != "0.9.0" {
+		t.Fatalf("%+v %v", w, err)
+	}
+	// One of two disks gone is a record being replaced too; a mirror's, the tag unmoved, is kept.
+	put("0.8.0", map[string]string{"ova": gone, "qcow2": disks["qcow2"]})
+	if w, err := walk(); err != nil || len(w.sets) != 1 || w.sets[0].release != "0.8.0" {
+		t.Fatalf("a set in part: %+v %v", w, err)
+	}
+	moved.Store(false)
+	put("0.8.0", map[string]string{"ova": gone, "qcow2": disks["qcow2"]})
+	if w, err := walk(); err != nil || len(w.sets) != 1 || w.sets[0].release != "0.9.0" {
+		t.Fatalf("a set in part, replaced: %+v %v", w, err)
 	}
 }
 

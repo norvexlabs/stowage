@@ -20,11 +20,13 @@ import (
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 
 	"github.com/norvexlabs/stowage/internal/kairos"
 	"github.com/norvexlabs/stowage/internal/lint"
 	"github.com/norvexlabs/stowage/internal/registry"
 	"github.com/norvexlabs/stowage/internal/release"
+	"github.com/norvexlabs/stowage/internal/sigverify"
 	"github.com/norvexlabs/stowage/internal/spec"
 	"github.com/norvexlabs/stowage/internal/tune"
 	"github.com/norvexlabs/stowage/internal/version"
@@ -428,13 +430,20 @@ func loginSteps(user, addr, ctl string) string {
 // seedable refuses a release a VM's seed cannot be written for: one that publishes no OS bundle,
 // or whose front offers no TLS mode a VM takes.
 func (in *Installer) seedable() error {
-	m := in.R.Manifest
-	in.givenCA = true
-	if in.R.Spec.Shapes.Kairos == nil || m.Artifacts.OS == "" {
-		return fmt.Errorf("%s %s publishes no OS bundle (shapes.kairos)", in.R.Spec.Name, m.ProjectVersion)
+	if err := in.publishesOS(); err != nil {
+		return err
 	}
 	if in.R.Spec.HasFront() && len(in.createModes()) == 0 {
 		return in.noCreateMode()
+	}
+	return nil
+}
+
+// publishesOS refuses a release that publishes no OS bundle; the CA read is then the one given alone.
+func (in *Installer) publishesOS() error {
+	in.givenCA = true
+	if m := in.R.Manifest; in.R.Spec.Shapes.Kairos == nil || m.Artifacts.OS == "" {
+		return fmt.Errorf("%s %s publishes no OS bundle (shapes.kairos)", in.R.Spec.Name, m.ProjectVersion)
 	}
 	return nil
 }
@@ -756,7 +765,7 @@ func (w *diskWalk) pick(formats []string) (bootDisk, error) {
 // there; else the channel pointer's release's, its manifest signed by a key this installer
 // trusts; else the channel's disk set record, signed too. After each set it reads, enough(w)
 // stops the walk. An error is a read or a check that failed; a walk that read every source sets
-// w.end, a noBootDisk unless the channel's release could not be read.
+// w.end, a refusal unless the channel's release could not be read.
 func (in *Installer) walkDisks(ctx context.Context, cl *registry.Client, prefix string, enough func(*diskWalk) bool) (*diskWalk, error) {
 	m, name := in.R.Manifest, in.R.Spec.Name
 	w := &diskWalk{}
@@ -887,11 +896,16 @@ func (in *Installer) walkDisks(ctx context.Context, cl *registry.Client, prefix 
 	if err != nil {
 		return nil, err
 	}
-	a, h, err := cl.GetArtifact(ctx, setTag, release.DiskSetMediaType)
-	if err != nil && !errors.Is(err, registry.ErrNotArtifact) {
-		return nil, err
-	}
-	if a != nil {
+	had, could := len(w.sets), cannot
+	for read := (v1.Hash{}); ; {
+		a, h, err := diskSetRecord(ctx, cl, setTag, trust)
+		if err != nil {
+			return nil, err
+		}
+		if a == nil || h == read {
+			break
+		}
+		read, w.sets, cannot = h, w.sets[:had], could // the record read before is no longer the channel's
 		var set release.DiskSet
 		if err := json.Unmarshal(a.Data, &set); err != nil {
 			return nil, fmt.Errorf("%s: %w", setTag, err)
@@ -899,36 +913,26 @@ func (in *Installer) walkDisks(ctx context.Context, cl *registry.Client, prefix 
 		if err := set.Check(m.Channel); err != nil {
 			return nil, fmt.Errorf("%s: %w", setTag, err)
 		}
-		if trust != nil {
-			r, err := cl.Repo(prefix + "/" + name + "-disk")
-			if err != nil {
-				return nil, err
-			}
-			if err := trust.Verify(ctx, cl, r.Digest(h.String())); err != nil {
-				return nil, fmt.Errorf("%s is not signed by a key this installer trusts: %w", setTag, err)
-			}
-		}
 		rec := &release.Manifest{Tag: set.Release, StowageVersion: set.Stowage, Artifacts: release.Artifacts{Disks: set.Disks}}
 		if done, err := usable(rec); err != nil || done {
 			return w, err
 		}
+		if len(w.sets) > had && len(w.sets[had].missing) == 0 {
+			break
+		}
+		// A disk of it is not there: the publisher replacing it deletes them once the tag is moved, so the
+		// record the tag now names is read, until it names the same one.
 	}
 	switch {
 	case unread != nil:
 		w.end = fmt.Errorf("%s %s has no disk in %s, and its channel %s's release could not be read: %w", name, m.ProjectVersion, prefix, m.Channel, unread)
 	case cannot != nil:
-		w.end = noBootDisk{cannot}
+		w.end = refusal("the publisher ships a release with its disks (stowage ship --disks)", cannot)
 	default:
-		w.end = noBootDisk{fmt.Errorf("%s %s has no disk in %s, nor does its channel %s: the publisher ships a release with its disks (stowage ship --disks)", name, m.ProjectVersion, prefix, m.Channel)}
+		w.end = refuse("the publisher ships a release with its disks (stowage ship --disks), or a mirror takes them (mirror export --disks)", "%s %s has no disk in %s, nor does its channel %s", name, m.ProjectVersion, prefix, m.Channel)
 	}
 	return w, nil
 }
-
-// noBootDisk is bootDisks' answer that the registry holds no disk set a VM of the release boots,
-// told apart from a registry that could not be read.
-type noBootDisk struct{ error }
-
-func (e noBootDisk) Unwrap() error { return e.error }
 
 // firstInstallOverSSH is the command `vm create` runs on the VM over SSH, what flag (--secrets or
 // --given) takes on its standard input. The install comes after the boot unit, which runs once the release's images are
@@ -1242,6 +1246,30 @@ func machineInterfaces(s *spec.Spec, given []string, p Platform) ([]MachineInter
 		out = append(out, i)
 	}
 	return out, nil
+}
+
+// diskSetRecord is the channel's disk set record on tag (nil: none) and its digest, signed by a key
+// trust holds (nil: none asked). A publisher may move the tag, and delete the record it was on, between
+// the two reads: a record that no longer verifies is read again when the tag names another.
+func diskSetRecord(ctx context.Context, cl *registry.Client, tag name.Tag, trust *sigverify.Verifier) (*registry.Artifact, v1.Hash, error) {
+	var last v1.Hash
+	var failed error
+	for {
+		a, h, err := cl.GetArtifact(ctx, tag, release.DiskSetMediaType)
+		if errors.Is(err, registry.ErrNotArtifact) {
+			return nil, v1.Hash{}, nil
+		}
+		if err != nil || a == nil || trust == nil {
+			return a, h, err
+		}
+		if failed != nil && h == last {
+			return nil, v1.Hash{}, fmt.Errorf("%s is not signed by a key this installer trusts: %w", tag, failed)
+		}
+		if failed = trust.Verify(ctx, cl, tag.Context().Digest(h.String())); failed == nil {
+			return a, h, nil
+		}
+		last = h
+	}
 }
 
 // portsAttached refuses a bridge's port without a network of the hypervisor's given (attach=): it

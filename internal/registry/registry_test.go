@@ -14,8 +14,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -163,6 +165,9 @@ func TestReferrersOfAFallbackIndexAreReadByTheManifestsOwnType(t *testing.T) {
 	want := listed.DigestStr() + " " + configT.DigestStr() + " " + untyped.DigestStr()
 	if listed == configT || configT == untyped || len(refs) != 4 || strings.Join(read, " ") != want {
 		t.Fatalf("listed %d, read %v; want 4 listed and %s read", len(refs), read, want)
+	}
+	if all, err := c.Referrers(ctx, repo.Digest(subject.String()), ""); err != nil || len(all) != 5 {
+		t.Fatalf("of every type: %d listed, %v; want 5", len(all), err)
 	}
 }
 
@@ -836,6 +841,74 @@ func TestZstdWindowBothSidesOfTheCap(t *testing.T) {
 		dec.Close()
 		if (err == nil && string(got) == "a disk") != c.ok {
 			t.Errorf("window 1<<%d: %q %v", 10+c.exponent, got, err)
+		}
+	}
+}
+
+// ghcr makes a package at the first manifest pushed to it, and denies one that arrives while it does.
+func TestAnIndexsFirstImageMakesThePackageAlone(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	made, making := map[string]bool{}, map[string]bool{}
+	host := serve(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			repo, _, manifest := strings.Cut(r.URL.Path, "/manifests/")
+			if r.Method != http.MethodPut || !manifest || repo == "/v2/up/src" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			mu.Lock()
+			first, denied := !made[repo] && !making[repo], !made[repo] && making[repo]
+			making[repo] = true
+			mu.Unlock()
+			if denied {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"errors":[{"code":"DENIED","message":"requested access to the resource is denied"}]}`)
+				return
+			}
+			if first {
+				time.Sleep(50 * time.Millisecond) // the others arrive
+			}
+			next.ServeHTTP(w, r)
+			mu.Lock()
+			made[repo] = true
+			mu.Unlock()
+		})
+	})
+	flat, err := random.Index(64, 1, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested := mutate.AppendManifests(mutate.AppendManifests(empty.Index, mutate.IndexAddendum{Add: flat}), func() []mutate.IndexAddendum {
+		var out []mutate.IndexAddendum
+		for range 4 {
+			img, err := random.Image(64, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, mutate.IndexAddendum{Add: img})
+		}
+		return out
+	}()...)
+	c, ctx := New(authn.DefaultKeychain), context.Background()
+	for kind, idx := range map[string]v1.ImageIndex{"flat": flat, "nested": nested, "empty": empty.Index} {
+		src, _ := c.Tag(host+"/up/src", kind)
+		if err := remote.WriteIndex(src, idx); err != nil {
+			t.Fatal(err)
+		}
+		want, _ := idx.Digest()
+		written, _ := c.Tag(host+"/p/written-"+kind, "1")
+		if err := c.WriteIndex(ctx, written, idx); err != nil {
+			t.Errorf("%s: %v", kind, err)
+		}
+		copied, _ := c.Tag(host+"/p/copied-"+kind, "1")
+		if err := c.Copy(ctx, src, copied, nil); err != nil {
+			t.Errorf("%s: %v", kind, err)
+		}
+		for _, at := range []name.Reference{written, copied} {
+			if d, err := remote.Head(at); err != nil || d.Digest != want {
+				t.Errorf("%s: %v %v, want %s", at, d, err, want)
+			}
 		}
 	}
 }

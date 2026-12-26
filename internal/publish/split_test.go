@@ -588,3 +588,40 @@ func TestOpenPartsRefuses(t *testing.T) {
 		}
 	}
 }
+
+// A yank while the next release is built moves the pointer whose images that one counted on: it
+// stops before it writes, saying to run every job again, and that run publishes it.
+func TestAYankWhileTheNextReleaseIsBuilt(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.mustShip("stable", 1)
+	e.changeWeb()
+	e.bump("1.1.0")
+	e.mustShip("stable", 1)
+	e.bump("1.1.1")
+	s := newSplit(e)
+	if err := s.build(s.nodes()...); err != nil {
+		t.Fatal(err)
+	}
+	if s.want["image/web"] != "" {
+		t.Fatal("web is 1.1.0's: it needs no part")
+	}
+	p, _ := e.publisher()
+	if err := p.Yank(context.Background(), "stable", "1.1.0", 1, "broken"); err != nil {
+		t.Fatal(err)
+	}
+	before := e.writes.Load()
+	if _, err := s.publish(true); err == nil || !strings.Contains(err.Error(), "every job") || !strings.Contains(err.Error(), "or yanked") {
+		t.Fatalf("published on a yanked release's images: %v", err)
+	}
+	if n := e.writes.Load() - before; n != 0 {
+		t.Errorf("the refused job wrote %d times", n)
+	}
+	s = newSplit(e)
+	if err := s.build(s.nodes()...); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.publish(true); err != nil || r.Manifest.ProjectVersion != "1.1.1" {
+		t.Fatalf("every job again: %v", err)
+	}
+}

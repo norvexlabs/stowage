@@ -783,6 +783,11 @@ func vmCommand(r *Release, self string, stdout, stderr io.Writer, terminal func(
 	dirFlag(regLogin)
 	settingsFlag(regLogin)
 	root.AddCommand(regLogin)
+	remake := remakeCommand(in, prepare, &o.Registry, stdout)
+	for _, seed := range remake.Commands() {
+		dirFlag(seed)
+	}
+	root.AddCommand(remake)
 	root.AddCommand(prov, updates, upgrade, rollback, reset, secrets, restore, netCmd, backupCommand(c, name, stdout, stderr),
 		power("reboot", "Reboot the VM", "/v1/reboot"),
 		power("shutdown", "Power the VM off", "/v1/shutdown"))

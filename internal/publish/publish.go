@@ -2127,7 +2127,7 @@ func (p *Publisher) scanReleases(ctx context.Context, channel string, strict boo
 	for _, r := range version.ReservedTags {
 		pointers[r] = true
 	}
-	tags = slices.DeleteFunc(tags, func(t string) bool { return pointers[t] })
+	tags = slices.DeleteFunc(tags, func(t string) bool { return pointers[t] || registry.IsReferrerTag(t) })
 	// Read releaseReaders at a time, each answer in its tag's place, then judged in the listing's
 	// order, as one read after another would: a tag holding something this stowage does not read
 	// (another artifact, a newer manifest format) is skipped, so one stray tag cannot block every

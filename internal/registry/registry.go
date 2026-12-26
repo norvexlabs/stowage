@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -367,7 +368,7 @@ func (c *Client) Get(ctx context.Context, ref name.Reference) (*remote.Descripto
 // written by the client that pushed the referrer, and some write the type of the manifest's
 // empty config in place of its artifact type, or none. So an entry listed with that type or
 // none is kept too, and the caller reads each manifest's own type (GetArtifact refuses another
-// with ErrNotArtifact).
+// with ErrNotArtifact). An empty t lists every one, whatever its type.
 func (c *Client) Referrers(ctx context.Context, d name.Digest, t types.MediaType) ([]v1.Descriptor, error) {
 	idx, err := remote.Referrers(d, c.opts(ctx)...)
 	if err != nil {
@@ -386,9 +387,16 @@ func (c *Client) Referrers(ctx context.Context, d name.Digest, t types.MediaType
 	return out, nil
 }
 
+var referrerTag = regexp.MustCompile(`^sha256-[0-9a-f]{64}(\.[a-z]+)?$`)
+
+// IsReferrerTag reports whether t is a tag that carries what refers to a manifest, named by that
+// manifest's digest: a referrers fallback index's (sha256-<hex>), which a registry without the
+// referrers API lists among a repository's own, or an older cosign's (sha256-<hex>.sig).
+func IsReferrerTag(t string) bool { return referrerTag.MatchString(t) }
+
 // mayRefer reports whether a referrer listed as m may be one of artifact type t (Referrers).
 func mayRefer(m v1.Descriptor, t types.MediaType) bool {
-	return m.ArtifactType == string(t) || m.ArtifactType == string(EmptyMediaType) || m.ArtifactType == ""
+	return t == "" || m.ArtifactType == string(t) || m.ArtifactType == string(EmptyMediaType) || m.ArtifactType == ""
 }
 
 // ErrNotArtifact marks a reference that exists but holds something other than the artifact type
@@ -467,11 +475,7 @@ func (c *Client) Copy(ctx context.Context, src name.Reference, dst name.Referenc
 		if err != nil {
 			return fmt.Errorf("read %s: %w", src, err)
 		}
-		err = remote.WriteIndex(dst, idx, c.opts(ctx)...)
-		if err != nil {
-			return fmt.Errorf("push %s: %w", dst, err)
-		}
-		return nil
+		return c.WriteIndex(ctx, dst, idx)
 	}
 	img, err := d.Image()
 	if err != nil {
@@ -588,7 +592,35 @@ func platformEntries(idx v1.ImageIndex) ([]PlatformEntry, error) {
 }
 
 // WriteIndex pushes an index, with every image it names, under a tag or untagged under its digest.
+// Its first image goes up alone, before the others at once: ghcr makes a package at the first manifest
+// pushed to it, and refuses (DENIED) one that arrives while it does.
 func (c *Client) WriteIndex(ctx context.Context, ref name.Reference, idx v1.ImageIndex) error {
+	im, err := idx.IndexManifest()
+	if err != nil {
+		return fmt.Errorf("push %s: %w", ref, err)
+	}
+	if len(im.Manifests) > 0 {
+		first := im.Manifests[0]
+		at := ref.Context().Digest(first.Digest.String())
+		switch {
+		case first.MediaType.IsIndex():
+			child, err := idx.ImageIndex(first.Digest)
+			if err != nil {
+				return fmt.Errorf("push %s: %w", at, err)
+			}
+			if err := c.WriteIndex(ctx, at, child); err != nil {
+				return err
+			}
+		case first.MediaType.IsImage():
+			child, err := idx.Image(first.Digest)
+			if err != nil {
+				return fmt.Errorf("push %s: %w", at, err)
+			}
+			if err := c.WriteImage(ctx, at, child); err != nil {
+				return err
+			}
+		}
+	}
 	if err := remote.WriteIndex(ref, idx, c.opts(ctx)...); err != nil {
 		return fmt.Errorf("push %s: %w", ref, err)
 	}

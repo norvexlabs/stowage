@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -121,7 +120,9 @@ func (p *Publisher) currentDisks(ctx context.Context, channel string) (diskSet, 
 	return diskSet{release: r.Release, disks: r.Disks, stowage: r.Stowage}, nil
 }
 
-// writeDisks records set as the channel's disk set: pushed by digest, signed, then tagged.
+// writeDisks records set as the channel's disk set: pushed by digest, signed, then tagged. The
+// record the tag was on is marked held first: the next ship publishing disks deletes it
+// (sweepDiskRecords), so an installer reading it meanwhile still finds its signatures.
 func (p *Publisher) writeDisks(ctx context.Context, channel string, set diskSet) error {
 	data, err := json.Marshal(release.DiskSet{Channel: channel, Release: set.release, Stowage: set.stowage, Disks: set.disks})
 	if err != nil {
@@ -142,11 +143,52 @@ func (p *Publisher) writeDisks(ctx context.Context, channel string, set diskSet)
 	if err != nil {
 		return err
 	}
+	old, err := p.Registry.Head(ctx, t)
+	if err != nil {
+		return err
+	}
+	if old != nil && old.Digest.String() != d.DigestStr() {
+		if err := p.markHeld(ctx, repo, old.Digest); err != nil {
+			return err
+		}
+	}
 	if err := p.Registry.Retag(ctx, d, t); err != nil {
 		return err
 	}
 	p.logf("channel %s: its VMs boot %s's disks", channel, set.release)
 	return nil
+}
+
+// sweepDiskRecords deletes, with their signatures, the disk set records earlier ships replaced:
+// those marked held that no channel's tag is on.
+func (p *Publisher) sweepDiskRecords(ctx context.Context) error {
+	repo, err := p.Registry.Repo(p.diskRepo())
+	if err != nil {
+		return err
+	}
+	tags, err := p.Registry.Tags(ctx, repo)
+	if err != nil {
+		return err
+	}
+	records := map[string]bool{}
+	for _, t := range tags {
+		if !strings.HasPrefix(t, heldPrefix) {
+			continue
+		}
+		ref, err := p.Registry.Tag(p.diskRepo(), t)
+		if err != nil {
+			return err
+		}
+		a, _, err := p.Registry.GetArtifact(ctx, ref, release.DiskSetMediaType)
+		if errors.Is(err, registry.ErrNotArtifact) {
+			continue // a disk: a prune's to judge
+		}
+		if err != nil {
+			return err
+		}
+		records[t] = a != nil
+	}
+	return p.sweepRepo(ctx, p.diskRepo(), records)
 }
 
 // keptDisks are the digests of every channel's disk set, which no cleanup or prune removes.
@@ -526,7 +568,7 @@ func (p *Publisher) heldContent(ctx context.Context, repo name.Repository, tags 
 		d := tags[t]
 		switch {
 		case except[d]:
-		case fallbackTag.MatchString(t):
+		case registry.IsReferrerTag(t):
 			held[d] = true
 		case strings.HasPrefix(t, heldPrefix):
 			if err := walk(d); err != nil {
@@ -541,10 +583,6 @@ func (p *Publisher) heldContent(ctx context.Context, repo name.Repository, tags 
 	}
 	return held, nil
 }
-
-// fallbackTag is a referrers fallback index's tag (the OCI distribution spec's): its subject's
-// digest, sha256-<hex>.
-var fallbackTag = regexp.MustCompile(`^sha256-[0-9a-f]{64}$`)
 
 // heldPrefix starts the tag that marks content whose tag was retired while another tag held it:
 // held-<the digest's first 12 hex digits>. The registry is the record, so a run stopped part way
@@ -830,6 +868,7 @@ func (p *Publisher) cleanDisks(ctx context.Context, channel string, rel *Ref, re
 		p.logf("the channel %s does not point at %s: its disk set stays as it is", channel, rel.Manifest.Tag)
 		return nil
 	}
+	swept := p.sweepDiskRecords(ctx) // told once the channel's disks are settled
 	set := diskSet{release: rel.Manifest.Tag, disks: rel.Manifest.Artifacts.Disks, stowage: rel.Manifest.StowageVersion}
 	if err := p.writeDisks(ctx, channel, set); err != nil {
 		return err
@@ -852,5 +891,5 @@ func (p *Publisher) cleanDisks(ctx context.Context, channel string, rel *Ref, re
 			}
 		}
 	}
-	return p.pruneDiskSets(ctx, channel, rel, replaced)
+	return errors.Join(p.pruneDiskSets(ctx, channel, rel, replaced), swept)
 }

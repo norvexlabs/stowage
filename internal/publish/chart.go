@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+
 	"github.com/norvexlabs/stowage/internal/helm"
 	"github.com/norvexlabs/stowage/internal/providers"
 	"github.com/norvexlabs/stowage/internal/registry"
@@ -205,14 +207,20 @@ func (p *Publisher) sweepCharts(ctx context.Context, channel string) {
 		if named[v] {
 			continue
 		}
+		var was *v1.Descriptor
 		t, err := p.Registry.Tag(repo.Name(), v)
 		if err == nil {
-			err = p.Registry.DeleteTag(ctx, t)
+			was, err = p.headFloating(ctx, t)
+		}
+		if err == nil {
+			err = p.untag(ctx, t)
 		}
 		if err != nil {
 			p.logf("warning: %s:%s names no release and is left (the next ship or prune retries): %v", repo.Name(), v, err)
 			continue
 		}
-		p.logf("chart: %s:%s names no release: removed", repo.Name(), v)
+		if was != nil { // a tag retired by an earlier sweep is already told
+			p.logf("chart: %s:%s names no release: removed", repo.Name(), v)
+		}
 	}
 }

@@ -471,10 +471,22 @@ func TestLatestDiskFollowsTheDiskSet(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	first := e.mustShip("stable", 1)
+	record := e.digest("notes-disk", "set-stable")
 	e.bump("1.1.0")
 	second := e.mustShip("stable", 1)
 	eq(t, "latest-qcow2", e.digest("notes-disk", "latest-qcow2"), second.Manifest.Artifacts.Disks["qcow2"])
 	eq(t, "the older set removed", e.digest("notes-disk", "1.0.0-qcow2"), "")
+	head := func(digest string) *v1.Descriptor {
+		t.Helper()
+		d, err := e.reg.Head(context.Background(), mustDigest(t, e, "notes-disk", digest))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	if head(record) == nil {
+		t.Fatal("the record just replaced is gone: an installer may be reading it")
+	}
 	p, _ := e.publisher()
 	ctx := context.Background()
 	if err := p.Yank(ctx, "stable", "1.1.0", 1, "bad"); err != nil {
@@ -496,6 +508,29 @@ func TestLatestDiskFollowsTheDiskSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, "latest-qcow2 back on the set", e.digest("notes-disk", "latest-qcow2"), second.Manifest.Artifacts.Disks["qcow2"])
+	// The next disks delete the record replaced before them, keep the one they replace, and leave
+	// a disk an earlier run marked to a prune.
+	replaced := e.digest("notes-disk", "set-stable")
+	disk, err := e.reg.PutManifest(ctx, tag.Context(), registry.Manifest{ArtifactType: release.DiskArtifactType,
+		Config: registry.Blob{MediaType: registry.EmptyMediaType, Data: []byte("{}")},
+		Layers: []registry.Blob{{MediaType: release.DiskMediaType("qcow2"), Data: []byte("a disk no tag is on")}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.markHeld(ctx, tag.Context(), disk); err != nil {
+		t.Fatal(err)
+	}
+	e.bump("1.2.0")
+	e.mustShip("stable", 1)
+	if head(record) != nil {
+		t.Errorf("the record %s replaced two disk sets ago is left", record)
+	}
+	if head(replaced) == nil {
+		t.Error("the record just replaced is gone")
+	}
+	if head(disk.String()) == nil {
+		t.Error("a marked disk went with the records")
+	}
 }
 
 // On a registry that deletes no tag alone, a dropped format's latest tag is retired: it reads as

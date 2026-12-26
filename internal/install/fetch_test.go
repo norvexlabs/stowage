@@ -59,6 +59,7 @@ type pubEnv struct {
 	down    atomic.Bool // signatures cannot be read
 	// downFor: the signatures of this one digest (sha256-<hex>) cannot be read
 	downFor atomic.Pointer[string]
+	onGet   func(path string) // told each path before it is served
 }
 
 func published(t *testing.T, pull spec.Provider, bake *payload.Account) *pubEnv {
@@ -76,6 +77,9 @@ func publishedWith(t *testing.T, pull spec.Provider, bake *payload.Account, keys
 		p.auth = append(p.auth, r.Header.Get("Authorization"))
 		p.paths = append(p.paths, r.Method+" "+r.URL.Path)
 		p.mu.Unlock()
+		if p.onGet != nil {
+			p.onGet(r.URL.Path)
+		}
 		if d := p.downFor.Load(); (d != nil && strings.HasSuffix(r.URL.Path, "/manifests/"+*d)) || (p.down.Load() && strings.Contains(r.URL.Path, "/manifests/sha256-")) {
 			http.Error(w, "denied", http.StatusForbidden)
 			return
@@ -324,6 +328,21 @@ func (p *pubEnv) putRelease(tag string, m *release.Manifest) {
 		t.Fatal(err)
 	}
 	if _, err := c.PutArtifact(context.Background(), ref, registry.Artifact{Type: release.MediaType, Data: data, Annotations: m.Annotations()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// putNeedy puts under tag a release needing a feature this build lacks.
+func (p *pubEnv) putNeedy(tag string) {
+	t := p.t
+	t.Helper()
+	c := registry.New(authn.NewMultiKeychain())
+	ref, err := c.Tag(p.prefix+"/notes-release", tag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.PutArtifact(context.Background(), ref, registry.Artifact{Type: release.MediaType,
+		Data: []byte(`{"schemaVersion": 2, "needs": ["a-later-feature"], "stowage_version": "9.1.0"}`)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1186,11 +1205,7 @@ func TestUpgradeVersionRefusesAReleaseNeedingAFeatureItLacks(t *testing.T) {
 func TestAPlainUpgradeFailsOnARevisionNeedingAFeatureItLacks(t *testing.T) {
 	t.Parallel()
 	p := published(t, spec.Provider{Name: "none"}, nil)
-	ref, _ := registry.New(authn.NewMultiKeychain()).Tag(p.prefix+"/notes-release", "1.0.0-2")
-	if _, err := registry.New(authn.NewMultiKeychain()).PutArtifact(context.Background(), ref, registry.Artifact{Type: release.MediaType,
-		Data: []byte(`{"schemaVersion": 2, "needs": ["a-later-feature"], "stowage_version": "9.1.0"}`)}); err != nil {
-		t.Fatal(err)
-	}
+	p.putNeedy("1.0.0-2")
 	in := p.installer(nil)
 	in.R = p.r
 	done, err := in.UpgradeRevision(context.Background(), nil)
@@ -1218,11 +1233,7 @@ func TestAnInstallersOwnManifestNeedingAFeatureFails(t *testing.T) {
 func TestAReleaseNeedingAFeatureFailsTheChannelsRead(t *testing.T) {
 	t.Parallel()
 	p := published(t, spec.Provider{Name: "none"}, nil)
-	ref, _ := registry.New(authn.NewMultiKeychain()).Tag(p.prefix+"/notes-release", "1.0.0-2")
-	if _, err := registry.New(authn.NewMultiKeychain()).PutArtifact(context.Background(), ref, registry.Artifact{Type: release.MediaType,
-		Data: []byte(`{"schemaVersion": 2, "needs": ["a-later-feature"], "stowage_version": "9.1.0"}`)}); err != nil {
-		t.Fatal(err)
-	}
+	p.putNeedy("1.0.0-2")
 	read, err := readChannel(context.Background(), registry.New(authn.NewMultiKeychain()), p.prefix, "notes", "stable")
 	if err == nil {
 		err = read.failed()

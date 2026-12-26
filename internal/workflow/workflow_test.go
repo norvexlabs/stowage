@@ -84,11 +84,13 @@ type ghJob struct {
 	Uses        string
 	Environment string
 	Permissions map[string]string
+	Concurrency map[string]any
 	Steps       []step
 }
 
 type file struct {
 	On          map[string]any
+	Concurrency map[string]any
 	Permissions map[string]string
 	Jobs        map[string]ghJob
 }
@@ -100,6 +102,20 @@ func parse(t *testing.T, raw []byte) file {
 		t.Fatalf("%v\n%s", err, raw)
 	}
 	return f
+}
+
+// A release published while another's jobs run changes what theirs find in the registry: one runs at a
+// time, whole. A yank waits for no build.
+func TestOneReleaseRunsAtATime(t *testing.T) {
+	t.Parallel()
+	files, err := Generate(project(t, nil), options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := parse(t, files["release.yml"]).Concurrency
+	if c["group"] != "${{ inputs.action == 'yank' && format('stowage-yank-notes-{0}', github.run_id) || 'stowage-release-notes' }}" || c["cancel-in-progress"] != false || c["queue"] != "max" {
+		t.Errorf("%v", c)
+	}
 }
 
 // The rights of each job are the design: one that builds or reads built content only reads, one that
@@ -119,6 +135,10 @@ func TestTheJobsThatWriteRunNoProjectCode(t *testing.T) {
 		writes := false
 		for _, v := range j.Permissions {
 			writes = writes || v == "write"
+		}
+		// One writes at a time, and GitHub cancels none that waits.
+		if c := j.Concurrency; writes && (c["group"] != "stowage-publish-notes" || c["cancel-in-progress"] != false || c["queue"] != "max") {
+			t.Errorf("%s: concurrency %v", id, c)
 		}
 		if writes != slices.Contains(writers, id) || writes != (j.Environment == "release") {
 			t.Errorf("%s: permissions %v in the environment %q", id, j.Permissions, j.Environment)
@@ -282,7 +302,10 @@ func TestRefusals(t *testing.T) {
 		"pull by file":   {with([]string{"registry", "pull"}, map[string]any{"provider": "docker-config"}), nil, "neither none nor token"},
 		"another delete": {with([]string{"registry", "delete"}, map[string]any{"provider": "github", "token_env": "PAT"}), nil, "one token, its own"},
 		"command scheme": {with([]string{"version", "scheme"}, map[string]any{"provider": "command", "cmd": []string{"./s"}}), nil, "use a built-in scheme"},
-		"ghcr deletes":   {with([]string{"registry", "delete"}, map[string]any{"provider": "oci"}), nil, "delete: { provider: github }"},
+		"ghcr deletes": {func(root string) { // a project with no disk too: a yank deletes
+			set(t, root, []string{"shapes", "kairos"}, nil)
+			set(t, root, []string{"registry", "delete"}, map[string]any{"provider": "oci"})
+		}, nil, "delete: { provider: github }"},
 		"since":          {nil, func(o *Options) { o.Since = "yesterday" }, "is not a day"},
 		"spec path":      {nil, func(o *Options) { o.Spec = "a b.yaml" }, `path "a b.yaml"`},
 		"directory":      {nil, func(o *Options) { o.Dir = "a b" }, `path "a b"`},

@@ -371,6 +371,36 @@ func TestUnnamedChartVersionsAreSwept(t *testing.T) {
 	eq(t, "an immutable channel is not swept", e.digest("charts/notes-stable", "0.9.0"), stable.Manifest.Artifacts.Chart.Digest)
 }
 
+// On a registry that deletes no tag alone, a replaced build's chart goes by digest, and a version
+// naming a chart a release still holds is retired, once.
+func TestUnnamedChartVersionsAreSweptWhereNoTagDeletes(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.refuseTagDelete = true
+	first := e.mustShip("beta", 1)
+	old := first.Manifest.Artifacts.Chart
+	e.changeWeb()
+	second := e.mustShip("beta", 1)
+	repo := e.host + "/acme/notes/charts/notes-beta"
+	d, _ := e.reg.Digest(repo, old.Digest)
+	if h, err := e.reg.Head(context.Background(), d); err != nil || h != nil {
+		t.Fatalf("the replaced build's chart %s is left: %v %v\n%s", old.Version, h, err, e.log)
+	}
+	kept := second.Manifest.Artifacts.Chart
+	e.tagChartAs("beta", kept.Digest, "0.9.0")
+	for _, v := range []string{"1.1.0", "1.2.0"} {
+		e.bump(v)
+		e.mustShip("beta", 1)
+	}
+	r, _ := registry.RetiredDigest()
+	eq(t, "a version sharing a named chart is retired", e.digest("charts/notes-beta", "0.9.0"), r.String())
+	eq(t, "told once", strings.Count(e.log.String(), "notes-beta:0.9.0 names no release: removed"), 1)
+	eq(t, "the named chart kept", e.digest("charts/notes-beta", kept.Version), kept.Digest)
+	if strings.Contains(e.log.String(), "is left (the next ship") {
+		t.Errorf("a warning:\n%s", e.log)
+	}
+}
+
 // The chart of the release the channel pointer holds is kept even when its tag was rewritten
 // since (a rebuild stopped before the pointer moved): the pointer still offers it.
 func TestThePointersChartIsNeverSwept(t *testing.T) {

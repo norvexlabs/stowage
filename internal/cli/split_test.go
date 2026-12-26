@@ -100,7 +100,8 @@ func TestBuildInspectShipFrom(t *testing.T) {
 func TestWorkflowCommand(t *testing.T) {
 	t.Parallel()
 	root := registryProject(t)
-	testutil.SetYAML(t, root, "stowage.yaml", []string{"registry", "prefix"}, "ghcr.io/acme/notes")
+	testutil.SetYAML(t, root, "stowage.yaml", []string{"registry"}, map[string]any{"prefix": "ghcr.io/acme/notes", "pull": map[string]any{"provider": "none"},
+		"push": map[string]any{"provider": "token", "user": "publisher", "token_env": "NOTES_PUSH_TOKEN"}, "delete": map[string]any{"provider": "github"}})
 	testutil.SetYAML(t, root, "stowage.yaml", []string{"shapes", "kairos"}, nil)
 	testutil.Edit(t, root, "stowage.yaml", "\nimages:", `
 signing: [{ provider: cosign-keyless, issuer: https://token.actions.githubusercontent.com, repository: acme/hello, repository_id: 101, owner_id: 7, workflow: release.yml, tag: "v{v}" }]
