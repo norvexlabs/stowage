@@ -112,19 +112,26 @@ func (s *KeySigner) SignAs(t testing.TB, d, subject name.Digest, opts ...remote.
 			"signatures":  []any{map[string]string{"sig": base64.StdEncoding.EncodeToString(sig)}},
 		},
 	})
-	var ann map[string]string
-	if !s.NoAnnotations {
-		created := s.Created
-		if created.IsZero() {
-			created = time.Now()
-		}
-		ann = map[string]string{
-			"org.opencontainers.image.created":  created.UTC().Format(time.RFC3339),
-			"dev.sigstore.bundle.content":       "dsse-envelope",
-			"dev.sigstore.bundle.predicateType": s.Predicate,
-		}
+	if s.NoAnnotations {
+		PushReferrer(t, d, "application/vnd.dev.sigstore.bundle.v0.3+json", b, opts...)
+		return
 	}
-	pushReferrer(t, d, "application/vnd.dev.sigstore.bundle.v0.3+json", "application/vnd.dev.sigstore.bundle.v0.3+json", b, ann, opts...)
+	created := s.Created
+	if created.IsZero() {
+		created = time.Now()
+	}
+	PushBundle(t, d, b, s.Predicate, created, opts...)
+}
+
+// PushBundle pushes the sigstore bundle b, signing a statement of predicate, as a referrer of d with
+// cosign v3's annotations.
+func PushBundle(t testing.TB, d name.Digest, b []byte, predicate string, created time.Time, opts ...remote.Option) {
+	t.Helper()
+	pushReferrer(t, d, "application/vnd.dev.sigstore.bundle.v0.3+json", "application/vnd.dev.sigstore.bundle.v0.3+json", b, map[string]string{
+		"org.opencontainers.image.created":  created.UTC().Format(time.RFC3339),
+		"dev.sigstore.bundle.content":       "dsse-envelope",
+		"dev.sigstore.bundle.predicateType": predicate,
+	}, opts...)
 }
 
 // PushReferrer pushes an artifact of type mt holding data, as a referrer of d.

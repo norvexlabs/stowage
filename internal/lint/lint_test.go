@@ -3628,11 +3628,18 @@ func TestAReleaseKeysCurve(t *testing.T) {
 		{[]string{"P-256"}, "warning: signing.public_keys[0]: keys/k0.pub " + p256 + "add a P-384 key beside it, in signing.keys and signing.public_keys, so both sign", ""},
 		{[]string{"P-384", "P-256"}, "warning: signing.public_keys[1]: keys/k1.pub " + p256 + "sign with the stronger key listed beside it too (signing.keys)", ""},
 		{[]string{"P-256", "P-521"}, "warning: signing.public_keys[0]: keys/k0.pub " + p256 + "sign with the stronger key listed beside it too (signing.keys)", ""},
+		{[]string{"P-256", "workflow"}, "warning: signing.public_keys[0]: keys/k0.pub " + p256 + "the release workflow (cosign-keyless) signs beside it, then drop this one from both", ""},
 		{[]string{"ed25519"}, "", "signing.public_keys[0]: keys/k0.pub is not an ECDSA key on P-384, P-521 or P-256"},
 	} {
 		root := testutil.CopyExample(t, "full")
 		var names []string
 		for i, k := range c.keys {
+			if k == "workflow" {
+				testutil.Edit(t, root, specFile, "signing:\n", `signing:
+  - { provider: cosign-keyless, issuer: https://token.actions.githubusercontent.com, repository: acme/hello, repository_id: 101, owner_id: 7, workflow: release.yml, tag: "v{v}" }
+`)
+				continue
+			}
 			n := fmt.Sprintf("keys/k%d.pub", i)
 			testutil.Write(t, root, n, pubPEM(t, k))
 			names = append(names, n)

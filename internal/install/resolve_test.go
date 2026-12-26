@@ -15,6 +15,7 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 
+	"github.com/norvexlabs/stowage/internal/identity"
 	"github.com/norvexlabs/stowage/internal/registry"
 	"github.com/norvexlabs/stowage/internal/release"
 	"github.com/norvexlabs/stowage/internal/testutil"
@@ -33,6 +34,16 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1aSGRYSsm00m0plxNItsWX1hVGrU
 	}
 	if _, err := KeyID([]byte("not a key")); err == nil {
 		t.Error("not a key: no error")
+	}
+	id, err := identity.New(identity.Identity{Issuer: identity.GitHubIssuer, Repository: "acme/hello", RepositoryID: 101, OwnerID: 7, Workflow: "release.yml", Tag: "v{v}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := KeyID(id.Encode()); err != nil || got != "https://github.com/acme/hello/.github/workflows/release.yml@refs/tags/v{v}" {
+		t.Errorf("a workflow: %q %v", got, err)
+	}
+	if _, err := KeyID([]byte(`{"kind":"other"}`)); err == nil {
+		t.Error("an identity of another kind: no error")
 	}
 }
 
@@ -77,10 +88,10 @@ func TestSignerTriesEveryKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := signer(context.Background(), brokenReferrer{c}, d, keys); err != nil || got != want {
+	if got, err := signer(context.Background(), brokenReferrer{c}, d, &release.Manifest{ProjectVersion: "1.0.0", Revision: 1}, keys); err != nil || got != want {
 		t.Errorf("got %q %v, want %s", got, err, want)
 	}
-	if got, err := signer(context.Background(), brokenReferrer{c}, d, map[string][]byte{"a.pub": other.PEM}); !errors.Is(err, errBrokenRead) || got != "" {
+	if got, err := signer(context.Background(), brokenReferrer{c}, d, &release.Manifest{ProjectVersion: "1.0.0", Revision: 1}, map[string][]byte{"a.pub": other.PEM}); !errors.Is(err, errBrokenRead) || got != "" {
 		t.Errorf("no key verifying: got %q %v", got, err)
 	}
 }

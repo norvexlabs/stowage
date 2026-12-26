@@ -374,7 +374,7 @@ func (p *Publisher) writeRelease(ctx context.Context, tag string, m *release.Man
 	if err != nil {
 		return v1.Hash{}, err
 	}
-	if err := p.ensureSigned(ctx, d); err != nil {
+	if err := p.ensureReleaseSigned(ctx, d, m); err != nil {
 		return v1.Hash{}, err
 	}
 	if err := p.Registry.Retag(ctx, d, t); err != nil {
@@ -534,15 +534,16 @@ func (p *Publisher) letThrough(ctx context.Context, tag string, targets []sbom.T
 // signed reports whether the project signs its releases.
 func (p *Publisher) signed() bool { return p.Project.Spec.Signs() }
 
-// verify is p.Signer.Verify, its nil answer kept for the running ship (trusted).
-func (p *Publisher) verify(ctx context.Context, d name.Digest) error {
+// verifyOnce is check, the check of d's signature, its nil answer kept for the running ship
+// (trusted).
+func (p *Publisher) verifyOnce(d name.Digest, check func() error) error {
 	p.trusted.Lock()
 	ok := p.trusted.signed[d.String()]
 	p.trusted.Unlock()
 	if ok {
 		return nil
 	}
-	if err := p.Signer.Verify(ctx, d); err != nil {
+	if err := check(); err != nil {
 		return err
 	}
 	p.trusted.Lock()
@@ -579,6 +580,19 @@ func (p *Publisher) attestation(ctx context.Context, d name.Digest) ([]byte, err
 // record) carries a signature every install trusts, after a run that failed between two keys
 // too, and an artifact signed before a key was added gets that key's.
 func (p *Publisher) ensureSigned(ctx context.Context, d name.Digest) error {
+	return p.ensureEach(ctx, d, func() ([]int, error) { return p.Signer.SignedByEach(ctx, d) })
+}
+
+// ensureReleaseSigned is ensureSigned of d, m's manifest: a workflow's signature made from another
+// tag, which installs do not take, counts as none.
+func (p *Publisher) ensureReleaseSigned(ctx context.Context, d name.Digest, m *release.Manifest) error {
+	return p.ensureEach(ctx, d, func() ([]int, error) {
+		return p.Signer.ReleaseSignedByEach(ctx, d, m.ProjectVersion, m.Revision)
+	})
+}
+
+// ensureEach is ensureSigned, lacking being the signing keys whose signature d has not.
+func (p *Publisher) ensureEach(ctx context.Context, d name.Digest, lackingKeys func() ([]int, error)) error {
 	if !p.signed() {
 		return nil
 	}
@@ -588,7 +602,7 @@ func (p *Publisher) ensureSigned(ctx context.Context, d name.Digest) error {
 	if p.eachDone("sign " + d.String()) {
 		return nil
 	}
-	lacking, err := p.Signer.SignedByEach(ctx, d)
+	lacking, err := lackingKeys()
 	if err != nil {
 		return err
 	}
@@ -596,7 +610,7 @@ func (p *Publisher) ensureSigned(ctx context.Context, d name.Digest) error {
 		if err := p.Signer.Sign(ctx, d, lacking); err != nil {
 			return fmt.Errorf("sign %s: %w", d, err)
 		}
-		if waited, err := p.readBack(ctx, func() error { return p.signedByEach(ctx, d) }); err != nil {
+		if waited, err := p.readBack(ctx, func() error { return signedByEach(d, lackingKeys) }); err != nil {
 			if errors.Is(err, ErrUnsigned) {
 				return fmt.Errorf("signed %s, and the registry still serves no signature by each signing key%s: the registry may not serve it yet (run the ship again): %w", d, after(waited), err)
 			}
@@ -610,8 +624,8 @@ func (p *Publisher) ensureSigned(ctx context.Context, d name.Digest) error {
 
 // signedByEach is nil when d is signed by each signing key, an error wrapping ErrUnsigned when one
 // lacks its signature.
-func (p *Publisher) signedByEach(ctx context.Context, d name.Digest) error {
-	lacking, err := p.Signer.SignedByEach(ctx, d)
+func signedByEach(d name.Digest, lackingKeys func() ([]int, error)) error {
+	lacking, err := lackingKeys()
 	if err == nil && len(lacking) > 0 {
 		err = fmt.Errorf("%s: %d of the signing keys: %w", d, len(lacking), ErrUnsigned)
 	}
@@ -899,6 +913,11 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 	tag, err := p.releaseTag(o.Version, o.Channel, o.Revision)
 	if err != nil {
 		return nil, err
+	}
+	if p.signed() {
+		if err := p.Signer.Releases(ctx, o.Version, o.Revision); err != nil {
+			return nil, err
+		}
 	}
 	p.step("plan")
 	g, err := p.Graph(o.Version, o.Revision, o.Channel)
@@ -1273,7 +1292,7 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 			return nil, err
 		}
 		// A signature lost since (deleted from the registry) is made again.
-		if err := p.ensureSigned(ctx, d); err != nil {
+		if err := p.ensureReleaseSigned(ctx, d, existing.Manifest); err != nil {
 			return nil, err
 		}
 	}
@@ -1796,7 +1815,7 @@ func (p *Publisher) verifyRelease(ctx context.Context, rel *Ref, tag string) err
 	var problems []string
 	// A missing signature is a problem of the release; a failure to check aborts, so a registry or
 	// key store outage never reads as an incomplete release (and never moves a pointer back).
-	checkSig := func(repo, digest string) error {
+	signed := func(repo, digest string, verify func(d name.Digest) error) error {
 		if !p.signed() {
 			return nil
 		}
@@ -1807,14 +1826,20 @@ func (p *Publisher) verifyRelease(ctx context.Context, rel *Ref, tag string) err
 		if err != nil {
 			return err
 		}
-		if err := p.verify(ctx, d); errors.Is(err, ErrUnsigned) {
+		if err := p.verifyOnce(d, func() error { return verify(d) }); errors.Is(err, ErrUnsigned) {
 			problems = append(problems, err.Error())
 		} else if err != nil {
 			return err
 		}
 		return nil
 	}
-	if err := checkSig(p.releaseRepo(), rel.Digest.String()); err != nil {
+	checkSig := func(repo, digest string) error {
+		return signed(repo, digest, func(d name.Digest) error { return p.Signer.Verify(ctx, d) })
+	}
+	// The manifest as an install takes it: a workflow's signature, from the release's own tag.
+	if err := signed(p.releaseRepo(), rel.Digest.String(), func(d name.Digest) error {
+		return p.Signer.VerifyRelease(ctx, d, rel.Manifest.ProjectVersion, rel.Manifest.Revision)
+	}); err != nil {
 		return err
 	}
 	t, err := p.Registry.Tag(p.releaseRepo(), tag)
@@ -2128,6 +2153,11 @@ func (p *Publisher) Yank(ctx context.Context, channel, v string, revision int, r
 		return fmt.Errorf("%s %s is not published on %s", p.Project.Spec.Name, tag, channel)
 	}
 	if r.Manifest.Yanked == nil {
+		if p.signed() && p.Signer != nil {
+			if err := p.Signer.Releases(ctx, r.Manifest.ProjectVersion, r.Manifest.Revision); err != nil {
+				return err
+			}
+		}
 		m := *r.Manifest
 		m.Yanked = &release.Yank{Reason: reason, Date: p.Now().UTC()}
 		d, err := p.writeRelease(ctx, m.Tag, &m, releaseRecords{r.AuditOverride, r.NodeInputs, r.Untracked})

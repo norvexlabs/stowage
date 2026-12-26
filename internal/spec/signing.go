@@ -12,6 +12,9 @@ import (
 // trusts a signature by any of them. Empty: the project does not sign.
 type Signing []Provider
 
+// CosignKeyless is the provider signing with a workflow's identity, no key kept anywhere.
+const CosignKeyless = "cosign-keyless"
+
 // UnmarshalYAML decodes the list, and refuses a provider written without one, naming the edit.
 func (s *Signing) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind == yaml.MappingNode {

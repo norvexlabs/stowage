@@ -14,7 +14,7 @@ RUN go version | awk '$3 != "go1.27.5" { print "the Caddy builder has " $3 ", no
 # code Caddy links by (a stripped binary is judged affected by every vulnerability of its modules);
 # its tags are kept, checked below.
 RUN XCADDY_GO_BUILD_FLAGS="-ldflags '-w' -trimpath -tags nobadger,nomysql,nopgx" GOOS=$TARGETOS GOARCH=$TARGETARCH xcaddy build v2.11.9 --with github.com/caddy-dns/cloudflare@v0.2.4 --with github.com/mholt/caddy-l4@v0.1.2 \
-      --replace golang.org/x/net=golang.org/x/net@v0.65.0 --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@v4.1.7 \
+      --replace golang.org/x/net=golang.org/x/net@v0.65.0 --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@v4.1.9 \
       --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.2 --replace github.com/go-chi/chi/v5=github.com/go-chi/chi/v5@v5.5.0 \
       --replace go.opentelemetry.io/otel/sdk/log=go.opentelemetry.io/otel/sdk/log@v1.47.0
 RUN go tool nm /usr/bin/caddy > /dev/null || { echo "caddy has no symbol table: govulncheck cannot judge it" >&2; exit 1; }; \

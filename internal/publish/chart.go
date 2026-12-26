@@ -59,6 +59,13 @@ func (p *Publisher) chartManifest(m *release.Manifest) (registry.Manifest, error
 			}
 			v.PublicKeys = append(v.PublicKeys, string(pem))
 		}
+		id, err := providers.SigningIdentity(s.Signing)
+		if err != nil {
+			return registry.Manifest{}, fmt.Errorf("signing: %w", err)
+		}
+		if id != nil {
+			v.PublicKeys = append(v.PublicKeys, string(id.Encode()))
+		}
 	}
 	cv := version.ChartVersion(m.ReleaseSeq)
 	archive, config, err := c.Package(cv, m.ProjectVersion, v)

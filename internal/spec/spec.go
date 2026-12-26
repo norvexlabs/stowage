@@ -1669,6 +1669,9 @@ func (s *Spec) RuntimeView() Spec {
 		if keys, ok := p.Config["public_keys"]; ok {
 			pub.Config = map[string]any{"public_keys": keys}
 		}
+		if p.Name == CosignKeyless {
+			pub.Config = p.Config // the identity installs trust, whole: it holds no secret
+		}
 		v.Signing = append(v.Signing, pub)
 	}
 	if k := s.Shapes.Kairos; k != nil {

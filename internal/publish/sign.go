@@ -24,6 +24,7 @@ import (
 
 	"github.com/sigstore/sigstore/pkg/cryptoutils"
 
+	"github.com/norvexlabs/stowage/internal/identity"
 	"github.com/norvexlabs/stowage/internal/registry"
 	"github.com/norvexlabs/stowage/internal/sbom"
 	"github.com/norvexlabs/stowage/internal/sigverify"
@@ -40,6 +41,14 @@ type Signer interface {
 	// wrapping ErrUnsigned when it carries none, and any other error when it could not tell (the
 	// registry, the key store or the signing tool failed).
 	Verify(ctx context.Context, d name.Digest) error
+	// ReleaseSignedByEach is SignedByEach of the release manifest d, as VerifyRelease reads it.
+	ReleaseSignedByEach(ctx context.Context, d name.Digest, v string, revision int) ([]int, error)
+	// VerifyRelease is Verify of the release manifest d of version v, revision revision: a
+	// workflow's signature counts from that release's own tag alone.
+	VerifyRelease(ctx context.Context, d name.Digest, v string, revision int) error
+	// Releases refuses to sign the release of version v, revision revision, when installs would
+	// not trust its manifest signed by this run. Checked before anything is written.
+	Releases(ctx context.Context, v string, revision int) error
 	// Attest attaches doc, d's SBOM (SPDX JSON), as an attestation by the signing keys at the
 	// indices keys (AttestedByEach's answer).
 	Attest(ctx context.Context, d name.Digest, doc []byte, keys []int) error
@@ -90,7 +99,8 @@ var (
 
 // CosignSigner signs with the cosign CLI (v3): a key-pair signature stored as an OCI referrer of
 // the signed digest, with no transparency log — the trust anchor is the public keys installs
-// carry. cosign reaches the registry with the credentials written to a private Docker config for
+// carry. With Workflow it signs with the run's identity too, in process, as one more signing key:
+// its index is after those of Keys. cosign reaches the registry with the credentials written to a private Docker config for
 // the duration of one call, never on its command line. Signatures are checked in-process, as
 // installs check them.
 type CosignSigner struct {
@@ -99,11 +109,15 @@ type CosignSigner struct {
 	// artifact, in order. None for a verify-only signer.
 	Keys       []string
 	PublicKeys []string // files; a signature by any of them verifies
-	Registry   name.Registry
-	Auth       authn.Authenticator
-	WorkDir    string             // holds the per-call Docker config; on disk, private to the user
-	Reader     sigverify.Registry // reads the signatures
-	verifier   *sigverify.Verifier
+	// Identity is the workflow installs trust, a signature by it verifying as one by a public key
+	// does; Workflow signs with it, nil for a verify-only signer or a project with keys alone.
+	Identity *identity.Identity
+	Workflow *Workflow
+	Registry name.Registry
+	Auth     authn.Authenticator
+	WorkDir  string             // holds the per-call Docker config; on disk, private to the user
+	Reader   sigverify.Registry // reads the signatures
+	verifier *sigverify.Verifier
 	// keyData holds each file key's content, read once, by the signer's first cosign call: each call
 	// gets a 0600 copy of its key in its own private directory (where its Docker config is, which a
 	// cosign run in a container is given too), removed when the call ends, so a file changed
@@ -137,8 +151,8 @@ func NewCosignSigner(s CosignSigner) (*CosignSigner, error) {
 	if len(s.Keys) > 0 && s.Registry.Scheme() == "http" && !registry.Loopback(hostname(s.Registry.RegistryStr())) {
 		return nil, fmt.Errorf("signing: cosign could fall back to plain HTTP for %s and send the registry credentials in clear; reach the registry by a DNS name over HTTPS", s.Registry.RegistryStr())
 	}
-	if len(s.PublicKeys) == 0 {
-		return nil, errors.New("signing: no public key to verify with")
+	if len(s.PublicKeys) == 0 && s.Identity == nil {
+		return nil, errors.New("signing: no public key and no workflow to verify with")
 	}
 	if s.Reader == nil {
 		return nil, errors.New("signing: no registry to read signatures from")
@@ -156,14 +170,28 @@ func NewCosignSigner(s CosignSigner) (*CosignSigner, error) {
 		}
 		s.trusted = append(s.trusted, der)
 	}
-	v, err := sigverify.New(pems)
-	if err != nil {
-		return nil, fmt.Errorf("signing.public_keys: %w", err)
+	if s.Identity != nil {
+		pems["the release workflow"] = s.Identity.Encode()
 	}
-	s.verifier = v
+	var err error
+	if s.verifier, err = s.verifierOf(pems); err != nil {
+		return nil, fmt.Errorf("signing: %w", err)
+	}
 	s.keyMu, s.mu = new(sync.Mutex), new(sync.Mutex)
 	return &s, nil
 }
+
+// verifierOf trusts the entries: a run signing with its workflow's identity checks it under the
+// Sigstore root it signs with, which may be later than the one this program carries.
+func (s *CosignSigner) verifierOf(entries map[string][]byte) (*sigverify.Verifier, error) {
+	if s.Workflow != nil {
+		return sigverify.NewWithRoot(entries, s.Workflow.Service.Root)
+	}
+	return sigverify.New(entries)
+}
+
+// signs reports whether the signer has a key or a workflow to sign with.
+func (s *CosignSigner) signs() bool { return len(s.Keys) > 0 || s.Workflow != nil }
 
 func hostname(hostport string) string {
 	if h, _, err := net.SplitHostPort(hostport); err == nil {
@@ -174,19 +202,25 @@ func hostname(hostport string) string {
 
 // Sign implements Signer.
 func (s *CosignSigner) Sign(ctx context.Context, d name.Digest, keys []int) error {
-	if len(s.Keys) == 0 {
-		return errors.New("signing: no private key (a read-only command cannot sign)")
+	if !s.signs() {
+		return errReadOnly
 	}
 	if _, err := s.ownVerifiers(ctx); err != nil {
 		return err
 	}
 	for _, i := range keys {
+		if i == len(s.Keys) {
+			if err := s.Workflow.Attest(ctx, d, sigverify.SignPredicate, []byte("{}")); err != nil {
+				return s.keyErr(i, err)
+			}
+			continue
+		}
 		args := []string{"--key", s.Keys[i], "--tlog-upload=false", "--use-signing-config=false", "--yes", d.String()}
 		if registry.Loopback(hostname(s.Registry.RegistryStr())) {
 			args = append([]string{"--allow-http-registry"}, args...)
 		}
 		if err := s.run(ctx, nil, true, "sign", args...); err != nil {
-			return s.keyErr(s.Keys[i], err)
+			return s.keyErr(i, err)
 		}
 	}
 	return nil
@@ -195,16 +229,26 @@ func (s *CosignSigner) Sign(ctx context.Context, d name.Digest, keys []int) erro
 // SignedByEach implements Signer. A key whose signature is not among the referrers read
 // (sigverify.ErrNotAllRead) lacks one: its new signature is the newest, which a read takes first.
 func (s *CosignSigner) SignedByEach(ctx context.Context, d name.Digest) ([]int, error) {
+	return s.lacking(ctx, func(v *sigverify.Verifier) error { return v.Verify(ctx, s.Reader, d) })
+}
+
+// ReleaseSignedByEach implements Signer.
+func (s *CosignSigner) ReleaseSignedByEach(ctx context.Context, d name.Digest, v string, revision int) ([]int, error) {
+	return s.lacking(ctx, func(k *sigverify.Verifier) error { return k.VerifyRelease(ctx, s.Reader, d, v, revision) })
+}
+
+// lacking are the indices of the signing keys verify finds no signature of.
+func (s *CosignSigner) lacking(ctx context.Context, verify func(*sigverify.Verifier) error) ([]int, error) {
 	own, err := s.ownVerifiers(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var lacking []int
 	for i, v := range own {
-		if err := v.Verify(ctx, s.Reader, d); errors.Is(err, ErrUnsigned) || errors.Is(err, sigverify.ErrNotAllRead) {
+		if err := verify(v); errors.Is(err, ErrUnsigned) || errors.Is(err, sigverify.ErrNotAllRead) {
 			lacking = append(lacking, i)
 		} else if err != nil {
-			return nil, s.keyErr(s.Keys[i], err)
+			return nil, s.keyErr(i, err)
 		}
 	}
 	return lacking, nil
@@ -228,13 +272,13 @@ func (s *CosignSigner) AttestedByEach(ctx context.Context, d name.Digest) ([]byt
 		case errors.Is(err, ErrNoAttestation) || errors.Is(err, sigverify.ErrNotAllRead):
 			lacking = append(lacking, i)
 		case err != nil:
-			return nil, nil, s.keyErr(s.Keys[i], err)
+			return nil, nil, s.keyErr(i, err)
 		case doc == nil:
 			doc = got
 		}
 	}
 	// A key public_keys lists and that signs no more may have attested it.
-	if doc == nil && len(s.trusted) > len(s.Keys) {
+	if doc == nil && s.listed() > len(own) {
 		got, err := s.verifier.Attestation(ctx, r, d, sbom.PredicateType)
 		switch {
 		case err == nil:
@@ -246,14 +290,25 @@ func (s *CosignSigner) AttestedByEach(ctx context.Context, d name.Digest) ([]byt
 	return doc, lacking, nil
 }
 
-// keyErr names the key a call failed with when there are several; a key file that could not be
-// read names itself.
-func (s *CosignSigner) keyErr(k string, err error) error {
+// listed is how many signers installs trust.
+func (s *CosignSigner) listed() int {
+	if s.Identity != nil {
+		return len(s.trusted) + 1
+	}
+	return len(s.trusted)
+}
+
+// keyErr names the signing key, by its index, a call failed with when there are several; a key
+// file that could not be read names itself.
+func (s *CosignSigner) keyErr(i int, err error) error {
+	if i == len(s.Keys) {
+		return fmt.Errorf("signing with the workflow's identity: %w", err)
+	}
 	var pe *fs.PathError
-	if len(s.Keys) < 2 || errors.As(err, &pe) {
+	if (len(s.Keys) < 2 && s.Workflow == nil) || errors.As(err, &pe) {
 		return err
 	}
-	return fmt.Errorf("signing key %s: %w", k, err)
+	return fmt.Errorf("signing key %s: %w", s.Keys[i], err)
 }
 
 // keyFiles is each file key's content, read by the first call that reads them all.
@@ -281,19 +336,19 @@ func (s *CosignSigner) keyFiles() (map[string][]byte, error) {
 // SigningKeys is the PEM public key of each private key, in the order of Keys, as cosign derives
 // it: what its signatures verify against, whatever form the key is given in. Kept once derived.
 func (s *CosignSigner) SigningKeys(ctx context.Context) ([][]byte, error) {
-	if len(s.Keys) == 0 {
-		return nil, errors.New("signing: no private key")
+	if !s.signs() {
+		return nil, errReadOnly
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pems != nil {
 		return s.pems, nil
 	}
-	var pems [][]byte
-	for _, k := range s.Keys {
+	pems := [][]byte{}
+	for i, k := range s.Keys {
 		var out bytes.Buffer
 		if err := s.run(ctx, &out, false, "public-key", "--key", k); err != nil {
-			return nil, s.keyErr(k, err)
+			return nil, s.keyErr(i, err)
 		}
 		pems = append(pems, out.Bytes())
 	}
@@ -308,10 +363,10 @@ func (s *CosignSigner) Unlisted(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	for i, k := range s.Keys {
+	for i := range s.Keys {
 		der, err := PublicKeyDER(pems[i])
 		if err != nil {
-			return 0, s.keyErr(k, fmt.Errorf("its public key: %w", err))
+			return 0, s.keyErr(i, fmt.Errorf("its public key: %w", err))
 		}
 		if !slices.ContainsFunc(s.trusted, func(t []byte) bool { return bytes.Equal(t, der) }) {
 			return i, nil
@@ -320,8 +375,8 @@ func (s *CosignSigner) Unlisted(ctx context.Context) (int, error) {
 	return -1, nil
 }
 
-// ownVerifiers is a verifier trusting each signing key alone, in the order of Keys: each key
-// must be one of PublicKeys, so what it signs is what installs trust.
+// ownVerifiers is a verifier trusting each signing key alone, in the order of Keys, then the
+// workflow's identity: each key must be one of PublicKeys, so what it signs is what installs trust.
 func (s *CosignSigner) ownVerifiers(ctx context.Context) ([]*sigverify.Verifier, error) {
 	i, err := s.Unlisted(ctx)
 	if err != nil {
@@ -339,7 +394,14 @@ func (s *CosignSigner) ownVerifiers(ctx context.Context) ([]*sigverify.Verifier,
 	for i, k := range s.Keys {
 		v, err := sigverify.New(map[string][]byte{k: s.pems[i]})
 		if err != nil {
-			return nil, s.keyErr(k, fmt.Errorf("its public key: %w", err))
+			return nil, s.keyErr(i, fmt.Errorf("its public key: %w", err))
+		}
+		own = append(own, v)
+	}
+	if s.Workflow != nil {
+		v, err := s.verifierOf(map[string][]byte{"the release workflow": s.Workflow.ID.Encode()})
+		if err != nil {
+			return nil, s.keyErr(len(s.Keys), err)
 		}
 		own = append(own, v)
 	}
@@ -365,15 +427,28 @@ func (s *CosignSigner) Verify(ctx context.Context, d name.Digest) error {
 	return s.verifier.Verify(ctx, s.Reader, d)
 }
 
+// VerifyRelease implements Signer, in-process.
+func (s *CosignSigner) VerifyRelease(ctx context.Context, d name.Digest, v string, revision int) error {
+	return s.verifier.VerifyRelease(ctx, s.Reader, d, v, revision)
+}
+
+// Releases implements Signer: a key signs any release, a workflow its tag's.
+func (s *CosignSigner) Releases(ctx context.Context, v string, revision int) error {
+	if s.Workflow == nil {
+		return nil
+	}
+	return s.Workflow.Releases(ctx, v, revision)
+}
+
 // Attest implements Signer: `cosign attest` by each key, the document in a private file of the
 // call's.
 func (s *CosignSigner) Attest(ctx context.Context, d name.Digest, doc []byte, keys []int) error {
-	return s.attest(ctx, d, doc, keys, sbom.CosignType, "sbom.spdx.json")
+	return s.attest(ctx, d, doc, keys, AttestationKind{"SBOM", sbom.PredicateType, sbom.CosignType, "sbom.spdx.json"})
 }
 
 // AttestAs implements Signer, as Attest.
 func (s *CosignSigner) AttestAs(ctx context.Context, d name.Digest, k AttestationKind, doc []byte, keys []int) error {
-	return s.attest(ctx, d, doc, keys, k.CosignType, k.File)
+	return s.attest(ctx, d, doc, keys, k)
 }
 
 // Newest implements Signer, in-process.
@@ -403,7 +478,7 @@ func (s *CosignSigner) NewestByEach(ctx context.Context, d name.Digest, k Attest
 		switch {
 		case errors.Is(err, ErrNoAttestation) || errors.Is(err, sigverify.ErrNotAllRead):
 		case err != nil:
-			return nil, s.keyErr(s.Keys[i], err)
+			return nil, s.keyErr(i, err)
 		default:
 			out[i] = got
 		}
@@ -411,11 +486,11 @@ func (s *CosignSigner) NewestByEach(ctx context.Context, d name.Digest, k Attest
 	return out, nil
 }
 
-// attest is `cosign attest --type typ` of doc on d by the keys at the indices keys, the document
-// in a private file of the call's, named file.
-func (s *CosignSigner) attest(ctx context.Context, d name.Digest, doc []byte, keys []int, typ, file string) error {
-	if len(s.Keys) == 0 {
-		return errors.New("signing: no private key (a read-only command cannot attest)")
+// attest is `cosign attest --type` of doc, of kind k, on d by the keys at the indices keys, the
+// document in a private file of the call's, and the workflow's own attestation when it is among them.
+func (s *CosignSigner) attest(ctx context.Context, d name.Digest, doc []byte, keys []int, kind AttestationKind) error {
+	if !s.signs() {
+		return errReadOnly
 	}
 	if err := os.MkdirAll(s.WorkDir, 0o700); err != nil {
 		return err
@@ -425,7 +500,7 @@ func (s *CosignSigner) attest(ctx context.Context, d name.Digest, doc []byte, ke
 		return err
 	}
 	defer os.RemoveAll(dir)
-	pred := filepath.Join(dir, file)
+	pred := filepath.Join(dir, kind.File)
 	if err := os.WriteFile(pred, doc, 0o600); err != nil {
 		return err
 	}
@@ -433,13 +508,18 @@ func (s *CosignSigner) attest(ctx context.Context, d name.Digest, doc []byte, ke
 		return err
 	}
 	for _, i := range keys {
-		k := s.Keys[i]
-		args := []string{"--key", k, "--type", typ, "--predicate", pred, "--tlog-upload=false", "--use-signing-config=false", "--yes", d.String()}
+		if i == len(s.Keys) {
+			if err := s.Workflow.Attest(ctx, d, kind.Predicate, doc); err != nil {
+				return s.keyErr(i, err)
+			}
+			continue
+		}
+		args := []string{"--key", s.Keys[i], "--type", kind.CosignType, "--predicate", pred, "--tlog-upload=false", "--use-signing-config=false", "--yes", d.String()}
 		if registry.Loopback(hostname(s.Registry.RegistryStr())) {
 			args = append([]string{"--allow-http-registry"}, args...)
 		}
 		if err := s.run(ctx, nil, true, "attest", args...); err != nil {
-			return s.keyErr(k, err)
+			return s.keyErr(i, err)
 		}
 	}
 	return nil

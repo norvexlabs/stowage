@@ -79,8 +79,9 @@ sh notes.sh
 - **Incremental, reproducible releases.** Every artifact has a content digest of exactly what
   can change it. `stowage ship` rebuilds only what changed, re-tags the rest, and re-running it
   publishes nothing new.
-- **Signed end to end.** With a cosign key, every artifact is signed by digest before its tag
-  moves. Installs carry your public keys and refuse an upgrade not signed by one of them.
+- **Signed end to end.** With a cosign key, or with your GitHub release workflow's identity and no
+  key at all, every artifact is signed by digest before its tag moves. Installs carry what they
+  trust and refuse an upgrade not signed by it.
 - **An installer operators can run.** A terminal form with inline validation and a review
   screen — or, for automation, flags, environment variables or an answers file, with no
   terminal at all. It generates the secrets, puts a TLS front in place (ACME, Cloudflare DNS,

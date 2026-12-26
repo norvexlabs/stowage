@@ -415,7 +415,8 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   the one channel holding such a release — a copy no `--key` signs counts nowhere, a signed one
   yanked counts, refused unless `--allow-yanked`, and named `(yanked there)` in the channels the
   refusal lists; yanked on each, the yank is the refusal; on several, refused, naming them): its latest revision
-  signed by a `--key` (`--revision N`: that revision alone), one not yanked before a yanked one —
+  signed by a `--key` (a public key's PEM file, or a release workflow's identity as a JSON file, see
+  [machine interface](machine-interface.md#stowage-resolve); `--revision N`: that revision alone), one not yanked before a yanked one —
   the release `upgrade --version` would take. `latest` as the version (with `--channel`, refused
   without one: `which channel is not told`) takes the version the channel's pointer names, its own
   signature checked by a `--key` (refused unsigned, and refused when the channel has no pointer:
@@ -474,7 +475,8 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   deploy tool running `resolve` and `fetch`), one name per line (`--json`: one object, [machine
   interface](machine-interface.md#stowage-capabilities)), so the program tests a name and never
   compares Stowage versions; a name is added with its feature and never removed while the
-  interface's `format` stays. `release-discovery`: `resolve` takes `latest` and `--after` and gives a release's
+  interface's `format` stays. `keyless-identity` (from 0.76.0): `--key` takes a release workflow's identity too.
+  `release-discovery`: `resolve` takes `latest` and `--after` and gives a release's
   changelog section, `fetch` takes `latest`. A `stowage` without the command (before 0.62.0) has
   none of them.
 - `fetch <prefix>/<name>-installer <version>|latest opentofu DIR` unpacks a release's OpenTofu package
@@ -1122,7 +1124,7 @@ none answers `cannot check signatures: none of the newest 64 of N read is by a t
 the others were not read` (`64 of N` when some were undated) — a failure to check, never "unsigned",
 so an install never passes over such a release for an older one (an SBOM's read alike: `cannot
 read its attestations: …`); and the
-annotations only order what is read: each signature is still verified. There is no transparency log: the trust anchor is `public_keys`, PEM files in the project that every
+annotations only order what is read: each signature is still verified. A stored key's signature is in no transparency log: the trust anchor is `public_keys`, PEM files in the project that every
 install carries (list old + new while rotating: see "Signing keys" below). `verify` — and every fallback of the channel
 pointer — requires a signature by one of them, checked in-process (the bundle's signature by the
 key, over the artifact's own digest; cosign is needed only to sign). A signature that cannot be
@@ -1134,6 +1136,76 @@ leaves that directory, its Docker config and key copy in it: remove it; signing 
 cosign could reach over plain HTTP (a private IP or `*.localhost`, loopback excepted): name it by
 DNS. A manifest read (a release manifest, a signature, an artifact) whose content does not hash to
 the digest the registry gives is refused.
+
+**Signing with a release workflow, no key** (`cosign-keyless`). A project released by a GitHub
+Actions workflow can sign with that workflow's identity: no private key exists anywhere, and
+installs trust the workflow in place of a public key.
+
+```yaml
+signing:
+  - provider: cosign-keyless
+    issuer: https://token.actions.githubusercontent.com   # GitHub's, the one taken
+    repository: acme/notes            # <owner>/<name>
+    repository_id: 123456789          # gh api repos/acme/notes --jq .id
+    owner_id: 1234567                 # gh api repos/acme/notes --jq .owner.id
+    workflow: release.yml             # the file in .github/workflows that runs `stowage ship`
+    tag: "v{v}"                       # the git tag of a release, {v} its version
+```
+
+Every key is required. For each signature Stowage makes an ephemeral P-384 key, has Sigstore's
+certificate authority (Fulcio) certify it for the job's identity token, signs with SHA-384, has
+the signature timestamped and logged in Sigstore's public transparency log (Rekor v2), checks the
+result as an install does, and attaches it as cosign does (a sigstore bundle, an OCI referrer);
+SBOMs, VEX and audit gate records are attested the same way. The `cosign` CLI is not used. **The
+log is public and permanent**: anyone can read each certificate — the repository's name and ids, the workflow, the
+tag, the commit, the run — with a hash of what was signed (no artifact's name, registry, digest or
+content, and no SBOM), for a private repository too.
+
+An install takes such a signature when its certificate was issued for exactly this: the issuer,
+the repository by name and by both numeric ids (a repository or an owner deleted and made again
+under the same name has others), the workflow file at a tag of the form `tag`, the run on that same tag (a branch that
+calls the workflow signs nothing taken), started by a
+pushed tag or by hand (`workflow_dispatch`) on a runner of GitHub's own. A release manifest is taken from the
+tag of its own version alone: `1.4.0` signed from `v1.4.0`, its revision 2 from `v1.4.0-r2` (`-r<N>`
+from revision 2). It is checked offline but for the registry: the certificate, its transparency
+proof, the timestamp and the log's proof are in the signature.
+
+`ship`, `promote` and `yank` sign, so they run in a job of that workflow, on the release's tag,
+with `permissions: id-token: write`. A signature Sigstore fails to make is tried again three times over
+under a minute, then the command fails: run it again, it signs what is missing. While Sigstore is down nothing
+is released, nor yanked. They are refused before anything is built or written:
+outside such a job (`signing's cosign-keyless signs in a GitHub Actions job alone, with
+`` `permissions: id-token: write` ``: this run has no workflow identity`), or in one whose signatures no install would take, naming what differs
+(`this run's signatures would not be trusted: it is on the tag v1.4.1, and this release is signed
+from v1.4.0`). `prune` signs nothing and needs no such job; `verify` and `releases` neither. To yank a release, start the workflow by hand on its tag. A
+test release (`--test-key`) is signed with the run's own key wherever it runs.
+Projects released any other way keep `cosign-key`.
+
+*Sigstore's root.* The certificates and logs are trusted through Sigstore's own root, which each
+Stowage carries. Sigstore changes it from time to time; so an install older than such a change
+still upgrades, a signing run reads the current root from Sigstore (`tuf-repo-cdn.sigstore.dev`) and attaches the signed way
+to it beside each signature (an OCI referrer of type
+`application/vnd.stowage.sigstore-root.v1+json`), which an install takes only when Sigstore's
+offline root keys signed it, from the root it carries, never an older one. Mirrors carry it as every
+referrer. Installs never contact Sigstore.
+
+*To move between a key and a workflow*, overlap them, as two keys do ("Signing keys" below): ship
+releases that list both providers — each artifact is signed by the key and by the workflow, so an install trusting either
+takes them, and it then trusts both — until no install runs a release before the overlap; then
+drop the one that leaves. The overlap's releases are shipped from the workflow, which then holds the
+key too (`env://VAR` from a secret of the job).
+
+To check by hand, release 1.4.0's installer, the command `ship` and `promote` print (`Check the installer: …`, or
+after the keys' `  or, by the release workflow: …`):
+
+```bash
+cosign verify --certificate-identity https://github.com/acme/notes/.github/workflows/release.yml@refs/tags/v1.4.0 \
+  --certificate-github-workflow-ref refs/tags/v1.4.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com <prefix>/<name>-installer@sha256:…
+```
+
+Give the ref too: without it cosign also takes a run on a branch that called the workflow at the tag, which installs refuse. The
+repository's numeric ids are checked by installs alone.
 
 **Signing keys.** A key is ECDSA P-256, P-384 or P-521; make a new one on P-384 (CNSA 1.0's
 curve). `lint` refuses a key of another kind and warns of a P-256 key in `public_keys`, naming the

@@ -115,7 +115,7 @@ func resolveAfter(cmd *cobra.Command, o *options, q *install.ResolveRequest, key
 // releaseFlags are the flags of the commands that pick a release from the registry alone
 // (resolve, fetch).
 func releaseFlags(c *cobra.Command, o *options, q *install.ResolveRequest, keys *[]string, ca *string) {
-	c.Flags().StringArrayVar(keys, "key", nil, "a public key (PEM file) the release must be signed by; repeat it for each key trusted (required)")
+	c.Flags().StringArrayVar(keys, "key", nil, "what the release must be signed by: a public key (PEM file) or a release workflow's identity (JSON file); repeat it for each one trusted (required)")
 	c.Flags().StringVar(&q.Channel, "channel", "", "the channel (default: the one channel holding the version; required with latest and --after)")
 	c.Flags().IntVar(&q.Revision, "revision", 0, "the package revision (default: the latest signed one)")
 	c.Flags().StringVar(ca, "registry-ca", "", "the CA the registry's certificate chains to, a PEM file, besides the system's")
@@ -188,10 +188,11 @@ func refusedExit(o *options, err error) error {
 	return ExitError{Code: install.ExitRefused}
 }
 
-// resolveKeys are the public keys in files, each named by its path, refused unless each is one.
+// resolveKeys are the public keys and workflow identities in files, each named by its path, refused
+// unless each is one.
 func resolveKeys(files []string) (map[string][]byte, error) {
 	if len(files) == 0 {
-		return nil, errors.New("--key is required: the public key the project signs its releases with")
+		return nil, errors.New("--key is required: the public key the project signs its releases with, or its release workflow's identity")
 	}
 	pems := map[string][]byte{}
 	for _, f := range files {

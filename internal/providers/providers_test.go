@@ -65,6 +65,22 @@ func TestSigning(t *testing.T) {
 	check(t, "none", Signing(spec.Signing{prov("none")}), "")
 	check(t, "none beside a key", Signing(spec.Signing{key, prov("none")}), "none is listed beside another provider")
 	check(t, "a provider twice", Signing(spec.Signing{key, key}), `provider "cosign-key" is listed twice`)
+	keyless := func(edit ...any) spec.Provider {
+		p := prov("cosign-keyless", append([]any{"issuer", "https://token.actions.githubusercontent.com", "repository", "acme/hello",
+			"repository_id", 101, "owner_id", 7, "workflow", "release.yml", "tag", "v{v}"}, edit...)...)
+		return p
+	}
+	check(t, "a workflow", Signing(spec.Signing{keyless()}), "")
+	check(t, "a workflow beside a key", Signing(spec.Signing{key, keyless()}), "")
+	check(t, "a workflow twice", Signing(spec.Signing{keyless(), keyless()}), `provider "cosign-keyless" is listed twice`)
+	check(t, "a workflow with a typo", Signing(spec.Signing{keyless("branch", "main")}), "branch")
+	check(t, "a workflow of no repository", Signing(spec.Signing{keyless("repository_id", 0)}), "cosign-keyless: ")
+	if id, err := SigningIdentity(spec.Signing{key, keyless()}); err != nil || id == nil || id.RepositoryID != 101 || id.OwnerID != 7 || id.Tag != "v{v}" {
+		t.Errorf("the identity beside a key: %+v %v", id, err)
+	}
+	if id, err := SigningIdentity(spec.Signing{key}); err != nil || id != nil {
+		t.Errorf("no workflow: %+v %v", id, err)
+	}
 	check(t, "the second is bad", Signing(spec.Signing{key, prov("gpg")}), "unknown provider")
 	for _, l := range []spec.Signing{nil, {prov("none")}} {
 		if c, err := SigningKeys(l); err != nil || len(c.Keys)+len(c.PublicKeys) != 0 {

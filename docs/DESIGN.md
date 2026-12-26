@@ -129,7 +129,7 @@ contract.
 | changelog | version → section text | `keepachangelog`, `dir-per-version`, `command` |
 | channels | tag template · mutability · `latest` | declared list, at least one (typically `stable` + `dev`) |
 | registry auth | pull / push credentials (standard registry login only — no client certificates) | `token` (account + API key/token as password), `docker-config`, `none` |
-| signing | sign a digest · verify a digest | `none` (default), `cosign-key` (file / env / `hashivault://` / cloud KMS URI) |
+| signing | sign a digest · verify a digest | `none` (default), `cosign-key` (file / env / `hashivault://` / cloud KMS URI), `cosign-keyless` (a GitHub release workflow's identity) |
 | health | ready yes/no + reason | `http-json`, `http-status`, `command` |
 | schema compat | current schema version · barrier after v? · reads-newer? · baseline (`sql`) | `sql`, `command`, `none` |
 | provision | the keys its `env` declares (plus Stowage's values and what it returned before) in → `KEY=VALUE` out, idempotent, resumable | `container` |
@@ -605,9 +605,32 @@ form across Stowages.
   env var, or a KMS/Vault URI — cosign accepts the same `--key` forms, so moving the key into Vault
   later changes one value, not the design). The public key is baked into the installer image, the VM
   (`/etc/<name>/signing.pub`) and the chart values.
+- **Or a workflow, no key** (`cosign-keyless`): the trust entry is the identity of a GitHub Actions
+  release workflow (`internal/identity`), a one-line JSON kept wherever a public key is — the
+  installer's `keys/`, the chart's `publicKeys`, `resolve --key` — and decoded in one place
+  (`sigverify.New`), so rotation, the Kubernetes narrowing and the refusals apply to it unchanged,
+  and an installer that does not know it refuses it as a bad key (fails closed). Signing is in
+  process (`internal/keyless`, the publisher's alone): an ephemeral P-384 key, a Fulcio certificate,
+  an RFC 3161 timestamp and an entry of the Rekor v2 log, the one taking SHA-384, which is sent a
+  hash of the statement alone, so an SBOM of any size is attested. Decided:
+  - *Numeric ids are part of the identity*: GitHub hands a freed name to anyone.
+  - *A manifest is held to its own version's tag* (`VerifyRelease`): a run on one release's tag signs
+    no other release. Other digests carry no version of their own; the manifest pins them.
+  - *The run is on the tag, not only its workflow file*: the certificate's name is the workflow file's
+    ref, which a branch calling a reusable workflow at a tag carries too; the run's own ref must be it.
+  - *Only `push` and `workflow_dispatch`, only GitHub's runners*: a pull request's code never signs.
+  - *Sigstore's root moves with the releases*: a program carries one TUF root, and a signing run
+    attaches the later roots, `targets.json` and `trusted_root.json` as a referrer of each digest
+    (`sigverify.RootUpdate`), verified from the carried root (3 of Sigstore's 5 offline keys). An
+    install reads it only when a certificate does not verify. TUF's timestamp and snapshot roles are
+    left out and expiry is not checked: offline, neither can prove freshness; an older root or
+    targets is refused. An embedded root is refreshed by appending the later ones, the first kept
+    (`internal/sigverify/sigstore/root.json`).
+  - *Every check of the run is before the first write*: its claims are matched with the spec's
+    identity and the release's tag, so a run no install would trust publishes nothing.
 - **Transport**: push auth is a standard registry login (§ 5.2), so cosign (v3) pushes its
   signatures itself with the publisher token, as an OCI referrer of the signed digest — a sigstore
-  bundle — with no transparency-log upload: the trust anchor is the baked public key. Reads need
+  bundle — with no transparency-log upload for a stored key: the trust anchor is the baked public key. Reads need
   only the pull account, so verification works everywhere. A check reads at most 64 bundles of a
   digest, newest first by the annotations cosign v3 writes on each referrer
   (`dev.sigstore.bundle.predicateType`, `org.opencontainers.image.created`), passing over those
@@ -994,6 +1017,7 @@ versions; each row's probe was run on 2026-12-03.
 | The `internal` mode's local CA | a P-384 root made, a P-384 or P-521 root signing leaves itself; another root kept, chaining through Caddy's intermediate | `localCACurves` | ML-DSA, once Caddy makes ML-DSA roots |
 | CAs warned about | P-256 (Windows distrusts such roots from 2027-02-23, Chrome such server chains from 2027-03-15), an `internal` root Caddy made before 0.56 among them, kept | `distrustedCACurves` | — |
 | Release signatures (cosign, verified in process) | ECDSA P-384 with sha384 (a new key's curve), P-521 with sha512, P-256 with sha256 (warned) | `sigverify.KeyCurves` | ML-DSA, once cosign and sigstore-go sign and verify it |
+| Keyless release signatures (`cosign-keyless`) | an ephemeral ECDSA P-384 key with SHA-384 for each signature; Sigstore's Fulcio, certificate log, timestamp and Rekor v2 keys (P-384, P-256, Ed25519), and its TUF root keys (P-256), as its trusted root gives them | `internal/keyless`; `internal/sigverify`'s root | as Sigstore's public instance moves |
 | Stowage's own release | its checksums signed keyless on P-384 with SHA-384 (`cosign sign-blob --signing-algorithm=ecdsa-sha2-384-nistp384`); GitHub's build attestation on P-256 | the release workflow | as Sigstore's public instance moves |
 | The module package | keyless P-256, and a P-384 `cosign sign-blob` beside it | `terraform-stowage-vm` | as release signatures |
 | The VM's SSH host keys | `ecdsa-sha2-nistp384` (P-384; pinned, the seed's one-time key too), `ssh-ed25519`, `ssh-rsa` (served for clients offering no ECDSA) | `hostKeyTypes`, `pinnedHostKeyType`, `seedHostKeyCurve`, the bundle's `<short>-sshd-hostkeys`; the provider's `HostKeyTypes` | ML-DSA host keys, once OpenSSH ships them |

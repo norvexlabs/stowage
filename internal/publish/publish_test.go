@@ -259,6 +259,8 @@ type env struct {
 
 // fakeSigner records signatures by digest reference.
 type fakeSigner struct {
+	// onTag, when set, is the one release (<version>-r<revision>) the signer signs.
+	onTag string
 	sigs  map[string]bool
 	signs int
 	fail  bool
@@ -523,6 +525,21 @@ func (f *fakeSigner) SignedByEach(ctx context.Context, d name.Digest) ([]int, er
 		lacking = append(lacking, 1)
 	}
 	return lacking, nil
+}
+
+func (f *fakeSigner) ReleaseSignedByEach(ctx context.Context, d name.Digest, _ string, _ int) ([]int, error) {
+	return f.SignedByEach(ctx, d)
+}
+
+func (f *fakeSigner) VerifyRelease(ctx context.Context, d name.Digest, _ string, _ int) error {
+	return f.Verify(ctx, d)
+}
+
+func (f *fakeSigner) Releases(_ context.Context, v string, revision int) error {
+	if f.onTag != "" && f.onTag != fmt.Sprintf("%s-r%d", v, revision) {
+		return errors.New("not this release's tag")
+	}
+	return nil
 }
 
 func (f *fakeSigner) Verify(_ context.Context, d name.Digest) error {

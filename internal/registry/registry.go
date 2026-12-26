@@ -670,6 +670,8 @@ type Artifact struct {
 	Type        types.MediaType
 	Data        []byte
 	Annotations map[string]string
+	// Subject is the manifest the artifact is about, which lists it among its referrers.
+	Subject *v1.Descriptor
 }
 
 // rawManifest is a manifest pushed as its bytes are: its digest is theirs.
@@ -700,7 +702,7 @@ func (c *Client) putArtifact(ctx context.Context, repo name.Repository, a Artifa
 }
 
 func (a Artifact) manifest() Manifest {
-	return Manifest{ArtifactType: a.Type, Config: Blob{MediaType: EmptyMediaType, Data: []byte("{}")}, Layers: []Blob{{MediaType: a.Type, Data: a.Data}}, Annotations: a.Annotations}
+	return Manifest{ArtifactType: a.Type, Config: Blob{MediaType: EmptyMediaType, Data: []byte("{}")}, Layers: []Blob{{MediaType: a.Type, Data: a.Data}}, Annotations: a.Annotations, Subject: a.Subject}
 }
 
 // Digest is the manifest digest the artifact is pushed under, the same in every repository.
@@ -762,6 +764,7 @@ type Manifest struct {
 	Config       Blob
 	Layers       []Blob
 	Annotations  map[string]string
+	Subject      *v1.Descriptor
 }
 
 func describe(b Blob) (v1.Descriptor, error) {
@@ -790,8 +793,9 @@ func (m Manifest) Body() ([]byte, v1.Hash, error) {
 		ArtifactType  types.MediaType   `json:"artifactType,omitempty"`
 		Config        v1.Descriptor     `json:"config"`
 		Layers        []v1.Descriptor   `json:"layers"`
+		Subject       *v1.Descriptor    `json:"subject,omitempty"`
 		Annotations   map[string]string `json:"annotations,omitempty"`
-	}{2, types.OCIManifestSchema1, m.ArtifactType, cfg, layers, m.Annotations})
+	}{2, types.OCIManifestSchema1, m.ArtifactType, cfg, layers, m.Subject, m.Annotations})
 	if err != nil {
 		return nil, v1.Hash{}, err
 	}

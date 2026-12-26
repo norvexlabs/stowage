@@ -597,6 +597,9 @@ func b2i(b bool) int {
 	return 0
 }
 
+// newVerifier makes the verifier of what is trusted; a test replaces it with one of a Sigstore of its own.
+var newVerifier = sigverify.New
+
 // trusted is the verifier of the public keys a release carries, named by src (where they come
 // from, for errors); nil when it carries none, its project not signing.
 func trusted(src string, keys map[string][]byte) (*sigverify.Verifier, error) {
@@ -607,7 +610,7 @@ func trusted(src string, keys map[string][]byte) (*sigverify.Verifier, error) {
 	for n, k := range keys {
 		named[src+": "+n] = k
 	}
-	v, err := sigverify.New(named)
+	v, err := newVerifier(named)
 	if err != nil {
 		return nil, fmt.Errorf("trusted public keys: %w", err)
 	}
@@ -621,8 +624,8 @@ type trustee struct{ keys, fix string }
 var installTrustee = trustee{"a key this install trusts", "choose a release signed by a key the install trusts"}
 
 // checkSigned refuses the release m, read from repo with the digest h, unless h carries a
-// signature by a key trust holds; with no trust (the install's project does not sign) nothing is
-// checked. Once an install trusts a key, an unsigned release is refused: no silent downgrade.
+// signature by a key trust holds, or by a workflow it holds run on m's own tag; with no trust (the
+// install's project does not sign) nothing is checked. Once an install trusts a key, an unsigned release is refused: no silent downgrade.
 func checkSigned(ctx context.Context, c sigverify.Registry, repo name.Repository, h v1.Hash, m *release.Manifest, trust *sigverify.Verifier) error {
 	return verifySigned(ctx, c, repo, h, m, trust, installTrustee)
 }
@@ -632,7 +635,7 @@ func verifySigned(ctx context.Context, c sigverify.Registry, repo name.Repositor
 	if trust == nil {
 		return nil
 	}
-	err := trust.Verify(ctx, c, repo.Digest(h.String()))
+	err := trust.VerifyRelease(ctx, c, repo.Digest(h.String()), m.ProjectVersion, m.Revision)
 	if errors.Is(err, sigverify.ErrUnsigned) {
 		return refuse(who.fix, "%s %s (revision %d, %s) is not signed by %s: refused (%w)", m.Name, m.ProjectVersion, m.Revision, m.Tag, who.keys, err)
 	}

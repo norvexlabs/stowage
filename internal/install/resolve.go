@@ -17,6 +17,7 @@ import (
 	"github.com/sigstore/sigstore/pkg/cryptoutils"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/norvexlabs/stowage/internal/identity"
 	"github.com/norvexlabs/stowage/internal/lint"
 	"github.com/norvexlabs/stowage/internal/registry"
 	"github.com/norvexlabs/stowage/internal/release"
@@ -66,8 +67,13 @@ type ResolveRequest struct {
 }
 
 // KeyID names a PEM public key: "sha256:" and the lowercase hex SHA-256 of its DER
-// SubjectPublicKeyInfo, which `openssl pkey -pubin -outform DER | sha256sum` prints of it.
+// SubjectPublicKeyInfo, which `openssl pkey -pubin -outform DER | sha256sum` prints of it. A workflow's
+// identity is named by its certificates' name, its tag's form in place of a tag.
 func KeyID(pemKey []byte) (string, error) {
+	if identity.Is(pemKey) {
+		id, err := identity.Parse(pemKey)
+		return id.String(), err
+	}
 	pub, err := cryptoutils.UnmarshalPEMToPublicKey(pemKey)
 	if err != nil {
 		return "", err
@@ -163,7 +169,7 @@ func resolveRelease(ctx context.Context, c *registry.Client, q ResolveRequest) (
 	if len(q.Keys) == 0 {
 		return nil, errors.New("no key to check the release's signature with")
 	}
-	trust, err := sigverify.New(q.Keys)
+	trust, err := newVerifier(q.Keys)
 	if err != nil {
 		return nil, err
 	}
@@ -256,24 +262,24 @@ func pointerVersion(ctx context.Context, c *registry.Client, prefix, name, chann
 // signedBy is the KeyID of the given key whose signature the release picked carries.
 func (r *resolved) signedBy(ctx context.Context, c *registry.Client, keys map[string][]byte) (string, error) {
 	m := r.p.m
-	by, err := signer(ctx, c, r.read.repo.Digest(r.p.h.String()), keys)
+	by, err := signer(ctx, c, r.read.repo.Digest(r.p.h.String()), m, keys)
 	if err != nil {
 		return "", fmt.Errorf("%s %s (revision %d, %s): %w", r.name, m.ProjectVersion, m.Revision, m.Tag, err)
 	}
 	return by, nil
 }
 
-// signer is the KeyID of the first key of keys, in name order, whose signature d carries: each key
-// is tried, so one whose check fails (a referrer not read) does not hide another that verifies;
-// that failure is the answer only when no key verifies.
-func signer(ctx context.Context, c sigverify.Registry, d name.Digest, keys map[string][]byte) (string, error) {
+// signer is the KeyID of the first key of keys, in name order, whose signature d, the release
+// manifest m, carries: each key is tried, so one whose check fails (a referrer not read) does not
+// hide another that verifies; that failure is the answer only when no key verifies.
+func signer(ctx context.Context, c sigverify.Registry, d name.Digest, m *release.Manifest, keys map[string][]byte) (string, error) {
 	var failed error
 	for _, n := range slices.Sorted(maps.Keys(keys)) {
-		v, err := sigverify.New(map[string][]byte{n: keys[n]})
+		v, err := newVerifier(map[string][]byte{n: keys[n]})
 		if err != nil {
 			return "", err
 		}
-		err = v.Verify(ctx, c, d)
+		err = v.VerifyRelease(ctx, c, d, m.ProjectVersion, m.Revision)
 		if errors.Is(err, sigverify.ErrUnsigned) {
 			continue
 		}
@@ -444,7 +450,7 @@ func ResolveAfter(ctx context.Context, c *registry.Client, q ResolveRequest) (*R
 	if len(q.Keys) == 0 {
 		return nil, errors.New("no key to check the release's signature with")
 	}
-	trust, err := sigverify.New(q.Keys)
+	trust, err := newVerifier(q.Keys)
 	if err != nil {
 		return nil, err
 	}

@@ -10,7 +10,7 @@ FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0
 ARG TARGETOS TARGETARCH
 WORKDIR /build
 RUN go mod init build \
- && go get github.com/anchore/grype/cmd/grype@v0.122.1 github.com/go-jose/go-jose/v4@v4.1.7 golang.org/x/net@v0.65.0 \
+ && go get github.com/anchore/grype/cmd/grype@v0.122.1 github.com/go-jose/go-jose/v4@v4.1.9 golang.org/x/net@v0.65.0 \
  && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags '-w -X main.version=0.122.1' -o /grype github.com/anchore/grype/cmd/grype \
  && go version -m /grype | awk '$1 == "mod" && $2 == "github.com/anchore/grype" && $3 == "v0.122.1" {ok = 1} END {exit !ok}' \

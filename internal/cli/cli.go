@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"github.com/norvexlabs/stowage/internal/graph"
 	"github.com/norvexlabs/stowage/internal/hook"
 	"github.com/norvexlabs/stowage/internal/installerbin"
+	"github.com/norvexlabs/stowage/internal/keyless"
 	"github.com/norvexlabs/stowage/internal/lint"
 	"github.com/norvexlabs/stowage/internal/lock"
 	"github.com/norvexlabs/stowage/internal/project"
@@ -54,6 +56,8 @@ type options struct {
 	// dockerRun and scannerImage replace the Docker CLI and grype's image an audit runs.
 	dockerRun    sbom.Docker
 	scannerImage string
+	// sigstore is the Sigstore a workflow signs with (keyless.Fetch); tests replace it.
+	sigstore func(context.Context) (*keyless.Service, error)
 	// auditDB and auditOverride are ship's and promote's --audit-db and --audit-override.
 	auditDB, auditOverride string
 	cloud                  publish.CloudUploader
@@ -176,7 +180,7 @@ func (o *options) installerSet() (installerbin.Set, error) {
 
 // New builds the root command. stdout carries results, stderr diagnostics.
 func New(buildVersion string, stdout, stderr io.Writer) *cobra.Command {
-	return newRoot(&options{buildVersion: buildVersion, getenv: os.Getenv, now: time.Now, out: stdout, err: stderr, installers: installerbin.Executables,
+	return newRoot(&options{sigstore: keyless.Fetch, buildVersion: buildVersion, getenv: os.Getenv, now: time.Now, out: stdout, err: stderr, installers: installerbin.Executables,
 		executable: os.Executable, launch: hook.Launch})
 }
 

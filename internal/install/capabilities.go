@@ -55,6 +55,8 @@ type StowageCapabilities struct {
 // stowageCapabilityList is every name the stowage command offers, sorted; a name is added with
 // its feature and never removed while MachineFormat stays.
 var stowageCapabilityList = []string{
+	// --key takes a workflow's identity (identity.Identity) as it takes a public key.
+	"keyless-identity",
 	// resolve takes `latest` (the channel pointer's release, as fetch does), lists a channel's
 	// releases after a version (--after) and gives a release's changelog section.
 	"release-discovery",

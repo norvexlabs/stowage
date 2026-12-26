@@ -343,11 +343,18 @@ real `describe --json`, of [examples/full](../examples/full), is
   records none), what `describe --json` gives of its installer; `signed_by` `sha256:<hex>` of the
   DER public key (SubjectPublicKeyInfo) of the `--key` whose signature the release carries — what
   `openssl pkey -pubin -in FILE -outform DER | sha256sum` prints of that file —, so a program
-  tells which of its keys signed; `yanked` `true` only with `--allow-yanked`, which resolves a
+  tells which of its keys signed, or, for a `--key` that is a workflow's identity, the name its certificates carry with the
+  tag's form in place of a tag (`https://github.com/acme/notes/.github/workflows/release.yml@refs/tags/v{v}`); `yanked` `true` only with `--allow-yanked`, which resolves a
   yanked release instead of refusing it; `changelog` the release's section of the project's
   changelog, as its signed manifest records it, left out when it records none (a `stowage` before
   0.62.0 never gives it: test `release-discovery` in `stowage capabilities`). Each `--key` is the only trust: the keys a release
-  carries are not read. Exit `0` resolved; `3` refused, the reason and what to do on standard
+  carries are not read. A `--key FILE` holds a PEM public key or, for a project signing with
+  `cosign-keyless` ([publisher](publisher.md)), its release workflow's identity as one JSON object, every
+  field required and any other refused (a `stowage` naming `keyless-identity` in its capabilities):
+  ```json
+  {"kind":"github-workflow","issuer":"https://token.actions.githubusercontent.com","repository":"acme/notes","repository_id":123456789,"owner_id":1234567,"workflow":"release.yml","tag":"v{v}"}
+  ```
+  Exit `0` resolved; `3` refused, the reason and what to do on standard
   error and no object (no revision signed by a key given, no such version or revision on the
   channel or in the repository, `latest` without `--channel`, a channel without a pointer, a
   pointer no key given signs, a yanked pointer, `--revision` with `latest`, a version signed on several channels without `--channel`, a
@@ -357,7 +364,7 @@ real `describe --json`, of [examples/full](../examples/full), is
   that does not decode (from a newer Stowage: resolve with that one), the installer not in the registry, a signature that could not be checked (a referrer not
   read, or one gone between two reads of it), a pointer its release's tag no longer holds (a yank or a
   rebuild under way: try again once it ends), a pointer naming another project's or channel's release, a `--key` or `--registry-ca` file that cannot be read
-  (or no `--key` at all), a `--registry-ca` that is no PEM certificate, a key file that is no public key, an
+  (or no `--key` at all), a `--registry-ca` that is no PEM certificate, a key file that is no public key nor workflow identity, an
   argument that names no installer repository, `--revision` under 1, a test release's flag:
   `--test-*` or `--shapes`).
 
@@ -391,11 +398,11 @@ real `describe --json`, of [examples/full](../examples/full), is
 - `stowage capabilities --json` names what the `stowage` command offers a program running it
   without a project:
   ```json
-  { "format": 2, "stowage_version": "0.62.0", "capabilities": ["release-discovery"] }
+  { "format": 2, "stowage_version": "0.76.0", "capabilities": ["keyless-identity", "release-discovery"] }
   ```
   `stowage_version` this `stowage`'s version; `capabilities` sorted names, added with their feature
   and never removed while `format` stays — a program tests a name and never orders Stowage
-  versions: `release-discovery` (`resolve` takes `latest` and `--after` and gives `changelog`;
+  versions: `keyless-identity` (from 0.76.0: `--key` takes a workflow's identity), `release-discovery` (`resolve` takes `latest` and `--after` and gives `changelog`;
   `fetch` takes `latest`). A `stowage` before 0.62.0 has no `capabilities` command (it fails, exit
   `1`): none of them. Exit `0`.
 

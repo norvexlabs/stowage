@@ -389,11 +389,14 @@ func TestResolveFailures(t *testing.T) {
 	dir := t.TempDir()
 	testutil.Write(t, dir, "bad.pub", "not a key")
 	bad := filepath.Join(dir, "bad.pub")
+	testutil.Write(t, dir, "id.json", `{"kind":"github-workflow","issuer":"https://token.actions.githubusercontent.com","repository":"acme/hello"}`)
+	noID := filepath.Join(dir, "id.json")
 	for _, c := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"2.0.0", "--key", bad}, "--key: public key " + bad},
+		{[]string{"2.0.0", "--key", noID}, "--key: "},
 		{[]string{"2.0.0"}, `required flag(s) "key" not set`},
 		{[]string{"2.0.0", "--key", key, "--revision", "0"}, "--revision 0: a revision is 1 or more"},
 	} {
@@ -576,11 +579,11 @@ func TestResolveAfterRefusesACommandScheme(t *testing.T) {
 	}
 }
 
-// capabilities names release-discovery, as text and as JSON with the build's version.
+// capabilities names what the command offers, as text and as JSON with the build's version.
 func TestCapabilities(t *testing.T) {
 	t.Parallel()
 	e := newResolveEnv(t)
-	if out, stderr, code := e.run(t, "capabilities"); code != 0 || out != "release-discovery\n" {
+	if out, stderr, code := e.run(t, "capabilities"); code != 0 || out != "keyless-identity\nrelease-discovery\n" {
 		t.Errorf("exit %d: %q %s", code, out, stderr)
 	}
 	out, stderr, code := e.run(t, "capabilities", "--json")

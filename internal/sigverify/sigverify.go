@@ -1,10 +1,13 @@
-// Package sigverify checks that an artifact in a registry carries a signature by a trusted key:
-// a sigstore bundle (as cosign v3 writes it) stored as an OCI referrer of the artifact's digest,
-// verified in-process against the public keys an install or a project trusts, with no
-// transparency log — the trust anchor is the keys.
+// Package sigverify checks that an artifact in a registry carries a trusted signature: a sigstore
+// bundle (as cosign v3 writes it) stored as an OCI referrer of the artifact's digest, verified
+// in-process against the trust entries of an install or a project. An entry is a public key, whose
+// signature needs no transparency log, the key being the trust anchor; or an identity.Identity, a workflow
+// whose certificate, timestamp and log entry are held to the Sigstore root this program carries.
+// Nothing but the registry is read.
 package sigverify
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +25,7 @@ import (
 	"github.com/sigstore/sigstore/pkg/cryptoutils"
 	"github.com/sigstore/sigstore/pkg/signature"
 
+	"github.com/norvexlabs/stowage/internal/identity"
 	"github.com/norvexlabs/stowage/internal/registry"
 )
 
@@ -41,6 +45,16 @@ const (
 	predicateAnnotation = "dev.sigstore.bundle.predicateType"
 	createdAnnotation   = "org.opencontainers.image.created"
 )
+
+// BundleAnnotations are cosign v3's on the referrer of a bundle signing a statement of predicate,
+// pushed at now.
+func BundleAnnotations(predicate string, now time.Time) map[string]string {
+	return map[string]string{
+		"dev.sigstore.bundle.content": "dsse-envelope",
+		predicateAnnotation:           predicate,
+		createdAnnotation:             now.UTC().Format(time.RFC3339),
+	}
+}
 
 // clockSkew is how far past now a referrer's creation time may be and still order it: one dated
 // later sorts as undated, so a referrer dated in the future cannot push a fresh one out.
@@ -108,18 +122,24 @@ type Registry interface {
 	GetArtifact(ctx context.Context, ref name.Reference, want types.MediaType) (*registry.Artifact, v1.Hash, error)
 }
 
-// Verifier checks signatures against a fixed set of trusted public keys.
+// Verifier checks signatures against a fixed set of trust entries.
 type Verifier struct {
-	keys []key
+	keys []*verify.Verifier
+	ids  []identity.Identity
+	root *Root // set when ids holds one
 }
 
-type key struct {
-	name string
-	v    *verify.Verifier
+// New returns a verifier trusting the entries given, by name (a file name, for errors): each a PEM
+// public key, or an identity.Identity's JSON.
+func New(entries map[string][]byte) (*Verifier, error) { return newVerifier(entries, Builtin) }
+
+// NewWithRoot is New, identities held to r in place of the root this program carries: a
+// publisher's, which reads Sigstore's current one to sign.
+func NewWithRoot(entries map[string][]byte, r *Root) (*Verifier, error) {
+	return newVerifier(entries, func() (*Root, error) { return r, nil })
 }
 
-// New returns a verifier trusting the PEM public keys given, by name (a file name, for errors).
-func New(pems map[string][]byte) (*Verifier, error) {
+func newVerifier(pems map[string][]byte, carried func() (*Root, error)) (*Verifier, error) {
 	if len(pems) == 0 {
 		return nil, errors.New("no public key to verify with")
 	}
@@ -130,6 +150,17 @@ func New(pems map[string][]byte) (*Verifier, error) {
 	sort.Strings(names)
 	out := &Verifier{}
 	for _, n := range names {
+		if identity.Is(pems[n]) {
+			id, err := identity.Parse(pems[n])
+			if err != nil {
+				return nil, fmt.Errorf("identity %s: %w", n, err)
+			}
+			if out.root, err = carried(); err != nil {
+				return nil, err
+			}
+			out.ids = append(out.ids, id)
+			continue
+		}
 		pub, err := cryptoutils.UnmarshalPEMToPublicKey(pems[n])
 		if err != nil {
 			return nil, fmt.Errorf("public key %s: %w", n, err)
@@ -144,26 +175,170 @@ func New(pems map[string][]byte) (*Verifier, error) {
 		if err != nil {
 			return nil, fmt.Errorf("public key %s: %w", n, err)
 		}
-		out.keys = append(out.keys, key{name: n, v: v})
+		out.keys = append(out.keys, v)
 	}
 	return out, nil
 }
 
-// Verify returns nil when d carries a signature made by one of the trusted keys over d itself, an
-// error wrapping ErrUnsigned when it carries none, and any other error when it could not tell (a
-// referrer listed and not read is a failure to check, never "unsigned"; one that is not a bundle
-// signs nothing and is passed over).
-func (v *Verifier) Verify(ctx context.Context, r Registry, d name.Digest) error {
+// check holds the bundles of one digest to the entries.
+type check struct {
+	v         *Verifier
+	r         Registry
+	d         name.Digest
+	sum       []byte
+	predicate string
+	// ids are the certificates each identity is held to, by its index in v.ids.
+	ids [][]verify.PolicyOption
+	// updates are the later roots the digest brings, read once, when a certificate's bundle does
+	// not verify under v.root; updateErr is why one could not be read.
+	updates   []*Root
+	updated   bool
+	updateErr error
+	// why is why the last bundle signed by a certificate verified by no identity.
+	why error
+}
+
+// newCheck prepares the check of d. release, when set, gives each identity the one tag it is held
+// to.
+func (v *Verifier) newCheck(r Registry, d name.Digest, predicate string, release func(identity.Identity) string) (*check, error) {
 	h, err := v1.NewHash(d.DigestStr())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if h.Algorithm != "sha256" {
-		return fmt.Errorf("%s: only sha256 digests are verified", d)
+		return nil, fmt.Errorf("%s: only sha256 digests are verified", d)
 	}
 	sum, err := hex.DecodeString(h.Hex)
 	if err != nil {
-		return fmt.Errorf("%s: %w", d, err)
+		return nil, fmt.Errorf("%s: %w", d, err)
+	}
+	c := &check{v: v, r: r, d: d, sum: sum, predicate: predicate}
+	for _, id := range v.ids {
+		tag := ""
+		if release != nil {
+			tag = release(id)
+		}
+		p, err := policies(id, tag)
+		if err != nil {
+			return nil, fmt.Errorf("identity %s: %w", id, err)
+		}
+		c.ids = append(c.ids, p)
+	}
+	return c, nil
+}
+
+// signed reports whether b is, by an entry, a statement of the check's predicate over its digest.
+func (c *check) signed(ctx context.Context, b *bundle.Bundle) bool {
+	read := func(v *verify.Verifier, opts ...verify.PolicyOption) (*verify.VerificationResult, error) {
+		res, err := v.Verify(b, verify.NewPolicy(verify.WithArtifactDigest("sha256", c.sum), opts...))
+		if err == nil && (res.Statement == nil || res.Statement.PredicateType != c.predicate) {
+			err = errors.New("it signs another kind of statement")
+		}
+		return res, err
+	}
+	byRun := func(v *verify.Verifier, opts ...verify.PolicyOption) error {
+		res, err := read(v, opts...)
+		if err != nil {
+			return err
+		}
+		return onItsTag(res)
+	}
+	for _, k := range c.v.keys {
+		if _, err := read(k, verify.WithKey()); err == nil {
+			return true
+		}
+	}
+	vc, err := b.VerificationContent()
+	if err != nil || vc.Certificate() == nil {
+		return false // a key's bundle: no identity signed it
+	}
+	for _, id := range c.ids {
+		if err := byRun(c.v.root.verifier, id...); err != nil {
+			c.why = err
+			continue
+		}
+		return true
+	}
+	for _, id := range c.ids {
+		for _, r := range c.later(ctx) {
+			if byRun(r.verifier, id...) == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// later are the roots the digest's updates move v.root to. An update that does not verify, or
+// brings nothing later, is passed over: it changes nothing trusted.
+func (c *check) later(ctx context.Context) []*Root {
+	if c.updated {
+		return c.updates
+	}
+	c.updated = true
+	refs, err := c.r.Referrers(ctx, c.d, RootMediaType)
+	if err != nil {
+		c.updateErr = err
+		return nil
+	}
+	read := 0
+	for _, ref := range refs {
+		if ref.ArtifactType != string(RootMediaType) && ref.Annotations[predicateAnnotation] != "" {
+			continue // a signature, listed with no type of its own
+		}
+		if read == maxRootUpdates {
+			c.updateErr = fmt.Errorf("more than %d Sigstore root updates", maxRootUpdates)
+			break
+		}
+		read++
+		a, _, err := c.r.GetArtifact(ctx, c.d.Context().Digest(ref.Digest.String()), RootMediaType)
+		if errors.Is(err, registry.ErrNotArtifact) || errors.Is(err, registry.ErrTooLarge) || (err == nil && a == nil) {
+			continue
+		}
+		if err != nil {
+			c.updateErr = err
+			continue
+		}
+		u, err := ParseRootUpdate(a.Data)
+		if err != nil {
+			continue
+		}
+		if n, err := c.v.root.Update(u); err == nil {
+			c.updates = append(c.updates, n)
+		}
+	}
+	return c.updates
+}
+
+// refused adds why the last certificate's bundle was not taken to err.
+func (c *check) refused(err error) error {
+	if c.why == nil {
+		return err
+	}
+	return fmt.Errorf("%w (the last one signed by a workflow: %v)", err, c.why)
+}
+
+// Verify returns nil when d carries a signature made by one of the entries over d itself, an
+// error wrapping ErrUnsigned when it carries none, and any other error when it could not tell (a
+// referrer listed and not read is a failure to check, never "unsigned"; one that is not a bundle
+// signs nothing and is passed over). An identity's is taken from any tag of its form, as a
+// release reuses what an earlier one made and signed: a release manifest goes through
+// VerifyRelease.
+func (v *Verifier) Verify(ctx context.Context, r Registry, d name.Digest) error {
+	return v.verify(ctx, r, d, nil)
+}
+
+// VerifyRelease is Verify of the release manifest d of version and revision: an identity's
+// signature is taken from that release's own tag alone, so a run on one tag approves no other
+// release.
+func (v *Verifier) VerifyRelease(ctx context.Context, r Registry, d name.Digest, version string, revision int) error {
+	return v.verify(ctx, r, d, func(i identity.Identity) string { return i.GitTag(version, revision) })
+}
+
+func (v *Verifier) verify(ctx context.Context, r Registry, d name.Digest, release func(identity.Identity) string) error {
+	c, err := v.newCheck(r, d, SignPredicate, release)
+	if err != nil {
+		return err
 	}
 	refs, err := r.Referrers(ctx, d, BundleType)
 	if err != nil {
@@ -173,7 +348,6 @@ func (v *Verifier) Verify(ctx context.Context, r Registry, d name.Digest) error 
 	if len(refs) == 0 {
 		return fmt.Errorf("%s: no signature: %w", d, ErrUnsigned)
 	}
-	policy := verify.NewPolicy(verify.WithArtifactDigest("sha256", sum), verify.WithKey())
 	// Every referrer is tried: one that cannot be read does not hide a valid signature beside it,
 	// and is reported only when none verifies.
 	var readErr error
@@ -193,13 +367,11 @@ func (v *Verifier) Verify(ctx context.Context, r Registry, d name.Digest) error 
 		if err := b.UnmarshalJSON(a.Data); err != nil {
 			continue // not a bundle this verifier reads: it signs nothing it can trust
 		}
-		for _, k := range v.keys {
-			if res, err := k.v.Verify(&b, policy); err == nil && res.Statement != nil && res.Statement.PredicateType == SignPredicate {
-				return nil
-			}
+		if c.signed(ctx, &b) {
+			return nil
 		}
 	}
-	if readErr != nil {
+	if readErr = cmp.Or(readErr, c.updateErr); readErr != nil {
 		return fmt.Errorf("%s: cannot check signatures: %w (%w)", d, readErr, ErrNotAllRead)
 	}
 	// Candidates left unread may hold the signature: never "unsigned", which a reader passes over.
@@ -209,7 +381,7 @@ func (v *Verifier) Verify(ctx context.Context, r Registry, d name.Digest) error 
 	if signatures == 0 {
 		return fmt.Errorf("%s: no signature: %w", d, ErrUnsigned)
 	}
-	return fmt.Errorf("%s: %d signature(s), none by a trusted key: %w", d, signatures, ErrUnsigned)
+	return c.refused(fmt.Errorf("%s: %d signature(s), none by a trusted key: %w", d, signatures, ErrUnsigned))
 }
 
 // MaxAttestation caps an attestation's bundle read.
@@ -217,7 +389,7 @@ const MaxAttestation = 96 << 20
 
 // AttestationRegistry is the part of the registry client an attestation's read uses.
 type AttestationRegistry interface {
-	Referrers(ctx context.Context, d name.Digest, t types.MediaType) ([]v1.Descriptor, error)
+	Registry
 	GetArtifactMax(ctx context.Context, ref name.Reference, want types.MediaType, limit int64) (*registry.Artifact, v1.Hash, error)
 }
 
@@ -225,26 +397,18 @@ type AttestationRegistry interface {
 var ErrNoAttestation = errors.New("no attestation by a trusted key")
 
 // Attestation is the predicate of an in-toto attestation of predicateType over d, signed by one
-// of the trusted keys (as `cosign attest` writes it): its JSON as signed. It is never a signature:
+// of the entries (as `cosign attest` writes it): its JSON as signed. It is never a signature:
 // Verify passes over it. An error wraps ErrNoAttestation when d carries none.
 func (v *Verifier) Attestation(ctx context.Context, r AttestationRegistry, d name.Digest, predicateType string) ([]byte, error) {
-	h, err := v1.NewHash(d.DigestStr())
+	c, err := v.newCheck(r, d, predicateType, nil)
 	if err != nil {
 		return nil, err
-	}
-	if h.Algorithm != "sha256" {
-		return nil, fmt.Errorf("%s: only sha256 digests are verified", d)
-	}
-	sum, err := hex.DecodeString(h.Hex)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", d, err)
 	}
 	refs, err := r.Referrers(ctx, d, BundleType)
 	if err != nil {
 		return nil, fmt.Errorf("%s: cannot read its attestations: %w", d, err)
 	}
 	refs, total, dated := candidates(refs, predicateType, time.Now())
-	policy := verify.NewPolicy(verify.WithArtifactDigest("sha256", sum), verify.WithKey())
 	var readErr error
 	for _, ref := range refs {
 		a, _, err := r.GetArtifactMax(ctx, d.Context().Digest(ref.Digest.String()), BundleType, MaxAttestation)
@@ -263,26 +427,23 @@ func (v *Verifier) Attestation(ctx context.Context, r AttestationRegistry, d nam
 		if env == nil {
 			continue
 		}
-		for _, k := range v.keys {
-			res, err := k.v.Verify(&b, policy)
-			if err != nil || res.Statement == nil || res.Statement.PredicateType != predicateType {
-				continue
-			}
-			// The envelope's payload is the statement the key signed: its predicate as written.
-			var st struct {
-				Predicate json.RawMessage `json:"predicate"`
-			}
-			if err := json.Unmarshal(env.Payload, &st); err != nil || len(st.Predicate) == 0 {
-				continue
-			}
-			return st.Predicate, nil
+		if !c.signed(ctx, &b) {
+			continue
 		}
+		// The envelope's payload is the statement the entry signed: its predicate as written.
+		var st struct {
+			Predicate json.RawMessage `json:"predicate"`
+		}
+		if err := json.Unmarshal(env.Payload, &st); err != nil || len(st.Predicate) == 0 {
+			continue
+		}
+		return st.Predicate, nil
 	}
-	if readErr != nil {
+	if readErr = cmp.Or(readErr, c.updateErr); readErr != nil {
 		return nil, fmt.Errorf("%s: cannot read its attestations: %w (%w)", d, readErr, ErrNotAllRead)
 	}
 	if total > len(refs) {
 		return nil, fmt.Errorf("%s: cannot read its attestations: no %s attestation by a trusted key among the %s read, and %w", d, predicateType, readOf(len(refs), total, dated), ErrNotAllRead)
 	}
-	return nil, fmt.Errorf("%s: no %s attestation by a trusted key: %w", d, predicateType, ErrNoAttestation)
+	return nil, c.refused(fmt.Errorf("%s: no %s attestation by a trusted key: %w", d, predicateType, ErrNoAttestation))
 }

@@ -115,7 +115,7 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
       release: { name, version, revision, channel, tag }
       images:
         <key>: { repository: <name>-<key>, digest: "sha256:…" }   # every image, the front included
-      publicKeys: [ "<PEM>" ]           # signing.public_keys, when the project signs
+      publicKeys: [ "<PEM>" ]           # signing.public_keys, and cosign-keyless's identity (JSON), when the project signs
       l4:                               # the l4 routes, when there are any
         - { name, protocol: TCP|UDP, port, service, targetPort,    # service: the upstream's compose service
             tls: { domainInput, clientAuth, alpn } }                # a route with tls alone: the chart terminates it (alpn: when declared)
@@ -547,7 +547,13 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   with the snapshot of its name.
   OpenTofu runs with the publisher's environment less every `STOWAGE_`, `COSIGN_` and `TF_`
   variable, the registry accounts' token variables, the variable of each `env://` signing key and,
-  when one of the keys is a `hashivault://` one, every `VAULT_` variable; plus `TF_IN_AUTOMATION=1`, `TF_INPUT=0`,
+  when one of the keys is a `hashivault://` one, every `VAULT_` variable, and, when the project signs with
+  `cosign-keyless`, `ACTIONS_ID_TOKEN_*`, the right to sign as it; there, with `ARM_USE_OIDC=true` and no `ARM_OIDC_TOKEN`,
+  `ARM_OIDC_TOKEN_FILE_PATH` or `ARM_OIDC_REQUEST_TOKEN` set, Stowage asks GitHub for a token for Azure
+  (audience `api://AzureADTokenExchange`) at each OpenTofu run and gives it as `ARM_OIDC_TOKEN`. A Google credentials
+  file made for a GitHub job (workload identity: `external_account`) holds that right itself: a project signing with
+  `cosign-keyless` gives `GOOGLE_OAUTH_ACCESS_TOKEN`, a short-lived access token, instead of
+  `GOOGLE_APPLICATION_CREDENTIALS`; plus `TF_IN_AUTOMATION=1`, `TF_INPUT=0`,
   `TF_PLUGIN_CACHE_DIR` and `TF_CLI_CONFIG_FILE` naming an empty `$XDG_CACHE_HOME/stowage/cloud/tofurc`
   (the publisher's `~/.tofurc` is not read). Its output goes to `ship`'s standard error. A cloud
   listed without any setting is skipped (`cloud <cloud>: not uploaded (set …)`); a failed
@@ -643,10 +649,15 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   `cosign generate-key-pair` for a P-256 one; see "Signing keys" in the [publisher](publisher.md)).
   A key is ECDSA on P-384, P-521 or P-256; any other is refused (`FILE is not an ECDSA key on
   P-384, P-521 or P-256`). A P-256 key is warned about, never refused, as it still verifies:
-  `signing.public_keys[N]: FILE is a P-256 key: add a P-384 one beside it and sign with that, then
-  drop this one once every install has crossed a release signed by the new key`, or, with a P-384
-  or P-521 key listed beside it, `… sign with the stronger key listed beside it, then drop this
-  one …`.
+  `signing.public_keys[N]: FILE is a P-256 key: add a P-384 key beside it, in signing.keys and
+  signing.public_keys, so both sign, then drop this one from both once every install runs a release
+  listing the new key`, or, with a P-384 or P-521 key listed beside it, `… sign with the stronger key
+  listed beside it too (signing.keys), then …`, or, with `cosign-keyless` beside it, `… the release
+  workflow (cosign-keyless) signs beside it, then …`.
+  `cosign-keyless`: `issuer` (GitHub's alone), `repository` (`owner/name`), `repository_id`,
+  `owner_id`, `workflow` (a file name, no path) and `tag` (with `{v}` once) are required, an unknown key refused. The two
+  providers together sign every artifact both ways. A public key's file is not named
+  `github-workflow.json`, the installer's name for the identity.
 - **Providers**: every project-specific concern is `{ provider: <name>, …config }`
   ([DESIGN § 2.1](DESIGN.md#21-one-pattern-for-everything-project-specific)). Version source,
   scheme, changelog and signing have defaults; registry auth, health and schema compat must name

@@ -84,6 +84,11 @@ lint: { accept: lint-accept.yaml }
 	if !reflect.DeepEqual(v.Signing[0].Config["public_keys"], []any{"a.pub"}) {
 		t.Errorf("public keys = %v", v.Signing[0].Config["public_keys"])
 	}
+	// What installs trust of a workflow is kept whole.
+	id := Provider{Name: CosignKeyless, Config: map[string]any{"repository": "acme/hello", "repository_id": 101}}
+	if v := (&Spec{Signing: Signing{id}}).RuntimeView(); !reflect.DeepEqual(v.Signing, Signing{id}) {
+		t.Errorf("the workflow's identity = %+v", v.Signing)
+	}
 	// The original is untouched.
 	if !reflect.DeepEqual(s.Signing[0].Config["keys"], []any{"env://SECRET"}) || s.Channels == nil || s.Lint == nil || s.Lint.Accept != "lint-accept.yaml" {
 		t.Error("RuntimeView mutated the spec")

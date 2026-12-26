@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/elliptic"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
+	"maps"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -23,11 +27,13 @@ import (
 	"github.com/norvexlabs/stowage/internal/cloud"
 	"github.com/norvexlabs/stowage/internal/graph"
 	"github.com/norvexlabs/stowage/internal/installerbin"
+	"github.com/norvexlabs/stowage/internal/keyless"
 	"github.com/norvexlabs/stowage/internal/project"
 	"github.com/norvexlabs/stowage/internal/publish"
 	"github.com/norvexlabs/stowage/internal/release"
 	"github.com/norvexlabs/stowage/internal/spec"
 	"github.com/norvexlabs/stowage/internal/testutil"
+	"github.com/norvexlabs/stowage/internal/testutil/sigstoretest"
 )
 
 type randomBuilder struct {
@@ -182,7 +188,7 @@ func TestShipPrintsTheBootstrapByDigest(t *testing.T) {
 	}
 	p := &project.Project{Root: root, Spec: &spec.Spec{Registry: spec.Registry{Prefix: "ghcr.io/acme/notes"},
 		Signing: spec.Signing{{Name: "cosign-key", Config: map[string]any{"keys": []any{"env://K"}, "public_keys": []any{"keys/old.pub", "keys/new.pub", "keys/p521.pub"}}}}}}
-	r := &publish.Ref{Manifest: &release.Manifest{Name: "notes", Artifacts: release.Artifacts{Installer: "sha256:abc"}}}
+	r := &publish.Ref{Manifest: &release.Manifest{Name: "notes", ProjectVersion: "1.4.0", Revision: 2, Artifacts: release.Artifacts{Installer: "sha256:abc"}}}
 	o.printBootstrap(p, r)
 	const pinned = "ghcr.io/acme/notes/notes-installer@sha256:abc"
 	// Each key the installs trust, read from the project's root: in a rotation either signs. A
@@ -194,6 +200,19 @@ func TestShipPrintsTheBootstrapByDigest(t *testing.T) {
 		"\nThen: docker run --rm " + pinned + " > notes.sh\n"; b.String() != want {
 		t.Errorf("signed:\n%s", b.String())
 	}
+	// A workflow, beside the keys or alone, is checked by its name and issuer.
+	keysOnly := p.Spec.Signing
+	id := spec.Provider{Name: "cosign-keyless", Config: map[string]any{"issuer": "https://token.actions.githubusercontent.com", "repository": "acme/hello",
+		"repository_id": 101, "owner_id": 7, "workflow": "release.yml", "tag": "v{v}"}}
+	for lead, l := range map[string]spec.Signing{"Check the installer: ": {id}, "  or, by the release workflow: ": {keysOnly[0], id}} {
+		b.Reset()
+		p.Spec.Signing = l
+		o.printBootstrap(p, r)
+		if want := lead + "cosign verify --certificate-identity https://github.com/acme/hello/.github/workflows/release.yml@refs/tags/v1.4.0-r2 --certificate-github-workflow-ref refs/tags/v1.4.0-r2 --certificate-oidc-issuer https://token.actions.githubusercontent.com " + pinned + "\n"; !strings.Contains(b.String(), want) || strings.Contains(b.String(), "Not signed") {
+			t.Errorf("a workflow:\n%s", b.String())
+		}
+	}
+	p.Spec.Signing = keysOnly
 	// A key file that is not a public key is said, and no command given for it.
 	writeKey(t, filepath.Join(keys, "new.pub"), []byte("not a key\n"))
 	b.Reset()
@@ -328,7 +347,7 @@ func TestShipBakesThePullAccountFromTheEnvironment(t *testing.T) {
 func TestCloudEnvHidesStowagesSecrets(t *testing.T) {
 	for k, v := range map[string]string{"REG_PUSH": "p", "REG_PULL": "q", "SIGN_KEY": "k", "COSIGN_PASSWORD": "c",
 		"STOWAGE_GCP_BUCKET": "b", "GOOGLE_APPLICATION_CREDENTIALS": "/key.json", "AWS_SECRET_ACCESS_KEY": "s", "TF_DATA_DIR": "/x", "TF_CLI_ARGS_apply": "-target=x",
-		"VAULT_TOKEN": "v"} {
+		"VAULT_TOKEN": "v", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "a", "ACTIONS_ID_TOKEN_REQUEST_URL": "u"} {
 		t.Setenv(k, v)
 	}
 	token := func(env string) spec.Provider {
@@ -342,6 +361,17 @@ func TestCloudEnvHidesStowagesSecrets(t *testing.T) {
 	for _, kv := range cloudEnv(p) {
 		k, _, _ := strings.Cut(kv, "=")
 		got[k] = true
+	}
+	// The job's identity is a cloud's own business (Azure's OIDC login) unless it signs.
+	if !got["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] || !got["ACTIONS_ID_TOKEN_REQUEST_URL"] {
+		t.Error("ACTIONS_ID_TOKEN_* hidden from a project signing with a key")
+	}
+	keyless := &project.Project{Spec: &spec.Spec{Registry: p.Spec.Registry, Signing: spec.Signing{{Name: "cosign-keyless", Config: map[string]any{"issuer": "https://token.actions.githubusercontent.com",
+		"repository": "acme/hello", "repository_id": 101, "owner_id": 7, "workflow": "release.yml", "tag": "v{v}"}}}}}
+	for _, kv := range cloudEnv(keyless) {
+		if strings.HasPrefix(kv, "ACTIONS_ID_TOKEN_") {
+			t.Error("the signing identity given to OpenTofu")
+		}
 	}
 	// Vault's token is a cloud's own business unless it signs.
 	if !got["VAULT_TOKEN"] {
@@ -515,5 +545,72 @@ func TestRecipeCacheEnv(t *testing.T) {
 	}
 	if _, logs, err := run(t, b, map[string]string{"NOTES_PUSH_TOKEN": "t0ken", publish.RecipeCacheEnv: "always"}, "-C", root, "releases"); err != nil {
 		t.Errorf("releases: %v\n%s", err, logs)
+	}
+}
+
+// A project signing with its workflow ships from that workflow alone; a prune, which signs
+// nothing, needs none.
+func TestKeylessOutsideAWorkflow(t *testing.T) {
+	root := registryProject(t)
+	testutil.Edit(t, root, "stowage.yaml", "\nimages:", `
+signing: [{ provider: cosign-keyless, issuer: https://token.actions.githubusercontent.com, repository: acme/hello, repository_id: 101, owner_id: 7, workflow: release.yml, tag: "v{v}" }]
+images:`)
+	b, env := &randomBuilder{}, map[string]string{"NOTES_PUSH_TOKEN": "t0ken"}
+	if _, logs, err := run(t, b, env, "-C", root, "ship"); !errors.Is(err, keyless.ErrNoWorkflow) || b.n != 0 {
+		t.Fatalf("ship: %v (%d builds)\n%s", err, b.n, logs)
+	}
+	if _, logs, err := run(t, b, env, "-C", root, "prune", "--channel", "beta", "--keep", "3"); err != nil {
+		t.Fatalf("prune: %v\n%s", err, logs)
+	}
+}
+
+// A keyless project's job logging in to Azure by OIDC gives each OpenTofu run a fresh token for
+// Azure, never the right to ask for one; any other project's run, or one given a token, is as it was.
+func TestAzureTokenForAKeylessProject(t *testing.T) {
+	t.Parallel()
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		c := sigstoretest.Run("v1.0.0")
+		c.Subject = r.URL.Query().Get("audience")
+		_ = json.NewEncoder(w).Encode(map[string]string{"value": c.Token()})
+	}))
+	t.Cleanup(srv.Close)
+	keyless := spec.Signing{{Name: "cosign-keyless", Config: map[string]any{"issuer": "https://token.actions.githubusercontent.com", "repository": "acme/hello",
+		"repository_id": 101, "owner_id": 7, "workflow": "release.yml", "tag": "v{v}"}}}
+	for name, c := range map[string]struct {
+		signing spec.Signing
+		env     map[string]string
+		want    int
+	}{
+		"keyless":                   {keyless, map[string]string{"ARM_USE_OIDC": "true"}, 2},
+		"keyless, its own token":    {keyless, map[string]string{"ARM_USE_OIDC": "true", "ARM_OIDC_TOKEN_FILE_PATH": "/t"}, 0},
+		"keyless, another login":    {keyless, nil, 0},
+		"a project with no signing": {nil, map[string]string{"ARM_USE_OIDC": "true"}, 0},
+	} {
+		asked = 0
+		env := map[string]string{"ACTIONS_ID_TOKEN_REQUEST_URL": srv.URL, "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "runner"}
+		maps.Copy(env, c.env)
+		o := &options{getenv: func(k string) string { return env[k] }}
+		given := 0
+		run := o.azureToken(&project.Project{Spec: &spec.Spec{Signing: c.signing}}, func(_ context.Context, _, env []string, _ io.Writer) ([]byte, error) {
+			for _, kv := range env {
+				if tok, ok := strings.CutPrefix(kv, "ARM_OIDC_TOKEN="); ok {
+					b, _ := base64.RawURLEncoding.DecodeString(strings.Split(tok, ".")[1])
+					if strings.Contains(string(b), "api://AzureADTokenExchange") {
+						given++
+					}
+				}
+			}
+			return nil, nil
+		})
+		for range 2 {
+			if _, err := run(context.Background(), nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if asked != c.want || given != c.want {
+			t.Errorf("%s: %d tokens asked, %d given to OpenTofu, want %d", name, asked, given, c.want)
+		}
 	}
 }

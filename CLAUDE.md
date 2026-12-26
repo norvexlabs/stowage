@@ -139,7 +139,7 @@ docs-only: a test reads it, so a change to it runs `make check`. Every other com
    reporting 0 errors for `minimal`, `full` and `stateless`.
    A change to the registry client, the release manifest or the publish commands also runs
    `make e2e` (real builds against zot) and it must print PASS. A change to the signature
-   verifier (`internal/sigverify`), which the publisher and every install use, runs every suite
+   verifier (`internal/sigverify`, and `internal/identity`, what it trusts beside a key), which the publisher and every install use, runs every suite
    below, e2e-vm included (not e2e-full-vm: its VM machinery is e2e-vm's). A change to the installer
    (`internal/install`, `internal/kit`, `internal/payload`, `cmd/stowage-install`) runs `make smoke-install`. A
    change to either, to `internal/installerbin`, `internal/version` or `examples/minimal` runs
@@ -193,7 +193,7 @@ docs-only: a test reads it, so a change to it runs `make check`. Every other com
    `internal/front` (the front every ship builds) e2e and the lifecycle suites; `internal/spec`,
    `internal/providers`, `internal/command`, `internal/chown` and `internal/ui` (read by the
    installer and the publisher) smoke-install, e2e and the lifecycle suites; the publisher's other packages
-   (`internal/hook`, `lock`, `project`, `dockerfile`, `digest`, `changelog`, `gitcmd`, `tofupkg`) e2e and
+   (`internal/keyless`, `hook`, `lock`, `project`, `dockerfile`, `digest`, `changelog`, `gitcmd`, `tofupkg`) e2e and
    the lifecycle suites, as `internal/publish`; `internal/graph` (every ship's skip and re-tag
    decision) e2e, the lifecycle suites and e2e-kairos; `examples/full/audit-allow.yaml` e2e-full and
    e2e-full-k8s, and e2e-full-vm when an entry of artifact `os` or `"*"` changes; Stowage's own

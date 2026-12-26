@@ -173,10 +173,18 @@ func (p *Publisher) payloadFiles(file string, man []byte, view spec.Spec) (paylo
 			if _, dup := files[n]; dup {
 				return nil, fmt.Errorf("signing.public_keys: two keys are named %s", path.Base(k))
 			}
+			if n == payload.Identity {
+				return nil, fmt.Errorf("signing.public_keys: %s: the installer keeps the workflow's identity under this name; rename the key's file", k)
+			}
 			if files[n], err = p.projectFile(k); err != nil {
 				return nil, fmt.Errorf("signing.public_keys: %w", err)
 			}
 		}
+	}
+	if id, err := providers.SigningIdentity(s.Signing); err != nil {
+		return nil, fmt.Errorf("signing: %w", err)
+	} else if id != nil {
+		files[payload.Identity] = id.Encode()
 	}
 	if a := p.Pull; a != nil {
 		if files[payload.Pull], err = json.Marshal(a); err != nil {

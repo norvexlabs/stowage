@@ -19,6 +19,7 @@ import (
 
 	"github.com/norvexlabs/stowage/internal/installerbin"
 	"github.com/norvexlabs/stowage/internal/kairos"
+	"github.com/norvexlabs/stowage/internal/keyless"
 	"github.com/norvexlabs/stowage/internal/lint"
 	"github.com/norvexlabs/stowage/internal/payload"
 	"github.com/norvexlabs/stowage/internal/project"
@@ -58,13 +59,17 @@ const (
 	readAccess  access = iota // registry.pull: what operators hold
 	writeAccess               // registry.push: the publisher's
 	listAccess                // registry.pull, reading manifests only: no signature is checked
+	pruneAccess               // registry.push, deleting alone: no signature is made, so no workflow is needed
 )
+
+// writes reports whether the command changes the registry, with the push account.
+func (a access) writes() bool { return a == writeAccess || a == pruneAccess }
 
 // publisher opens a Publisher on the project's registry. Read-only commands use the pull account,
 // so a check never needs the publisher's secret.
 func (o *options) publisher(ctx context.Context, p *project.Project, a access) (*publish.Publisher, error) {
 	cred, key := p.Spec.Registry.Push, "registry.push"
-	if a != writeAccess {
+	if !a.writes() {
 		cred, key = p.Spec.Registry.Pull, "registry.pull"
 	}
 	kc, err := registry.Keychain(cred, o.getenv)
@@ -76,7 +81,7 @@ func (o *options) publisher(ctx context.Context, p *project.Project, a access) (
 	var up publish.CloudUploader
 	var cloudVars map[string]map[string]string
 	var cloudErr error
-	if a == writeAccess && (builder == nil || kairosShape) {
+	if a.writes() && (builder == nil || kairosShape) {
 		// Builds land in the user's cache, on disk: an OS bundle and its disks are gigabytes.
 		cache, err := o.userCacheDir()
 		if err != nil {
@@ -106,21 +111,21 @@ func (o *options) publisher(ctx context.Context, p *project.Project, a access) (
 	var pull *payload.Account
 	var del publish.Deleter
 	var sboms publish.SBOMMaker
-	if a == writeAccess && p.Spec.Signs() {
+	if a.writes() && p.Spec.Signs() {
 		if sboms, err = o.sbomMaker(p, kc); err != nil {
 			return nil, err
 		}
 	}
 	// The audit gate's scanner, kept with stowage audit's database.
 	var scan *sbom.Scanner
-	if a == writeAccess && p.Spec.Audit != nil {
+	if a.writes() && p.Spec.Audit != nil {
 		if scan, err = o.scanner(cmp.Or(o.auditDB, o.getenv(AuditDBEnv))); err != nil {
 			return nil, err
 		}
 	}
 	// The judge of the Go binaries a signed release carries, for the VEX beside their SBOMs.
 	var vex publish.VEXJudge
-	if a == writeAccess && p.Spec.Signs() {
+	if a.writes() && p.Spec.Signs() {
 		cache, err := o.userCacheDir()
 		if err != nil {
 			return nil, err
@@ -128,7 +133,7 @@ func (o *options) publisher(ctx context.Context, p *project.Project, a access) (
 		vex = publish.Govulncheck{Cache: filepath.Join(cache, "stowage", "govulncheck"), DB: o.getenv(GovulnDBEnv)}
 	}
 	var installers installerbin.Set
-	if a == writeAccess {
+	if a.writes() {
 		if installers, err = o.installerSet(); err != nil {
 			return nil, fmt.Errorf("this stowage's installers: %w", err)
 		}
@@ -297,7 +302,15 @@ func (o *options) signer(ctx context.Context, p *project.Project, kc authn.Keych
 		}
 		s.PublicKeys = append(s.PublicKeys, path)
 	}
-	if a == writeAccess {
+	if s.Identity, err = providers.SigningIdentity(p.Spec.Signing); err != nil {
+		return nil, fmt.Errorf("signing: %w", err)
+	}
+	if a == writeAccess && s.Identity != nil {
+		if s.Workflow, err = publish.NewWorkflow(ctx, *s.Identity, &keyless.Tokens{Getenv: o.getenv}, reg, o.sigstore); err != nil {
+			return nil, err
+		}
+	}
+	if a.writes() {
 		for _, k := range c.Keys {
 			if !publish.KeyIsURI(k) && !filepath.IsAbs(k) {
 				base := p.Root
@@ -310,7 +323,7 @@ func (o *options) signer(ctx context.Context, p *project.Project, kc authn.Keych
 		}
 	}
 	signer, err := publish.NewCosignSigner(s)
-	if err != nil || a != writeAccess {
+	if err != nil || len(s.Keys) == 0 {
 		return signer, err
 	}
 	// Each key's signatures must verify with a key installs trust: checked once, before the
@@ -443,12 +456,19 @@ func (o *options) printBootstrap(p *project.Project, r *publish.Ref) {
 		}
 	}
 	// Each key the release's installs trust: in a rotation, the one that signs is either.
-	for i, k := range keys {
-		lead := "Check the installer"
-		if i > 0 {
-			lead = "  or, with another key"
-		}
+	lead := "Check the installer"
+	for _, k := range keys {
 		fmt.Fprintf(o.out, "%s: cosign verify --key %s --insecure-ignore-tlog=true %s\n", lead, k, ref)
+		lead = "  or, with another key"
+	}
+	// The workflow at this release's tag, and the run's own ref: a branch calling the workflow at the
+	// tag carries its name. cosign checks no numeric id of the repository, which an install does.
+	if id, err := providers.SigningIdentity(p.Spec.Signing); err == nil && id != nil {
+		tag := id.GitTag(m.ProjectVersion, m.Revision)
+		if len(keys) > 0 {
+			lead = "  or, by the release workflow"
+		}
+		fmt.Fprintf(o.out, "%s: cosign verify --certificate-identity %s --certificate-github-workflow-ref refs/tags/%s --certificate-oidc-issuer %s %s\n", lead, id.SAN(tag), tag, id.Issuer, ref)
 	}
 	if !p.Spec.Signs() {
 		fmt.Fprintln(o.out, "Not signed (no signing): an install trusts whatever the registry serves.")
@@ -694,7 +714,7 @@ func pruneCmd(o *options) *cobra.Command {
 			if keeping && len(args) == 1 {
 				return errors.New("--keep keeps the latest releases, a version prunes one: give one of them")
 			}
-			_, pub, err := o.openPublisher(cmd.Context(), &channel, writeAccess)
+			_, pub, err := o.openPublisher(cmd.Context(), &channel, pruneAccess)
 			if err != nil {
 				return err
 			}

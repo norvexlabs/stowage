@@ -171,7 +171,7 @@ func publishedInstaller(ctx context.Context, src *auditSource) (string, error) {
 	case full == nil:
 		return "", fmt.Errorf("no release manifest under %s", m.Tag)
 	}
-	if err := src.trust.Verify(ctx, src.c, repo.Digest(h.String())); err != nil {
+	if err := src.trust.VerifyRelease(ctx, src.c, repo.Digest(h.String()), full.ProjectVersion, full.Revision); err != nil {
 		return "", fmt.Errorf("its manifest under %s: %w", m.Tag, err)
 	}
 	switch same, err := sameBuild(m, full); {

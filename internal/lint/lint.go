@@ -347,6 +347,7 @@ func (l *linter) registry() {
 	} else if l.s.Signs() {
 		c, _ := providers.SigningKeys(l.s.Signing)
 		curves := make([]sigverify.KeyCurve, len(c.PublicKeys))
+		id, _ := providers.SigningIdentity(l.s.Signing)
 		strong := false // a key lint does not warn of is listed
 		for i, k := range c.PublicKeys {
 			curves[i] = l.publicKey(fmt.Sprintf("signing.public_keys[%d]", i), k)
@@ -357,7 +358,10 @@ func (l *linter) registry() {
 				continue
 			}
 			hint := "add a " + sigverify.KeyCurves[0].Name + " key beside it, in signing.keys and signing.public_keys, so both sign"
-			if strong {
+			switch {
+			case id != nil:
+				hint = "the release workflow (cosign-keyless) signs beside it"
+			case strong:
 				hint = "sign with the stronger key listed beside it too (signing.keys)"
 			}
 			l.warnf(fmt.Sprintf("signing.public_keys[%d]", i), "%s is a %s key: %s, then drop this one from both once every install runs a release listing the new key (\"Signing keys\" in docs/publisher.md)", k, curves[i].Name, hint)

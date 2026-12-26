@@ -36,7 +36,9 @@ const (
 	Bundled = "bundled.json"
 	Spec    = "spec.json"    // the spec's runtime view
 	Compose = "compose.yaml" // the project's compose file
-	KeysDir = "keys/"        // trusted public keys, by their spec path's base name
+	KeysDir = "keys/"        // what installs trust: public keys, by their spec path's base name, and Identity
+	// Identity is the workflow whose signatures installs trust (identity.Identity), in KeysDir.
+	Identity = KeysDir + "github-workflow.json"
 	// NftablesDir holds each service's nftables table (services.<name>.nftables) as <name>.nft,
 	// and a table an input picks as <name>/<value>.nft, a file by each value.
 	NftablesDir = "nftables/"

@@ -89,7 +89,7 @@ for f in "${changed[@]}"; do
 	# The publisher: its commands, the project it reads, its lock, its build graph's inputs, the hook
 	# that ships on a push, the OpenTofu package it ships and fetch unpacks.
 	internal/registry/* | internal/release/* | internal/publish/* | internal/cli/* | cmd/stowage/* | \
-		internal/hook/* | internal/lock/* | internal/project/* | internal/dockerfile/* | internal/digest/* | \
+		internal/keyless/* | internal/hook/* | internal/lock/* | internal/project/* | internal/dockerfile/* | internal/digest/* | \
 		internal/changelog/* | internal/gitcmd/* | internal/tofupkg/*)
 		need e2e "$f"
 		lifecycle "$f"
@@ -147,7 +147,7 @@ for f in "${changed[@]}"; do
 		lifecycle "$f"
 		;;
 	internal/installerbin/* | internal/version/*) lifecycle "$f" ;;
-	internal/sigverify/*) # the publisher's verify and every install's upgrade read signatures with it
+	internal/sigverify/* | internal/identity/*) # the publisher's verify and every install's upgrade read signatures with it
 		need e2e "$f"
 		need smoke-install "$f"
 		lifecycle "$f"

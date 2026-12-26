@@ -5,6 +5,15 @@ follow [SemVer](https://semver.org/).
 
 ## [0.76.0]
 
+### Added
+
+- **Signing with a GitHub release workflow, no key** (`signing: [{ provider: cosign-keyless, … }]`):
+  every artifact is signed with the workflow's identity through Sigstore, and installs trust that
+  repository, workflow and tag in place of a public key. Optional: a project released elsewhere
+  keeps `cosign-key`. A project moving from a key lists both providers while an install may run an
+  earlier release. `stowage resolve` and `fetch` take the identity as a `--key` file (capability
+  `keyless-identity`).
+
 ### Changed
 
 - **`signing` in `stowage.yaml` is a list of providers.** Put `- ` before `provider:` and indent its

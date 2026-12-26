@@ -264,7 +264,8 @@ type Values struct {
 	Registry string           `yaml:"registry"`
 	Release  Release          `yaml:"release"`
 	Images   map[string]Image `yaml:"images"`
-	// PublicKeys are the trusted release keys (PEM), when the project signs.
+	// PublicKeys are what installs trust when the project signs: public keys (PEM), and the release
+	// workflow's identity (identity.Identity's JSON).
 	PublicKeys []string `yaml:"publicKeys,omitempty"`
 	// L4 are the project's L4 routes, for the chart to publish as it chooses (a Service each).
 	L4 []L4Route `yaml:"l4,omitempty"`

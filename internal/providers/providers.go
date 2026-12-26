@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/norvexlabs/stowage/internal/command"
+	"github.com/norvexlabs/stowage/internal/identity"
 	"github.com/norvexlabs/stowage/internal/spec"
 )
 
@@ -220,6 +221,45 @@ func SigningKeys(l spec.Signing) (CosignKeyConfig, error) {
 	return CosignKeyConfig{}, nil
 }
 
+// CosignKeylessConfig is the cosign-keyless signing provider's configuration: the workflow whose
+// signatures installs trust, each field identity.Identity's.
+type CosignKeylessConfig struct {
+	Issuer       string `yaml:"issuer"`
+	Repository   string `yaml:"repository"`
+	RepositoryID uint64 `yaml:"repository_id"`
+	OwnerID      uint64 `yaml:"owner_id"`
+	Workflow     string `yaml:"workflow"`
+	Tag          string `yaml:"tag"`
+}
+
+// SigningIdentity is the identity of signing's cosign-keyless provider, nil when no provider of
+// the list is one. It refuses what Signing refuses, as SigningKeys does.
+func SigningIdentity(l spec.Signing) (*identity.Identity, error) {
+	if err := Signing(l); err != nil {
+		return nil, err
+	}
+	for _, p := range l {
+		if p.Name == spec.CosignKeyless {
+			i, err := cosignKeyless(p)
+			return &i, err
+		}
+	}
+	return nil, nil
+}
+
+// cosignKeyless decodes and checks a cosign-keyless provider.
+func cosignKeyless(p spec.Provider) (identity.Identity, error) {
+	var c CosignKeylessConfig
+	if err := p.Decode(&c); err != nil {
+		return identity.Identity{}, err
+	}
+	i, err := identity.New(identity.Identity{Issuer: c.Issuer, Repository: c.Repository, RepositoryID: c.RepositoryID, OwnerID: c.OwnerID, Workflow: c.Workflow, Tag: c.Tag})
+	if err != nil {
+		return i, fmt.Errorf("%s: %w", spec.CosignKeyless, err)
+	}
+	return i, nil
+}
+
 // cosignKey decodes and checks a cosign-key provider.
 func cosignKey(p spec.Provider) (CosignKeyConfig, error) {
 	var c CosignKeyConfig
@@ -255,7 +295,7 @@ func Signing(l spec.Signing) error {
 	seen := map[string]bool{}
 	for _, p := range l {
 		if seen[p.Name] {
-			return fmt.Errorf("provider %q is listed twice (cosign-key takes several keys)", p.Name)
+			return fmt.Errorf("provider %q is listed twice (cosign-key takes several keys, and a project has one release workflow)", p.Name)
 		}
 		seen[p.Name] = true
 		switch p.Name {
@@ -268,8 +308,12 @@ func Signing(l spec.Signing) error {
 			if _, err := cosignKey(p); err != nil {
 				return err
 			}
+		case spec.CosignKeyless:
+			if _, err := cosignKeyless(p); err != nil {
+				return err
+			}
 		default:
-			return fmt.Errorf("unknown provider %q (none, cosign-key)", p.Name)
+			return fmt.Errorf("unknown provider %q (none, cosign-key, cosign-keyless)", p.Name)
 		}
 	}
 	if seen["none"] && len(l) > 1 {
