@@ -82,6 +82,7 @@ jobs:
       packages: read
     outputs:
       part: ${{ steps.made.outputs.part }}
+      artifact: ${{ steps.kept.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,7 +102,8 @@ jobs:
         run: |
           stowage -C "." build release --tag "$GITHUB_REF_NAME" --channel "$CHANNEL" --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
           echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
-      - if: ${{ steps.made.outputs.part != '' }}
+      - id: kept
+        if: ${{ steps.made.outputs.part != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: part-release
@@ -121,6 +123,7 @@ jobs:
       packages: read
     outputs:
       part: ${{ steps.made.outputs.part }}
+      artifact: ${{ steps.kept.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,7 +148,8 @@ jobs:
         run: |
           stowage -C "." build image/api --parts "$RUNNER_TEMP/got" --expect "release=$RELEASE" --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
           echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
-      - if: ${{ steps.made.outputs.part != '' }}
+      - id: kept
+        if: ${{ steps.made.outputs.part != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: part-image-api
@@ -165,6 +169,7 @@ jobs:
       packages: read
     outputs:
       part: ${{ steps.made.outputs.part }}
+      artifact: ${{ steps.kept.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -189,7 +194,8 @@ jobs:
         run: |
           stowage -C "." build image/front --parts "$RUNNER_TEMP/got" --expect "release=$RELEASE" --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
           echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
-      - if: ${{ steps.made.outputs.part != '' }}
+      - id: kept
+        if: ${{ steps.made.outputs.part != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: part-image-front
@@ -209,6 +215,7 @@ jobs:
       packages: read
     outputs:
       part: ${{ steps.made.outputs.part }}
+      artifact: ${{ steps.kept.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -245,7 +252,8 @@ jobs:
         run: |
           stowage -C "." build os-bundle --parts "$RUNNER_TEMP/got" --expect "release=$RELEASE" --expect "image/api=$IMAGE_API" --expect "image/front=$IMAGE_FRONT" --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
           echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
-      - if: ${{ steps.made.outputs.part != '' }}
+      - id: kept
+        if: ${{ steps.made.outputs.part != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: part-os-bundle
@@ -265,6 +273,7 @@ jobs:
       packages: read
     outputs:
       part: ${{ steps.made.outputs.part }}
+      artifact: ${{ steps.kept.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -295,7 +304,8 @@ jobs:
         run: |
           stowage -C "." build disk/raw --parts "$RUNNER_TEMP/got" --expect "release=$RELEASE" --expect "os-bundle=$OS_BUNDLE" --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
           echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
-      - if: ${{ steps.made.outputs.part != '' }}
+      - id: kept
+        if: ${{ steps.made.outputs.part != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: part-disk-raw
@@ -315,6 +325,7 @@ jobs:
       packages: read
     outputs:
       part: ${{ steps.made.outputs.part }}
+      artifact: ${{ steps.kept.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -345,7 +356,8 @@ jobs:
         run: |
           stowage -C "." build disk/qcow2 --parts "$RUNNER_TEMP/got" --expect "release=$RELEASE" --expect "os-bundle=$OS_BUNDLE" --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
           echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
-      - if: ${{ steps.made.outputs.part != '' }}
+      - id: kept
+        if: ${{ steps.made.outputs.part != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: part-disk-qcow2
@@ -366,6 +378,7 @@ jobs:
       packages: read
     outputs:
       part: ${{ steps.made.outputs.part }}
+      artifact: ${{ steps.kept.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -408,7 +421,8 @@ jobs:
         run: |
           stowage -C "." inspect --parts "$RUNNER_TEMP/got" --expect "release=$RELEASE" --expect "image/api=$IMAGE_API" --expect "image/front=$IMAGE_FRONT" --expect "os-bundle=$OS_BUNDLE" --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
           echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
-      - if: ${{ steps.made.outputs.part != '' }}
+      - id: kept
+        if: ${{ steps.made.outputs.part != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: part-inspect
@@ -465,41 +479,18 @@ jobs:
           echo "abababababababababababababababababababababababababababababababab  $RUNNER_TEMP/bin/stowage" | sha256sum --check --strict
           chmod 0755 "$RUNNER_TEMP/bin/stowage"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - if: ${{ needs.release.outputs.part != '' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      # Every part, at once: the disks' are GBs each. Each by the id its job gave; none for a job that made none.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: part-release
-          path: ${{ runner.temp }}/got/release
-      - if: ${{ needs.image-api.outputs.part != '' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: part-image-api
-          path: ${{ runner.temp }}/got/image-api
-      - if: ${{ needs.image-front.outputs.part != '' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: part-image-front
-          path: ${{ runner.temp }}/got/image-front
-      - if: ${{ needs.os-bundle.outputs.part != '' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: part-os-bundle
-          path: ${{ runner.temp }}/got/os-bundle
-      - if: ${{ needs.disk-raw.outputs.part != '' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: part-disk-raw
-          path: ${{ runner.temp }}/got/disk-raw
-      - if: ${{ needs.disk-qcow2.outputs.part != '' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: part-disk-qcow2
-          path: ${{ runner.temp }}/got/disk-qcow2
-      - if: ${{ needs.inspect.outputs.part != '' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: part-inspect
-          path: ${{ runner.temp }}/got/inspect
+          artifact-ids: >-
+            ${{ needs.release.outputs.artifact }},
+            ${{ needs.image-api.outputs.artifact }},
+            ${{ needs.image-front.outputs.artifact }},
+            ${{ needs.os-bundle.outputs.artifact }},
+            ${{ needs.disk-raw.outputs.artifact }},
+            ${{ needs.disk-qcow2.outputs.artifact }},
+            ${{ needs.inspect.outputs.artifact }}
+          path: ${{ runner.temp }}/got
       - id: ship
         env:
           RELEASE: ${{ needs.release.outputs.part }}

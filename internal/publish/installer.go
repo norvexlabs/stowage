@@ -449,6 +449,12 @@ func (p *Publisher) pushInstaller(ctx context.Context, idx v1.ImageIndex) (strin
 		return "", err
 	}
 	var target *name.Digest
+	toSign := []signing{{d, func(ctx context.Context) error {
+		if err := p.ensureSigned(ctx, d); err != nil {
+			return fmt.Errorf("installer: %w", err)
+		}
+		return nil
+	}}}
 	for _, e := range im.Manifests {
 		ed, err := p.Registry.Digest(p.installerRepo(), e.Digest.String())
 		if err != nil {
@@ -458,12 +464,7 @@ func (p *Publisher) pushInstaller(ctx context.Context, idx v1.ImageIndex) (strin
 			return "", fmt.Errorf("installer: %s names no platform", ed)
 		}
 		pl := e.Platform.String()
-		if err := p.ensureSigned(ctx, ed); err != nil {
-			return "", fmt.Errorf("installer %s: %w", pl, err)
-		}
-		if err := p.ensureSBOM(ctx, ed, pl); err != nil {
-			return "", fmt.Errorf("installer %s: %w", pl, err)
-		}
+		toSign = append(toSign, p.signImage(ed, pl, "installer "+pl))
 		if pl == installerbin.Target {
 			target = &ed
 		}
@@ -471,8 +472,8 @@ func (p *Publisher) pushInstaller(ctx context.Context, idx v1.ImageIndex) (strin
 	if target == nil {
 		return "", fmt.Errorf("installer: %s has no %s image", d, installerbin.Target)
 	}
-	if err := p.ensureSigned(ctx, d); err != nil {
-		return "", fmt.Errorf("installer: %w", err)
+	if err := signEach(ctx, toSign); err != nil {
+		return "", err
 	}
 	// The index carries its target image's SBOM: what a reader of the release's installer digest
 	// audits is what a target runs.

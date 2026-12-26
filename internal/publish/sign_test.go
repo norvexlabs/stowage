@@ -503,3 +503,33 @@ func TestCosignSignerSignsWithTheKeyFileAsItReadIt(t *testing.T) {
 		}
 	}
 }
+
+// Several digests signed at once call cosign one at a time: a key on a token or in a KMS may take
+// one call at a time.
+func TestCosignSignsOneAtATime(t *testing.T) {
+	s, logf := newFakeCosign(t, "registry.example.com", nil)
+	dir := filepath.Dir(logf)
+	// Each call holds a directory only one can make; another meanwhile is logged.
+	script := "#!/bin/sh\n[ \"$1\" = public-key ] && exec cat " + logf + ".pub\nmkdir " + dir + "/busy || echo overlap >> " + logf + "\necho \"$1\" >> " + logf + "\nsleep 0.02\nrmdir " + dir + "/busy\n"
+	s.Cosign = filepath.Join(dir, "cosign-slow")
+	if err := testutil.WriteExecutable(s.Cosign, []byte(script)); err != nil {
+		t.Fatal(err)
+	}
+	var all []signing
+	for i := range signers {
+		d := signingDigest(t, i)
+		all = append(all, signing{d, func(ctx context.Context) error {
+			if err := s.Sign(ctx, d, []int{0}); err != nil {
+				return err
+			}
+			return s.Attest(ctx, d, []byte("{}"), []int{0})
+		}})
+	}
+	if err := signEach(context.Background(), all); err != nil {
+		t.Fatal(err)
+	}
+	log := readFile(t, logf)
+	eq(t, "overlaps", strings.Count(log, "overlap"), 0)
+	eq(t, "signatures", strings.Count(log, "sign\n"), signers)
+	eq(t, "attestations", strings.Count(log, "attest\n"), signers)
+}

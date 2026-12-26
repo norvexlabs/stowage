@@ -3,6 +3,21 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.76.1]
+
+### Changed
+
+- A release signed by its GitHub workflow is published sooner: `ship` and `promote` sign and attest up to
+  five artifacts at once, one after another before. A `signing` key signs one at a time, as before.
+- The generated workflow's publish job downloads the release's parts at once. Run `stowage workflow` again.
+- The scanners move to grype 0.124.0, which no longer carries an unmaintained library with known
+  vulnerabilities (github.com/blakesmith/ar), and syft 1.58.0.
+
+### Fixed
+
+- `k8s upgrade`, refusing a release for want of a signer the install's own release trusts, names a release
+  workflow beside a public key.
+
 ## [0.76.0] - 2026-12-26
 
 ### Added

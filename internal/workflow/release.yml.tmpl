@@ -57,7 +57,8 @@
 [[- end ]]
 [[- end ]]
 [[- define "keep" ]]
-      - if: ${{ steps.made.outputs.part != '' }}
+      - id: kept
+        if: ${{ steps.made.outputs.part != '' }}
         uses: [[.Upload]]
         with:
           name: part-[[.Part]]
@@ -158,6 +159,7 @@ jobs:
       packages: read
     outputs:
       part: ${{ steps.made.outputs.part }}
+      artifact: ${{ steps.kept.outputs.artifact-id }}
     steps:
 [[- template "checkout" .]]
 [[- template "stowage" .]]
@@ -182,6 +184,7 @@ jobs:
       packages: read
     outputs:
       part: ${{ steps.made.outputs.part }}
+      artifact: ${{ steps.kept.outputs.artifact-id }}
     steps:
 [[- template "checkout" $]]
 [[- template "stowage" $]]
@@ -210,6 +213,7 @@ jobs:
       packages: read
     outputs:
       part: ${{ steps.made.outputs.part }}
+      artifact: ${{ steps.kept.outputs.artifact-id }}
     steps:
 [[- template "checkout" .]]
 [[- template "stowage" .]]
@@ -265,7 +269,14 @@ jobs:
 [[- template "checkout" .]]
 [[- template "stowage" .]]
 [[- template "untracked" .]]
-[[- range .Published.Needs]][[template "take" ($.Take .)]][[end]]
+      # Every part, at once: the disks' are GBs each. Each by the id its job gave; none for a job that made none.
+      - uses: [[.Actions.download]]
+        with:
+          artifact-ids: >-
+[[- range $i, $n := .Published.Needs]][[if $i]],[[end]]
+            ${{ needs.[[$n.ID]].outputs.artifact }}
+[[- end]]
+          path: ${{ runner.temp }}/got
       - id: ship
         env:
 [[- range .Published.Needs]]

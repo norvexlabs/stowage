@@ -22,14 +22,13 @@ Cloud alone proven.
      `override:`): the front over Caddy 2.11.9 (golang.org/x/net 0.65.0 over its 0.60.0, go-jose/v4
      4.1.7 over 4.1.6, klauspost/compress 1.20.2 over 1.20.1, go-chi/chi/v5 5.5.0 over 5.4.0,
      GO-2026-6824; go.opentelemetry.io/otel/sdk/log 1.47.0 over its 0.22.0, which brings otel,
-     otel/sdk and otel/trace to 1.47.0 with it, GHSA-q7gw-24fr-5p69 and GO-2026-6975), the scanner over grype 0.122.1
-     (go-jose 4.1.7 over 4.1.6, x/net 0.65.0 over 0.62.0) and the backup runner over rclone 1.76.1 (x/net 0.65.0 over
+     otel/sdk and otel/trace to 1.47.0 with it, GHSA-q7gw-24fr-5p69 and GO-2026-6975), the scanner over grype 0.124.0
+     (x/net 0.65.0 over 0.63.0) and the backup runner over rclone 1.76.1 (x/net 0.65.0 over
      0.62.0). The
      canonical form is a later upstream release that carries the module at that version or later.
      Move the recipe to that release and drop its `--replace` / `go get`. Checked 2026-12-17:
-     Caddy 2.11.9 is the latest (its master requires otel 1.47.0); grype 0.123.0 is released, its
-     image index not yet published (under Blocked); rclone 1.76.1 carries pkg/sftp 1.13.13
-     (GO-2026-7077) and chi 5.5.0; syft v1.58.0's image is out: repin `internal/sbom`'s Syft.
+     Caddy 2.11.9 is the latest (its master requires otel 1.47.0); rclone 1.76.1 carries pkg/sftp 1.13.13
+     (GO-2026-7077) and chi 5.5.0.
    - Alpine packages raised over a pinned base: `zlib>=1.4` (CVE-2026-4738), `libssl3>=3.5.10-r0`
      and `libcrypto3>=3.5.10-r0` (OpenSSL, CVE-2026-107496, -88823, -95691, -95692, -107493,
      -107494, -121482, -124709, -84786), `busybox`, `busybox-binsh` and `ssl_client>=1.37.0-r35`
@@ -45,9 +44,8 @@ Cloud alone proven.
      frontend among them): repin each to its upstream's latest patch build whenever one
      is published, not only when an audit refuses it.
    - Findings with no upstream fix yet, to take once one is released (`make self-audit`
-     2026-11-09): golang.org/x/crypto 0.58.0 in the front, the scanner and the backup runner, GO-2026-5932
-     (its `openpgp` package), fixed in 0.59.0, which Stowage's own binaries carry, and the scanner
-     with grype 0.123.0 (checked 2026-12-17: Caddy 2.11.9 and rclone 1.76.1, the latest, still
+     2026-11-09): golang.org/x/crypto 0.58.0 in the front and the backup runner, GO-2026-5932
+     (its `openpgp` package), fixed in 0.59.0, which Stowage's own binaries and the scanner carry (checked 2026-12-17: Caddy 2.11.9 and rclone 1.76.1, the latest, still
      require 0.57.0 or 0.58.0) — take each upstream's release that requires it; BusyBox's CVE-2025-60876 (`wget`)
      in the volume helper, and CVE-2024-58251 and CVE-2025-46394
      in the volume helper's busybox 1.37.0 (no later build of that image).
@@ -70,12 +68,6 @@ Cloud alone proven.
    Caddy, grype or rclone carrying the module: move the recipe, then drop the override; a base
    build carrying the package: repin it, then drop the raise), the `apk upgrade` and any module the
    release does not require it leaves to judge, base repins, and the findings with no fix yet.
-
-2. **grype 0.124.0** (unblocked: its image index is published, checked 2026-12-26; 0.123.0's never
-   was): it no longer links github.com/blakesmith/ar (unmaintained, GHSA-8r27-mm5g-38ww high,
-   GO-2026-6905 and GO-2026-7043, no fixed version). Move the scanner's recipe and `internal/sbom`'s
-   Grype to it together, then drop the recipe's overrides it already requires and the allowances
-   this clears.
 
 ### Blocked — upstream or accounts
 
@@ -140,6 +132,14 @@ Cloud alone proven.
 10. **The front's NIST hybrid groups (`SecP256r1MLKEM768`, `SecP384r1MLKEM1024`).** Caddy's
    `curves` refuses the names. At each release, check the latest Caddy, then add them beside
    `x25519mlkem768`, by the rule above.
+
+11. **TrueNAS fails a VM's restart when the guest stops as it is forced off**: `vm.stop` waits for the
+   guest, reads its state, then powers it off when it is not `STOPPED` yet; a guest that ends in between
+   fails the job (`Domain '…' is not active`), and `vm.restart` leaves the VM off. `truenas_vm_power`
+   relays it (provider 1.9.1 and 1.12.0 alike), so an apply that restarts the VM (a NIC, the size, the
+   seed) can fail: the next apply starts it, with the change. Seen twice in e2e-vm (0.69.0's gate and
+   0.76.1's, 2026-12-26). Unblocks with a TrueNAS release whose `vm.stop` takes a stopped guest as
+   stopped.
 
 ## Should
 

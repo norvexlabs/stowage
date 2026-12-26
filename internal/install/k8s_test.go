@@ -1345,7 +1345,7 @@ func TestK8sARotationsSkippedOverlapIsNamed(t *testing.T) {
 	e.f.values["stowage"].(map[string]any)["publicKeys"] = []any{string(old.PEM), string(next.PEM)}
 	err = in.K8sUpgradeTo(context.Background(), "2.0.0", nil)
 	if r, ok := Refusal(err); !ok || r.Fix != "run the installer of the release it runs, with the same arguments" ||
-		!strings.Contains(r.Reason, "release notes in notes lists 1 public key value(s) this notes-stow does not carry: run the installer of notes 1.5.0 (revision 1), which carries the keys the release was installed with") {
+		!strings.Contains(r.Reason, "release notes in notes lists 1 signer(s), a public key or a release workflow, this notes-stow does not trust: run the installer of notes 1.5.0 (revision 1), which trusts those the release was installed with") {
 		t.Fatalf("an installer without the next key: %v", err)
 	}
 	// The release's installer recorded for another release (stale): not named.

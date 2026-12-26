@@ -283,7 +283,7 @@ func (in *Installer) k8sUnsigned(ctx context.Context, c *registry.Client, prefix
 			get = fmt.Sprintf(", `docker run --rm %s > %s.sh`", ref, r.Name)
 		}
 		return refusal("run the installer of the release it runs"+get+", with the same arguments",
-			fmt.Errorf("%w; release %s in %s lists %d public key value(s) this %s does not carry: run the installer of %s %s (revision %d)%s, which carries the keys the release was installed with", err, k.Release, k.Namespace, missing, in.R.Ctl(), r.Name, r.Version, r.Revision, get))
+			fmt.Errorf("%w; release %s in %s lists %d signer(s), a public key or a release workflow, this %s does not trust: run the installer of %s %s (revision %d)%s, which trusts those the release was installed with", err, k.Release, k.Namespace, missing, in.R.Ctl(), r.Name, r.Version, r.Revision, get))
 	}
 	if channel != r.Channel { // `k8s upgrade --version` reads the channel followed alone
 		return err

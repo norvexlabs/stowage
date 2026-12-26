@@ -67,6 +67,7 @@ func (p *Publisher) ensureVEX(ctx context.Context, a release.Artifacts) (map[str
 	answers := map[[32]byte][]sbom.Judged{}
 	var bundle []byte
 	j := &judging{}
+	var attesting []signing
 	for _, t := range targets {
 		if t.Err != "" {
 			continue
@@ -109,10 +110,11 @@ func (p *Publisher) ensureVEX(ctx context.Context, a release.Artifacts) (map[str
 		if vex == nil {
 			continue
 		}
-		if err := p.attestVEX(ctx, t.Digest, vex); err != nil {
-			return nil, err
-		}
+		attesting = append(attesting, signing{t.Digest, func(ctx context.Context) error { return p.attestVEX(ctx, t.Digest, vex) }})
 		judgedNow[t.Digest.String()] = vex
+	}
+	if err := signEach(ctx, attesting); err != nil {
+		return nil, err
 	}
 	return judgedNow, nil
 }

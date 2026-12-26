@@ -71,6 +71,7 @@ func keyless() map[string]any {
 }
 
 type step struct {
+	ID   string
 	Uses string
 	If   string
 	Run  string
@@ -86,6 +87,7 @@ type ghJob struct {
 	Permissions map[string]string
 	Concurrency map[string]any
 	Steps       []step
+	Outputs     map[string]string
 }
 
 type file struct {
@@ -167,6 +169,14 @@ func TestTheJobsThatWriteRunNoProjectCode(t *testing.T) {
 	}
 	// Each part goes to the last job by the digest of the job that made it.
 	var ship step
+	var ids []string
+	for _, s := range f.Jobs["publish"].Steps {
+		if all := s.With["artifact-ids"]; all != nil {
+			for id := range strings.SplitSeq(all.(string), ",") {
+				ids = append(ids, strings.TrimSpace(id))
+			}
+		}
+	}
 	for _, s := range f.Jobs["publish"].Steps {
 		if strings.Contains(s.Run, " ship ") {
 			ship = s
@@ -177,6 +187,13 @@ func TestTheJobsThatWriteRunNoProjectCode(t *testing.T) {
 		env := strings.ToUpper(strings.ReplaceAll(id, "-", "_"))
 		if !strings.Contains(ship.Run, `--expect "`+n+`=$`+env+`"`) || ship.Env[env] != "${{ needs."+id+".outputs.part }}" {
 			t.Errorf("publish does not expect %s: %q\n%s", n, ship.Env[env], ship.Run)
+		}
+		// It is downloaded by the id that job's upload gave.
+		if want := "${{ needs." + id + ".outputs.artifact }}"; !slices.Contains(ids, want) {
+			t.Errorf("publish does not download %s: %q", n, ids)
+		}
+		if got := f.Jobs[id].Outputs["artifact"]; got != "${{ steps.kept.outputs.artifact-id }}" || !slices.ContainsFunc(f.Jobs[id].Steps, func(s step) bool { return s.ID == "kept" }) {
+			t.Errorf("%s gives no id of its part: %q", id, got)
 		}
 	}
 	if v := parse(t, files[VerifyFile("notes")]); v.Jobs["verify"].Permissions["packages"] != "read" || v.On["schedule"] == nil {

@@ -100,7 +100,7 @@ stowage -C <project> --test-registry PREFIX [--test-push USER:ENV] [--test-pull 
   (`--os: <project> <version> (revision N) carries no VM OS: its project ships no kairos shape`,
   fix `leave out --os: the audit without it reads every other artifact`) — attested by a key of
   `signing.public_keys` (with the pull account alone), and scans each with grype
-  (`docker.io/anchore/grype:v0.122.1`, its linux/amd64 image pinned by digest, on the local
+  (`docker.io/anchore/grype:v0.124.0`, its linux/amd64 image pinned by digest, on the local
   engine, as the publisher's user). `--fail-on`, the exit status and `--json` hold what was read
   alone: a finding of the VM's OS counts only under `--os`.
 
@@ -1398,9 +1398,9 @@ with the installer of <name> V (revision N), `docker run --rm <prefix>/<name>-in
 <name>.sh` `` (Kubernetes, whose trust is the installer run's keys narrowed to the release's: the
 overlap's installer carries the next key). On Docker and Kubernetes, `updates` with another `--channel` than the one the install follows
 names none (`upgrade --version` reads the followed one alone). On Kubernetes, when the release lists a key the installer run does
-not carry and that installer is not the release's own, the refusal says so first (`; release R in N lists K public key value(s) this <short>-stow
-does not carry: run the installer of <name> V (revision N)[, `docker run --rm <prefix>/<name>-installer@sha256:…
-> <name>.sh`], which carries the keys the release was installed with`, fix `run the installer of the
+not carry and that installer is not the release's own, the refusal says so first (`; release R in N lists K signer(s), a public key or a release workflow, this <short>-stow
+does not trust: run the installer of <name> V (revision N)[, `docker run --rm <prefix>/<name>-installer@sha256:…
+> <name>.sh`], which trusts those the release was installed with`, fix `run the installer of the
 release it runs[, `docker run …`], with the same arguments`; the command when the release records
 its installer for the release it runs, read from the registry this command reads);
 `--kube-context` is given again when the command had it, and the parenthesis is added when it had
@@ -1432,7 +1432,7 @@ hash cosign uses for the key type.
 
 **SBOMs.** A project that signs gives each image of a release (its own, the mirrored ones and
 Stowage's), each image of its installer, its OS bundle and each disk an SBOM: an SPDX 2.3 JSON document made by syft
-(`docker.io/anchore/syft:v1.57.2`, pinned by digest, run on the local engine on the host network,
+(`docker.io/anchore/syft:v1.58.0`, pinned by digest, run on the local engine on the host network,
 reading the image from the registry with the push account), attached with `cosign attest --type
 spdxjson` signed by the release key as an in-toto attestation (predicate type
 `https://spdx.dev/Document`), stored as a sigstore bundle referrer of the artifact's digest, as the
@@ -1485,7 +1485,7 @@ ship judged, never one attested before it: a program this ship could not judge c
 an earlier VEX said of it. govulncheck reads the Go
 vulnerability database at https://vuln.go.dev, or the one `STOWAGE_GOVULN_DB` names (an
 `https://` or `file://` URL, govulncheck's `-db`). An audit reads the newest VEX by a trusted key
-of each artifact, beside its SBOM. A signing release also carries the scanner `<short>-stow audit` runs: grype v0.122.1,
+of each artifact, beside its SBOM. A signing release also carries the scanner `<short>-stow audit` runs: grype v0.124.0,
 built by `ship` (`image audit: build`) from grype's source with Go 1.27.5 and the modules raised
 past a published vulnerability (a recipe embedded in `stowage`, its base pinned by digest, the
 binary and the CA certificates on an empty image, laid out as grype's own image), published as the

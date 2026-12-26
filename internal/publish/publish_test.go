@@ -372,11 +372,11 @@ func (f *fakeSigner) Attest(_ context.Context, d name.Digest, doc []byte, keys [
 	if f.fail {
 		return errors.New("key unavailable")
 	}
+	f.countMu.Lock()
+	defer f.countMu.Unlock()
 	if f.atts == nil {
 		f.atts = map[string][]byte{}
 	}
-	f.countMu.Lock()
-	defer f.countMu.Unlock()
 	for _, k := range keys {
 		switch {
 		case k == 0 && !f.untrusted:
@@ -407,7 +407,9 @@ func (f *fakeSigner) Attestation(_ context.Context, d name.Digest) ([]byte, erro
 	if f.down || (f.downOn != "" && strings.Contains(d.String(), f.downOn)) {
 		return nil, errors.New("registry unreachable")
 	}
+	f.countMu.Lock()
 	doc, ok := f.atts[d.String()]
+	f.countMu.Unlock()
 	if !ok || (f.attLag > 0 && f.late(&f.attLagged, d, f.attLag)) {
 		return nil, fmt.Errorf("%s: %w", d, ErrNoAttestation)
 	}
@@ -504,8 +506,8 @@ func (f *fakeSigner) Sign(_ context.Context, d name.Digest, keys []int) error {
 			f.secondKey[d.String()] = true
 		}
 	}
-	f.countMu.Unlock()
 	f.signs++
+	f.countMu.Unlock()
 	return nil
 }
 
@@ -560,18 +562,18 @@ func (f *fakeSigner) Releases(_ context.Context, v string, revision int) error {
 func (f *fakeSigner) Verify(_ context.Context, d name.Digest) error {
 	f.count(&f.verifies, d)
 	f.countMu.Lock()
-	signed := f.signed[d.String()]
+	signed, trusted := f.signed[d.String()], f.sigs[d.String()]
 	f.countMu.Unlock()
 	if signed && f.downAfterSign {
 		return errors.New("registry unreachable")
 	}
-	if f.lag > 0 && f.sigs[d.String()] && f.late(&f.lagged, d, f.lag) {
+	if f.lag > 0 && trusted && f.late(&f.lagged, d, f.lag) {
 		return fmt.Errorf("%s: not served yet: %w", d, ErrUnsigned)
 	}
 	if f.down || (f.downOn != "" && strings.Contains(d.String(), f.downOn)) {
 		return errors.New("registry unreachable")
 	}
-	if !f.sigs[d.String()] {
+	if !trusted {
 		return fmt.Errorf("%s: %w", d, ErrUnsigned)
 	}
 	return nil

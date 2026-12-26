@@ -665,6 +665,11 @@ form across Stowages.
   bundles read are still verified. The publisher hands cosign the
   credentials in a private Docker config per call, and refuses to sign where cosign could fall back
   to plain HTTP (a private IP or `*.localhost` registry other than loopback).
+- **At once**: up to five digests are signed and attested at once, a signature being mostly the wait for
+  Sigstore and for the registry to serve it. What is put on one digest goes one after another (a registry
+  without the referrers API lists it in one index, read and written back each time), and cosign makes
+  one signature at a time (a key on a token or in a KMS may take one call at a time). The first failure
+  stops the others: no tag has moved, and a run again signs what is not.
 - **Order**: an image is signed by digest before its tag moves; the release manifest is pushed by
   digest, signed, then tagged — so no tag of a signed project ever holds an unsigned artifact. A
   key whose signature (or SBOM attestation) a digest carries does not make it again, which keeps

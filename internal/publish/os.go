@@ -213,17 +213,25 @@ func (p *Publisher) planOS(ctx context.Context, o ShipOptions, disks bool, tag s
 	if p.building != nil {
 		return pl, nil // a job makes the disks it was asked alone, and signs none
 	}
+	var toSign []signing
 	for _, a := range pl.disks {
 		d, err := p.Registry.Digest(p.diskRepo(), a.digest)
 		if err != nil {
 			return nil, err
 		}
-		if err := p.ensureSigned(ctx, d); err != nil {
-			return nil, fmt.Errorf("%s: %w", a.what, err)
-		}
-		if err := p.ensureSBOMOf(ctx, d, osRef, "its bundle"); err != nil {
-			return nil, fmt.Errorf("%s: %w", a.what, err)
-		}
+		toSign = append(toSign, signing{d, func(ctx context.Context) error {
+			err := p.ensureSigned(ctx, d)
+			if err == nil {
+				err = p.ensureSBOMOf(ctx, d, osRef, "its bundle")
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %w", a.what, err)
+			}
+			return nil
+		}})
+	}
+	if err := signEach(ctx, toSign); err != nil {
+		return nil, err
 	}
 	return pl, nil
 }

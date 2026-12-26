@@ -25,8 +25,8 @@ import (
 // Syft and Grype are the pinned images that make and scan the documents on the publisher's side
 // (ship, stowage audit).
 const (
-	Syft  = "docker.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a"
-	Grype = "docker.io/anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c"
+	Syft  = "docker.io/anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03"
+	Grype = "docker.io/anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77"
 	// Key is the image of the scanner a signing release carries (Dockerfile), so a mirror carries
 	// it to an install that audits without reaching the internet.
 	Key = "audit"

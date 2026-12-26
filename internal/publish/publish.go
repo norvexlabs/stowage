@@ -161,8 +161,10 @@ type Publisher struct {
 		attested map[string][]byte
 		each     map[string]bool
 	}
-	Now func() time.Time
-	Log io.Writer
+	Now     func() time.Time
+	Log     io.Writer
+	logging sync.Mutex // one line at a time to Log
+	making  sync.Mutex // one SBOM made at a time: syft holds an image's file list in memory
 	// Step, when set, is told each step of a ship (or a promote) as it starts, by name, in order:
 	// a terminal's checklist. It never writes to Log.
 	Step func(name string)
@@ -170,6 +172,8 @@ type Publisher struct {
 
 func (p *Publisher) logf(format string, a ...any) {
 	if p.Log != nil {
+		p.logging.Lock()
+		defer p.logging.Unlock()
 		fmt.Fprintf(p.Log, format+"\n", a...)
 	}
 }
@@ -590,6 +594,64 @@ func (p *Publisher) ensureSigned(ctx context.Context, d name.Digest) error {
 	return p.ensureEach(ctx, d, func() ([]int, error) { return p.Signer.SignedByEach(ctx, d) })
 }
 
+// signing is what is signed or attested on the digest d.
+type signing struct {
+	d  name.Digest
+	do func(ctx context.Context) error
+}
+
+// signImage signs the image d and attests its SBOM (of its image for platform); what names it in
+// an error.
+func (p *Publisher) signImage(d name.Digest, platform, what string) signing {
+	return signing{d, func(ctx context.Context) error {
+		err := p.ensureSigned(ctx, d)
+		if err == nil {
+			err = p.ensureSBOM(ctx, d, platform)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		return nil
+	}}
+}
+
+// signers is how many digests are signed at once: a signature is mostly waiting for Sigstore's
+// answers and for the registry to serve what was written.
+const signers = 5
+
+// signEach does each of all, those of different digests at once and those of one digest one after
+// another, in order: a registry without the referrers API lists what refers to a digest in one
+// index, read and written back by each signature, so two at once would lose one. The first failure
+// stops the others and is the one returned: a key store or a Sigstore that does not answer is waited
+// for once, not by each digest. No tag has moved, and a run again signs what is not.
+func signEach(ctx context.Context, all []signing) error {
+	of := map[string][]signing{}
+	var order []string
+	for _, s := range all {
+		k := s.d.String()
+		if of[k] == nil {
+			order = append(order, k)
+		}
+		of[k] = append(of[k], s)
+	}
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(signers)
+	for _, k := range order {
+		g.Go(func() error {
+			for _, s := range of[k] {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if err := s.do(ctx); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	return g.Wait()
+}
+
 // ensureReleaseSigned is ensureSigned of d, m's manifest: a workflow's signature made from another
 // tag, which installs do not take, counts as none.
 func (p *Publisher) ensureReleaseSigned(ctx context.Context, d name.Digest, m *release.Manifest) error {
@@ -803,6 +865,8 @@ func (p *Publisher) ensureSBOM(ctx context.Context, d name.Digest, platform stri
 		if p.Parts != nil && !p.isInstaller(d) {
 			return nil, fmt.Errorf("the SBOM of %s: the part %s holds none: run its job again (stowage inspect)", d, NodeInspect)
 		}
+		p.making.Lock()
+		defer p.making.Unlock()
 		doc, err := p.SBOM.SBOM(ctx, d, platform)
 		if err != nil {
 			return nil, fmt.Errorf("the SBOM of %s: %w", d, err)
@@ -1135,6 +1199,7 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 		return nil, err
 	}
 	configs, manifests := map[string]string{}, map[string]string{}
+	var toSign []signing
 	for _, pl := range plans {
 		p.step("image " + pl.image)
 		if err := p.prepareImage(ctx, o.Version, pl); err != nil {
@@ -1149,12 +1214,13 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 			return nil, fmt.Errorf("image %s: %w", pl.image, err)
 		}
 		manifests[pl.image], configs[pl.image] = pm.String(), pc.String()
-		if err := p.ensureSigned(ctx, d); err != nil {
-			return nil, fmt.Errorf("image %s: %w", pl.image, err)
-		}
-		if err := p.ensureSBOM(ctx, d, sbom.Platform); err != nil {
-			return nil, fmt.Errorf("image %s: %w", pl.image, err)
-		}
+		toSign = append(toSign, p.signImage(d, sbom.Platform, "image "+pl.image))
+	}
+	if p.signed() {
+		p.step("sign the images")
+	}
+	if err := signEach(ctx, toSign); err != nil {
+		return nil, err
 	}
 	// A repository the first push created may be private: checked before the bundle and its disks.
 	if p.anonymousReads() {

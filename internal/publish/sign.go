@@ -128,6 +128,8 @@ type CosignSigner struct {
 	// Kept once read: a failure is tried again by the next call.
 	keyData map[string][]byte
 	keyMu   *sync.Mutex
+	// calls is held by each signature cosign makes: a key on a token or in a KMS may take one at a time.
+	calls *sync.Mutex
 	// pems are the public keys cosign derives from Keys, in order, and own a verifier trusting
 	// each alone, once each is one of PublicKeys; kept once derived (a failure is tried again).
 	mu      *sync.Mutex
@@ -177,7 +179,7 @@ func NewCosignSigner(s CosignSigner) (*CosignSigner, error) {
 	if s.verifier, err = s.verifierOf(pems); err != nil {
 		return nil, fmt.Errorf("signing: %w", err)
 	}
-	s.keyMu, s.mu = new(sync.Mutex), new(sync.Mutex)
+	s.keyMu, s.mu, s.calls = new(sync.Mutex), new(sync.Mutex), new(sync.Mutex)
 	return &s, nil
 }
 
@@ -219,7 +221,7 @@ func (s *CosignSigner) Sign(ctx context.Context, d name.Digest, keys []int) erro
 		if registry.Loopback(hostname(s.Registry.RegistryStr())) {
 			args = append([]string{"--allow-http-registry"}, args...)
 		}
-		if err := s.run(ctx, nil, true, "sign", args...); err != nil {
+		if err := s.signing(ctx, "sign", args...); err != nil {
 			return s.keyErr(i, err)
 		}
 	}
@@ -518,7 +520,7 @@ func (s *CosignSigner) attest(ctx context.Context, d name.Digest, doc []byte, ke
 		if registry.Loopback(hostname(s.Registry.RegistryStr())) {
 			args = append([]string{"--allow-http-registry"}, args...)
 		}
-		if err := s.run(ctx, nil, true, "attest", args...); err != nil {
+		if err := s.signing(ctx, "attest", args...); err != nil {
 			return s.keyErr(i, err)
 		}
 	}
@@ -585,6 +587,16 @@ func (m *SyftMaker) make(ctx context.Context, reg name.Registry, c *authn.AuthCo
 	}
 	src.Insecure, src.Config = reg.Scheme() == "http", dir
 	return sbom.Generate(ctx, m.Docker, src)
+}
+
+// signing runs cosign's verb, which signs with a key: one call at a time (calls).
+func (s *CosignSigner) signing(ctx context.Context, verb string, args ...string) error {
+	s.calls.Lock()
+	defer s.calls.Unlock()
+	if err := ctx.Err(); err != nil { // stopped while another signed
+		return err
+	}
+	return s.run(ctx, nil, true, verb, args...)
 }
 
 // run runs cosign's verb, with auth the registry's credentials in a private Docker config (an
