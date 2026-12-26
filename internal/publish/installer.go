@@ -55,6 +55,12 @@ func (p *Publisher) readyToPublish() error {
 	if p.CloudErr != nil {
 		return p.CloudErr
 	}
+	return p.canMakeInstaller()
+}
+
+// canMakeInstaller is readyToPublish but for what only the run that publishes needs: a job that
+// builds a part puts the installer in the OS bundle, and reads its inputs for the rest.
+func (p *Publisher) canMakeInstaller() error {
 	if len(p.Installer) == 0 {
 		return errors.New("this stowage carries no installer to publish (a build without it): use a release build of stowage (make build)")
 	}

@@ -130,7 +130,7 @@ func (g *GitHubPackages) call(ctx context.Context, method, u string, out any) (b
 		}
 		hint := ""
 		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
-			hint = " (the token needs delete:packages)"
+			hint = " (the token needs delete:packages; a workflow's own, its repository the role Admin on the package)"
 		}
 		return false, fmt.Errorf("%s %s: %d %s%s", method, u, resp.StatusCode, msg, hint)
 	}

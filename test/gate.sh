@@ -219,7 +219,7 @@ for f in "${changed[@]}"; do
 		lifecycle "$f"
 		;;
 	# make check and the examples' lint prove them; a test helper runs no suite.
-	internal/lint/* | internal/testutil/*) ;;
+	internal/lint/* | internal/testutil/* | internal/workflow/*) ;; # workflow: GitHub runs what it writes, no suite here
 	# Stowage's own release gate: make self-audit (images built, scanned; needs the network).
 	audit-allow.yaml | test/selfaudit/*) selfaudit=true ;;
 	internal/vsphere/*) ;; # the vSphere step's client: make check runs it against the fake vCenter

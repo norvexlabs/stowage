@@ -60,7 +60,15 @@ type options struct {
 	sigstore func(context.Context) (*keyless.Service, error)
 	// auditDB and auditOverride are ship's and promote's --audit-db and --audit-override.
 	auditDB, auditOverride string
-	cloud                  publish.CloudUploader
+	// from and expect are --parts and --expect, and parts what they give (readParts).
+	from   string
+	expect []string
+	parts  *publish.Parts
+	// artifacts are what a ship published, for its --json.
+	artifacts []string
+	// releases replaces the address of Stowage's GitHub releases in tests.
+	releases string
+	cloud    publish.CloudUploader
 	// installers are the installer executables releases are published with, one per platform, read
 	// when a command needs them (installerbin.Executables reads their recorded sha256 once; each
 	// executable is decompressed on each use).
@@ -204,7 +212,7 @@ func newRoot(o *options) *cobra.Command {
 	pf.StringVar(&o.test.Push, "test-push", "", "a test release: publish with this account, USER:ENV (the variable holding its password), never the project's token")
 	pf.StringVar(&o.test.Pull, "test-pull", "", "a test release: the pull account its installers carry, USER:ENV, or none; never the project's")
 	root.AddCommand(lintCmd(o), versionCmd(o), capabilitiesCmd(o), changelogCmd(o), planCmd(o), lockCmd(o), hookCmd(o),
-		shipCmd(o), verifyCmd(o), auditCmd(o), sbomCmd(o), promoteCmd(o), yankCmd(o), pruneCmd(o), releasesCmd(o), resolveCmd(o), fetchCmd(o), openTofuCmd(o))
+		shipCmd(o), buildCmd(o), inspectCmd(o), workflowCmd(o), verifyCmd(o), auditCmd(o), sbomCmd(o), promoteCmd(o), yankCmd(o), pruneCmd(o), releasesCmd(o), resolveCmd(o), fetchCmd(o), openTofuCmd(o))
 	return root
 }
 

@@ -51,10 +51,15 @@ stowage -C <project> changelog [--from V] [--to V] [--json]
 stowage -C <project> plan [--revision N] [--channel C] [--json]   # build graph + inputs digests
 stowage -C <project> lock [--update]                  # pin this stowage in stowage.lock
 stowage -C <project> ship [--channel C] [--revision N] [--disks] [--audit-db FILE] [--audit-override REASON] [--json]   # build what changed, push, audit, move the pointer
+stowage -C <project> build NODE… --out DIR [--channel C] [--revision N | --tag TAG] [--parts DIR --expect NODE=DIGEST…]   # parts of a release, for ship --parts; nothing written to the registry
+stowage -C <project> inspect --parts DIR --expect NODE=DIGEST… --out DIR [--channel C] [--revision N]   # their SBOMs and VEX judgements
+stowage -C <project> ship --parts DIR --expect NODE=DIGEST… [--disks] [--audit-db FILE] [--audit-override REASON] [--json]   # publish what other jobs built
+stowage -C <project> workflow [--channel C] [--since YYYY-MM-DD] [--check]   # write the GitHub Actions workflows that release the project with no key
 stowage -C <project> verify [<version>] [--channel C] [--revision N] [--json]
 stowage -C <project> audit [<version>] [--channel C] [--revision N] [--db FILE] [--fail-on S|gate] [--os] [--all | --json | --sarif]   # the release's SBOMs, scanned: the verdict first
 stowage -C <project> sbom export [<version>] DIR [--channel C] [--revision N]   # the release's SBOMs and VEX, verified, as files (SPDX, OpenVEX)
 stowage -C <project> promote <version> --from C --to C [--revision N] [--audit-db FILE] [--audit-override REASON] [--json]
+stowage -C <project> promote --parts DIR --expect release=DIGEST --expect inspect=DIGEST --to C [--audit-db FILE] [--audit-override REASON] [--json]
 stowage -C <project> yank <version> --reason TEXT [--channel C] [--revision N]
 stowage -C <project> prune --channel C [<version>]    # mutable channels only
 stowage -C <project> prune --channel C --keep N      # any channel: all but its N latest and the pointer's
@@ -737,7 +742,7 @@ release for a test run, never the project's, without editing the spec:
 | `plan` | `{"project_version", "revision", "channel", "nodes": [{"id", "kind", "deps", "inputs", "pinned", "converts", "reads_version"}]}` |
 | `project-version` | `{"name", "project_version", "revision"}`, plus `"channel"` and `"tag"` with `--channel` |
 | `changelog` | `[{"version", "text"}]` |
-| `ship`, `verify`, `promote` | `{"digest", "manifest"}` |
+| `ship`, `verify`, `promote` | `{"digest", "manifest"}`; `ship` and `promote` also `"artifacts"`: what the release is made of, each `<repository>@<digest>` |
 | `releases` | `[{"digest", "manifest"}]` |
 | `resolve` | `{"format", "name", "release": {"version", "revision"}, "channel", "installer", "opentofu", "stowage_version", "signed_by", "yanked", "changelog"}` ([machine interface](machine-interface.md#stowage-resolve)) |
 | `resolve --after` | `{"format", "name", "channel", "after", "releases": [{"version", "revision", "yanked", "changelog"}]}` ([machine interface](machine-interface.md#stowage-resolve---after)) |
@@ -1043,7 +1048,7 @@ alone, where the registry deletes a tag alone. Removing a tag never
 relies on a registry deleting a tag: one that refuses has the manifest deleted by digest when no
 other tag holds it, through `registry.delete` (`oci`: the distribution API, the default;
 `github`: GitHub's packages API, for ghcr, whose distribution API deletes nothing — the token
-needs `delete:packages`).
+needs `delete:packages`; a workflow's own token, its repository the role Admin on the package).
 
 **A disk's push** goes up in chunks (the OCI distribution API's chunked upload, 1 to 64 MiB each but
 the last, raised to the `OCI-Chunk-Min-Length` a registry answers, sized to about a minute at the
@@ -1206,6 +1211,118 @@ cosign verify --certificate-identity https://github.com/acme/notes/.github/workf
 
 Give the ref too: without it cosign also takes a run on a branch that called the workflow at the tag, which installs refuse. The
 repository's numeric ids are checked by installs alone.
+
+**A release by a GitHub workflow** (`stowage workflow`). It writes two workflows in the repository's
+`.github/workflows`, for a project that signs with `cosign-keyless` alone and publishes to `ghcr.io`:
+
+- the one `cosign-keyless` names (`release.yml`): a pushed release tag builds, signs and publishes the
+  release; started by hand on a release's tag it does it again (`release`), publishes the release
+  on another channel (`promote`) or withdraws it (`yank`);
+- `verify-<name>-releases.yml`: each Monday, and by hand, it verifies every release not yanked.
+
+```bash
+stowage lock && stowage workflow      # with the release of stowage the jobs are to run
+git add .github stowage.lock && git commit -m "release workflow"
+git tag v1.4.0 && git push origin main v1.4.0
+```
+
+`--channel C` is the channel a pushed tag publishes on (default as `ship`'s). `--since YYYY-MM-DD` has the weekly
+workflow list the releases published before that day, and not verify them: a project that moved from a key to
+the workflow gives the day of its first release signed by the workflow, as nothing it still trusts signed those
+before. `--check` writes nothing and fails when the files are not what it would write (their first line names the
+flags they were written with). Run it again when an image, the OS bundle or a disk
+format is added or removed, and after `stowage lock --update`: the files hold the version and
+SHA-256 of the `stowage` that wrote them, which the jobs download from Stowage's GitHub release and hold to it: the
+command reads that release's `SHA256SUMS` on github.com, and refuses to run from any executable but its
+`stowage-linux-amd64`. A file it did not write, or wrote for another spec of the repository, is never replaced;
+two projects of one repository name two workflows in `cosign-keyless`. A spec given with `-f` is given to every job. A version's revision 2 is released from the tag `v1.4.0-r2`.
+
+What each job may do:
+
+| Job | Runs the project's code | Token |
+|---|---|---|
+| `tag` (the tag is on the default branch) | no | reads the code |
+| `release` (lint; the version, which must be the tag's, and the changelog), one per image, `os-bundle`, one per disk format | yes | reads the code and the packages |
+| `inspect` (SBOMs, `govulncheck`), `verify` (the release read back) | no | the same |
+| `publish`, `promote`, `yank` | no | writes the packages and signs, in the environment `release` |
+
+No secret is set but `registry.pull`'s password when it is not `none`: give it as a repository secret
+named as its `token_env`. `registry.push` is a `token` whose `token_env` receives the job's own
+`GITHUB_TOKEN`; `registry.delete: github` takes the same one, and is required of a project with disks, whose older ones each new set
+replaces. A release published whose cleanup failed (`ship`'s exit 3) is a warning of the run, not a failure. Every action is pinned by commit.
+The disks are made by every tag's push with `shapes.kairos.disks: always`; else by the pushes made while the
+repository variable `STOWAGE_DISKS` is `true` (`gh variable set STOWAGE_DISKS --body true`, before the tag is pushed), or by starting
+the workflow by hand with `disks` (the variable, set on the repository and not on the environment, is for pushed tags alone). A release out without disks on an immutable channel stays without: set the variable and push its next revision's tag. In a public repository `publish` and `promote` add GitHub's build provenance to each
+artifact (`gh attestation verify oci://<artifact>@sha256:… --repo <owner>/<name>`): it is never what an install checks.
+A failed run is run again from its failed jobs, within 3 days (what the jobs hand over is kept that long), or whole
+from the same tag: what is published already is not made again.
+
+Set up once, in the repository's settings:
+
+1. *A tag ruleset* on the form of the release tags, creation, update and deletion restricted to those who
+   may release: whoever can push such a tag releases, and keyless signing adds no other check.
+2. *The environment `release`*, limited to those tags, with required reviewers if a person is to approve each
+   release. GitHub makes it with no rule at the first run otherwise.
+3. *Packages first pushed by hand* each give the repository the role Admin ("Manage Actions access" in the
+   package's settings): Write is enough to publish, and GitHub lets only Admin delete the versions `registry.delete: github` removes
+   (older disks). A package the workflow itself creates gives it. Every ship checks its account may write each repository before it builds or
+   writes, and names those that refuse. With `registry.pull: none` each new package is made public once.
+
+`stowage workflow` refuses a project such a workflow cannot release, naming the key: a `cosign-key` beside
+(during a move from a key to the workflow, ship from a job of your own that holds the key), another registry
+than ghcr.io, `version.scheme: command`. The images of `cloud_publish` are not registered by it: no cloud's setting is given to a job.
+It replaces neither Authenticode nor Apple's signing and notarization, which stay the project's with its own keys.
+
+*Untracked files* (`images.<key>.untracked`: a binary another machine makes, a macOS runner's) come from a workflow of the
+project's own, `.github/workflows/untracked-<name>.yml` (`name` the spec's), which the release calls with a read-only token. It is
+`on: workflow_call`, uploads one artifact named `untracked` holding each file at its path from the project's directory,
+and has an output `sha256` of `<sha256>  <path>` lines, ` executable` after the path of a file the image is to get
+with that mode; each file is taken for the SHA-256 given there. It runs for a promotion too, which is refused unless
+it makes the same files again: start `release` on the tag with the other channel instead.
+When it makes no file (each `required: false`), its output is empty and it uploads no artifact.
+
+**A release made by several jobs** (`stowage build`, `stowage inspect`, `stowage ship --parts`), which that
+workflow runs, and any other CI may. `ship` builds, signs and publishes in one process; split, no project code runs where
+the registry can be written or a release signed, and each job has a runner's disk to itself:
+
+```bash
+stowage build release --out parts          # prints: release sha256:…
+stowage build image/api --out parts --parts got --expect release=sha256:…
+stowage build os-bundle --out parts --parts got --expect release=sha256:… --expect image/api=sha256:…
+stowage build disk/qcow2 --out parts --parts got --expect release=sha256:… --expect os-bundle=sha256:…
+stowage inspect --out parts --parts got --expect …   # when the project signs
+stowage ship --parts got --expect release=sha256:… --expect image/api=sha256:… --expect inspect=sha256:…
+```
+
+- `build NODE…` writes a *part* per node, a directory of `--out` named as the node with `-` for `/`
+  (`image-api`), and nothing to the registry. The nodes are `release` (runs lint, then records the
+  version, the changelog, `--channel` and `--revision`), `image/<name>` for each image built
+  (not one pinned by `ref`), `os-bundle` and `disk/<format>`; one run may build several, each reading
+  those it needs. Each part made is a line of standard output,
+  `NODE DIGEST`; an artifact the registry already holds for these inputs makes no part and no line. The log is on standard
+  error. A part already in `--out` is refused.
+- `build release --tag TAG` refuses a git tag that is not the one `cosign-keyless` releases this version from,
+  and takes the revision from it (`v1.4.0-r2`: 2), in place of `--revision`.
+- `inspect` makes the part `inspect`: the SBOM of each image and of the OS bundle that has none
+  attested yet, and what `govulncheck` says of their Go programs. It needs the parts of every image and of the OS bundle.
+- `ship --parts DIR` publishes the parts: it builds nothing, reads no built content for an SBOM, runs
+  no lint and none of the project's programs. `version.scheme: command` is refused. The
+  installer, the chart, the OpenTofu package and the audit gate are still this job's. Disks are
+  published when `--disks` is given or a `disk/…` part is.
+- `promote --parts DIR --expect release=… --expect inspect=… --to C` promotes the release the part `release` names (`inspect`
+  when the project signs, made of that release alone: it gives the audit gate its VEX), with no `<version>`,
+  `--from` nor `--revision`, and runs none of the project's programs either.
+- `--parts DIR` holds parts, one directory each, and `--expect NODE=DIGEST` (repeatable) names each
+  by the digest its job printed; `NODE=` says that the job made none. Carry the digests apart from the
+  directories, where no other job can change them (a GitHub job's outputs): a part whose content differs in any
+  file, one not expected, one expected and missing, and one made by another version of Stowage are refused, as is an empty `--parts`.
+- Every job works from the same commit, with the same untracked files, the same `registry.pull` account (its
+  variable set in each job: the account is part of the installer; `build` and `inspect` refuse to start without it), and the same channel and
+  revision. Given the part `release`, each command takes the version, changelog, channel and revision from it, and
+  refuses `--channel` and `--revision`; `ship` and `promote` need it. A part made of other inputs is refused, and one
+  missing is named with the job to run again, before anything is written.
+- `build` and `inspect` read the registry with `registry.push`'s account, which a read-only token
+  serves. Neither needs a signing key nor a workflow identity.
 
 **Signing keys.** A key is ECDSA P-256, P-384 or P-521; make a new one on P-384 (CNSA 1.0's
 curve). `lint` refuses a key of another kind and warns of a P-256 key in `public_keys`, naming the

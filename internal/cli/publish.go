@@ -56,20 +56,26 @@ func (o *options) lintGate() error {
 type access int
 
 const (
-	readAccess  access = iota // registry.pull: what operators hold
-	writeAccess               // registry.push: the publisher's
-	listAccess                // registry.pull, reading manifests only: no signature is checked
-	pruneAccess               // registry.push, deleting alone: no signature is made, so no workflow is needed
+	readAccess    access = iota // registry.pull: what operators hold
+	writeAccess                 // registry.push: the publisher's
+	listAccess                  // registry.pull, reading manifests only: no signature is checked
+	pruneAccess                 // registry.push, deleting alone: no signature is made, so no workflow is needed
+	buildAccess                 // registry.push, read alone, by a job that builds a part: nothing is signed nor checked
+	inspectAccess               // registry.push, read alone, by the job that inspects them: signatures are checked
 )
 
 // writes reports whether the command changes the registry, with the push account.
 func (a access) writes() bool { return a == writeAccess || a == pruneAccess }
 
+// ships reports whether the command plans a ship, with the push account: it knows what a release is
+// made of.
+func (a access) ships() bool { return a.writes() || a == buildAccess || a == inspectAccess }
+
 // publisher opens a Publisher on the project's registry. Read-only commands use the pull account,
 // so a check never needs the publisher's secret.
 func (o *options) publisher(ctx context.Context, p *project.Project, a access) (*publish.Publisher, error) {
 	cred, key := p.Spec.Registry.Push, "registry.push"
-	if !a.writes() {
+	if !a.ships() {
 		cred, key = p.Spec.Registry.Pull, "registry.pull"
 	}
 	kc, err := registry.Keychain(cred, o.getenv)
@@ -81,7 +87,7 @@ func (o *options) publisher(ctx context.Context, p *project.Project, a access) (
 	var up publish.CloudUploader
 	var cloudVars map[string]map[string]string
 	var cloudErr error
-	if a.writes() && (builder == nil || kairosShape) {
+	if a.ships() && (builder == nil || kairosShape) {
 		// Builds land in the user's cache, on disk: an OS bundle and its disks are gigabytes.
 		cache, err := o.userCacheDir()
 		if err != nil {
@@ -101,9 +107,17 @@ func (o *options) publisher(ctx context.Context, p *project.Project, a access) (
 	}
 	// A large blob's push logs its progress where the run logs; on a terminal, as a progress bar.
 	log := o.log()
-	reg := registry.New(kc, append(slices.Clip(o.registryOpts), registry.WithLog(log), registry.WithProgress(log))...)
+	opts := append(slices.Clip(o.registryOpts), registry.WithLog(log), registry.WithProgress(log))
+	if a == buildAccess || a == inspectAccess {
+		over, err := o.parts.Overlay()
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, registry.WithOverlay(over))
+	}
+	reg := registry.New(kc, opts...)
 	var signer publish.Signer
-	if a != listAccess {
+	if a != listAccess && a != buildAccess {
 		if signer, err = o.signer(ctx, p, kc, a, reg); err != nil {
 			return nil, err
 		}
@@ -111,7 +125,7 @@ func (o *options) publisher(ctx context.Context, p *project.Project, a access) (
 	var pull *payload.Account
 	var del publish.Deleter
 	var sboms publish.SBOMMaker
-	if a.writes() && p.Spec.Signs() {
+	if (a.writes() || a == inspectAccess) && p.Spec.Signs() {
 		if sboms, err = o.sbomMaker(p, kc); err != nil {
 			return nil, err
 		}
@@ -125,7 +139,7 @@ func (o *options) publisher(ctx context.Context, p *project.Project, a access) (
 	}
 	// The judge of the Go binaries a signed release carries, for the VEX beside their SBOMs.
 	var vex publish.VEXJudge
-	if a.writes() && p.Spec.Signs() {
+	if (a.writes() || a == inspectAccess) && p.Spec.Signs() {
 		cache, err := o.userCacheDir()
 		if err != nil {
 			return nil, err
@@ -133,15 +147,17 @@ func (o *options) publisher(ctx context.Context, p *project.Project, a access) (
 		vex = publish.Govulncheck{Cache: filepath.Join(cache, "stowage", "govulncheck"), DB: o.getenv(GovulnDBEnv)}
 	}
 	var installers installerbin.Set
-	if a.writes() {
+	if a.ships() {
 		if installers, err = o.installerSet(); err != nil {
 			return nil, fmt.Errorf("this stowage's installers: %w", err)
 		}
 		if pull, err = o.pullAccount(p); err != nil {
 			return nil, err
 		}
-		if del, err = o.deleter(p); err != nil {
-			return nil, err
+		if a.writes() {
+			if del, err = o.deleter(p); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return &publish.Publisher{
@@ -157,6 +173,7 @@ func (o *options) publisher(ctx context.Context, p *project.Project, a access) (
 		Cloud:          up,
 		CloudVars:      cloudVars,
 		CloudErr:       cloudErr,
+		Parts:          o.parts,
 		Deleter:        del,
 		StowageVersion: o.buildVersion,
 		Installer:      installers,
@@ -368,6 +385,9 @@ func (o *options) printRelease(p *project.Project, r *publish.Ref) error {
 		if r.AuditOverride != "" {
 			out["audit_override"] = r.AuditOverride
 		}
+		if o.artifacts != nil {
+			out["artifacts"] = o.artifacts
+		}
 		return o.emitJSON(out)
 	}
 	m := r.Manifest
@@ -505,6 +525,12 @@ func (o *options) ship(ctx context.Context, channel string, revision int, want s
 	if _, err := o.recipeCache(); err != nil {
 		return err
 	}
+	if err := o.readParts(); err != nil {
+		return err
+	}
+	if o.parts != nil {
+		return o.shipParts(ctx, disks)
+	}
 	if err := o.lintGate(); err != nil {
 		return err
 	}
@@ -526,8 +552,16 @@ func (o *options) ship(ctx context.Context, channel string, revision int, want s
 	if err != nil {
 		return err
 	}
-	// lint warns of a version out of its month; a ship of it is refused unless the channel holds
-	// it already (a ship resumed, or a later revision of a version out).
+	if err := o.monthGuard(ctx, pub, p, channel, v); err != nil {
+		return err
+	}
+	r, err := pub.Ship(ctx, publish.ShipOptions{Version: v, Channel: channel, Revision: revision, Disks: disks})
+	return o.shipped(p, pub, r, err)
+}
+
+// monthGuard refuses the ship of a version out of its month, of which lint warns, unless the channel
+// holds it already (a ship resumed, or a later revision of a version out).
+func (o *options) monthGuard(ctx context.Context, pub *publish.Publisher, p *project.Project, channel, v string) error {
 	if gerr := p.Scheme.Guard(v, o.now()); gerr != nil {
 		out, err := o.released(ctx, pub, p, channel, v)
 		if err != nil {
@@ -537,7 +571,17 @@ func (o *options) ship(ctx context.Context, channel string, revision int, want s
 			return fmt.Errorf("version.scheme month_guard: %w; not shipped", gerr)
 		}
 	}
-	r, err := pub.Ship(ctx, publish.ShipOptions{Version: v, Channel: channel, Revision: revision, Disks: disks})
+	return nil
+}
+
+// shipped prints what a ship or a promotion published, r, or its failure err.
+func (o *options) shipped(p *project.Project, pub *publish.Publisher, r *publish.Ref, err error) error {
+	if r != nil && o.json {
+		var rerr error
+		if o.artifacts, rerr = pub.References(r); rerr != nil {
+			return errors.Join(err, rerr)
+		}
+	}
 	o.log().Finish(err)
 	if err := o.published(p, r, err); err != nil {
 		return err
@@ -572,6 +616,11 @@ func shipCmd(o *options) *cobra.Command {
 		Short: "Build what changed, push the release and move the channel pointer",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if o.from != "" {
+				if err := noReleaseFlags(cmd); err != nil {
+					return err
+				}
+			}
 			return o.ship(cmd.Context(), channel, revision, "", disks || o.envDisks())
 		},
 	}
@@ -579,6 +628,7 @@ func shipCmd(o *options) *cobra.Command {
 	c.Flags().StringVar(&channel, "channel", "", "channel (default: the one that moves latest, else the first)")
 	c.Flags().IntVar(&revision, "revision", 1, "package revision")
 	c.Flags().BoolVar(&o.json, "json", false, "machine-readable output")
+	o.partFlags(c)
 	o.auditFlags(c)
 	return c
 }
@@ -625,10 +675,24 @@ func promoteCmd(o *options) *cobra.Command {
 	var from, to string
 	var revision int
 	c := &cobra.Command{
-		Use:   "promote <version> --from <channel> --to <channel>",
+		Use:   "promote [<version>] --from <channel> --to <channel>",
 		Short: "Publish a release on another channel by re-tagging it; nothing is rebuilt",
-		Args:  cobra.ExactArgs(1),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if o.from != "" { // the version is the part release's
+				return cobra.NoArgs(cmd, args)
+			}
+			return cobra.ExactArgs(1)(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := o.readParts(); err != nil {
+				return err
+			}
+			if o.parts != nil {
+				return o.promoteParts(cmd, to)
+			}
+			if from == "" {
+				return errors.New("--from is required: the channel to promote from")
+			}
 			if err := o.lintGate(); err != nil {
 				return err
 			}
@@ -654,20 +718,15 @@ func promoteCmd(o *options) *cobra.Command {
 				return err
 			}
 			r, err := pub.Promote(cmd.Context(), v, from, to, revision)
-			o.log().Finish(err)
-			if err := o.published(p, r, err); err != nil {
-				return err
-			}
-			o.printBootstrap(p, r)
-			return nil
+			return o.shipped(p, pub, r, err)
 		},
 	}
-	c.Flags().StringVar(&from, "from", "", "source channel (required)")
+	c.Flags().StringVar(&from, "from", "", "source channel (required without --parts)")
 	c.Flags().StringVar(&to, "to", "", "target channel (required)")
 	c.Flags().IntVar(&revision, "revision", 1, "package revision")
 	c.Flags().BoolVar(&o.json, "json", false, "machine-readable output")
+	o.partFlags(c)
 	o.auditFlags(c)
-	_ = c.MarkFlagRequired("from")
 	_ = c.MarkFlagRequired("to")
 	return c
 }

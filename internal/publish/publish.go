@@ -81,6 +81,12 @@ type Publisher struct {
 	// nothing).
 	Registry, Upstream, Anonymous *registry.Client
 	Builder                       Builder
+	// Parts are the artifacts other jobs built, published in place of a build (nil: none was handed
+	// over).
+	Parts *Parts
+	// building is set while a job of a split ship makes its part: nothing is signed or attested, and
+	// a build's result goes to its part.
+	building *building
 	// Signer signs and checks every image and release manifest when the project configures
 	// signing; it is required then.
 	Signer Signer
@@ -531,8 +537,9 @@ func (p *Publisher) letThrough(ctx context.Context, tag string, targets []sbom.T
 	return override, nil
 }
 
-// signed reports whether the project signs its releases.
-func (p *Publisher) signed() bool { return p.Project.Spec.Signs() }
+// signed reports whether what the run writes is signed: the project signs its releases, and the run
+// publishes.
+func (p *Publisher) signed() bool { return p.building == nil && p.Project.Spec.Signs() }
 
 // verifyOnce is check, the check of d's signature, its nil answer kept for the running ship
 // (trusted).
@@ -788,6 +795,14 @@ func (p *Publisher) ensureSBOM(ctx context.Context, d name.Digest, platform stri
 		return errors.New("signing is configured and no signer or SBOM maker is set: refusing to publish an image without its SBOM")
 	}
 	return p.ensureAttested(ctx, d, func() ([]byte, error) {
+		if doc, err := p.Parts.sbomOf(d); err != nil || doc != nil {
+			return doc, err
+		}
+		// Of a release made by several jobs, this one makes the installer alone: what another built
+		// or took from upstream is read by the job that inspects it.
+		if p.Parts != nil && !p.isInstaller(d) {
+			return nil, fmt.Errorf("the SBOM of %s: the part %s holds none: run its job again (stowage inspect)", d, NodeInspect)
+		}
 		doc, err := p.SBOM.SBOM(ctx, d, platform)
 		if err != nil {
 			return nil, fmt.Errorf("the SBOM of %s: %w", d, err)
@@ -875,28 +890,22 @@ type imagePlan struct {
 	digest string      // known up front for keep, retag and copy
 }
 
-// Ship publishes the project's current tree as a release of the channel.
-func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
+// shipPlan is what a ship publishes and what of it is missing, before anything is built or written.
+type shipPlan struct {
+	g         *graph.Graph
+	release   graph.Node
+	tag       string
+	channel   spec.Channel
+	untracked string
+	existing  *Ref   // the release published under tag
+	sources   []*Ref // releases whose artifacts may be re-tagged
+	plans     []*imagePlan
+}
+
+// planShip plans the ship o, setting what of o the project decides (its disks, its changelog). It
+// writes nothing, and refuses what a ship must not publish.
+func (p *Publisher) planShip(ctx context.Context, o *ShipOptions) (*shipPlan, error) {
 	s := p.Project.Spec
-	p.trusted.Lock()
-	p.trusted.signed, p.trusted.attested, p.trusted.each = map[string]bool{}, map[string][]byte{}, map[string]bool{}
-	p.trusted.Unlock()
-	defer func() {
-		p.trusted.Lock()
-		p.trusted.signed, p.trusted.attested, p.trusted.each = nil, nil, nil
-		p.trusted.Unlock()
-	}()
-	if p.signed() && p.Signer == nil {
-		return nil, errors.New("signing is configured and no signer is set: refusing to publish an unsigned release")
-	}
-	if err := p.readyToPublish(); err != nil {
-		return nil, err
-	}
-	// The audit gate is checked before anything is built; it judges the release later.
-	policy, err := p.auditPolicy()
-	if err != nil {
-		return nil, err
-	}
 	ch, ok := s.Channels[o.Channel]
 	if !ok {
 		return nil, fmt.Errorf("channel %q is not declared", o.Channel)
@@ -926,6 +935,10 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 	}
 	relNode, _ := g.Node(graph.KindRelease)
 	o.changelog = g.Changelog
+	// A promotion's was made for the channel it comes from (Promote compares it).
+	if part := p.Parts.Node(NodeRelease); part != nil && o.Promoted == nil && part.Inputs != relNode.Inputs {
+		return nil, fmt.Errorf("%s: its part was made of the inputs %s, and this run's are %s: %s", NodeRelease, part.Inputs, relNode.Inputs, sameInputs)
+	}
 	// A promotion builds nothing: it carries what its release was built with.
 	untracked := ""
 	switch {
@@ -952,7 +965,8 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 
 	// A mutable tag rebuilt with other inputs and no --disks would keep disks of the build it
 	// replaces, whose OS bundle is not the new one's: refused before anything is written.
-	if p.hasOS() && !o.Disks && existing != nil && existing.Manifest.Inputs != relNode.Inputs && len(existing.Manifest.Artifacts.Disks) > 0 {
+	// The job that publishes decides it for those that build.
+	if p.building == nil && p.hasOS() && !o.Disks && existing != nil && existing.Manifest.Inputs != relNode.Inputs && len(existing.Manifest.Artifacts.Disks) > 0 {
 		there, err := p.present(ctx, diskSet{disks: existing.Manifest.Artifacts.Disks})
 		if err != nil {
 			return nil, err
@@ -1016,6 +1030,42 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 			return nil, p.privateError(private, "then ship again")
 		}
 	}
+	sp := &shipPlan{g: g, release: relNode, tag: tag, channel: ch, untracked: untracked, existing: existing, sources: sources, plans: plans}
+	if p.Parts != nil && p.building == nil && !o.NoBuild {
+		if err := p.checkParts(ctx, o, sp); err != nil {
+			return nil, err
+		}
+	}
+	return sp, nil
+}
+
+// Ship publishes the project's current tree as a release of the channel.
+func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
+	s := p.Project.Spec
+	p.trusted.Lock()
+	p.trusted.signed, p.trusted.attested, p.trusted.each = map[string]bool{}, map[string][]byte{}, map[string]bool{}
+	p.trusted.Unlock()
+	defer func() {
+		p.trusted.Lock()
+		p.trusted.signed, p.trusted.attested, p.trusted.each = nil, nil, nil
+		p.trusted.Unlock()
+	}()
+	if p.signed() && p.Signer == nil {
+		return nil, errors.New("signing is configured and no signer is set: refusing to publish an unsigned release")
+	}
+	if err := p.readyToPublish(); err != nil {
+		return nil, err
+	}
+	// The audit gate is checked before anything is built; it judges the release later.
+	policy, err := p.auditPolicy()
+	if err != nil {
+		return nil, err
+	}
+	sp, err := p.planShip(ctx, &o)
+	if err != nil {
+		return nil, err
+	}
+	g, relNode, tag, ch, untracked, existing, sources, plans := sp.g, sp.release, sp.tag, sp.channel, sp.untracked, sp.existing, sp.sources, sp.plans
 	// The published release's installer is made again from its manifest, before anything is
 	// written: the same release makes the same installer, and on an immutable channel one that
 	// would differ is refused here.
@@ -1067,6 +1117,9 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 			return nil, fmt.Errorf("chart: %s %s is published on the immutable channel %s with the chart %s, and it would now be %s; publish a new revision (--revision %d)",
 				s.Name, tag, o.Channel, had, h, o.Revision+1)
 		}
+	}
+	if err := p.checkPush(ctx, plans, o.Channel); err != nil {
+		return nil, err
 	}
 	skipped := skippedNodes(g)
 	if len(skipped) > 0 {
@@ -1635,6 +1688,13 @@ func (p *Publisher) prepareImage(ctx context.Context, v string, pl *imagePlan) e
 	default:
 		return nil
 	}
+	node := graph.KindImage + "/" + pl.image
+	if d, ok, err := p.take(ctx, node, repo, pl.node.Inputs); err != nil {
+		return err
+	} else if ok {
+		pl.action, pl.from, pl.digest = actRetag, d, d.DigestStr()
+		return nil
+	}
 	p.logf("image %s: build", pl.image)
 	req := BuildRequest{Image: pl.image, Inputs: pl.node.Inputs, Recipe: pl.node.Recipe}
 	if pl.node.ReadsVersion {
@@ -1661,7 +1721,7 @@ func (p *Publisher) prepareImage(ctx context.Context, v string, pl *imagePlan) e
 	if err != nil {
 		return err
 	}
-	if err := p.Registry.WriteImage(ctx, dst, annotated); err != nil {
+	if err := p.putImage(ctx, node, pl.node.Inputs, dst, annotated, nil); err != nil {
 		return err
 	}
 	pl.action, pl.from, pl.digest = actRetag, dst, d.String()

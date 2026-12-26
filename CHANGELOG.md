@@ -13,6 +13,14 @@ follow [SemVer](https://semver.org/).
   keeps `cosign-key`. A project moving from a key lists both providers while an install may run an
   earlier release. `stowage resolve` and `fetch` take the identity as a `--key` file (capability
   `keyless-identity`).
+- **A release by a GitHub workflow** (`stowage workflow`): writes the GitHub Actions workflow that
+  builds, signs and publishes a release from a pushed tag, with no key or token to keep, and
+  promotes or yanks one by hand; and a weekly one that verifies every release. No job that runs the
+  project's code can write to the registry or sign.
+- **A release made by several jobs of any CI**: `stowage build` and `stowage inspect` make its parts with a
+  registry account that only reads, and `stowage ship --parts` (or `promote --parts`) publishes and signs them,
+  running none of the project's code. `stowage ship` alone still does it all.
+- `ship --json` and `promote --json` list what was published (`artifacts`), each by digest.
 
 ### Changed
 
@@ -20,6 +28,8 @@ follow [SemVer](https://semver.org/).
   other keys under it, or on one line `signing: [{ provider: cosign-key, … }]`. The form without
   the list is refused, naming this edit. Nothing changes for an install: same keys, same
   signatures, and no artifact is rebuilt for it.
+- A ship whose account may not write a repository of the release is refused before it builds, naming
+  every such repository.
 
 ## [0.75.0] - 2026-12-21
 

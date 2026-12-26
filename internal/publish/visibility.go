@@ -15,6 +15,31 @@ func (p *Publisher) anonymousReads() bool {
 	return p.Project.Spec.Registry.Pull.Name == "none" && p.Anonymous != nil
 }
 
+// checkPush refuses, before anything is built or written, an account that may not write every
+// repository a release of the channel writes, naming each one.
+func (p *Publisher) checkPush(ctx context.Context, plans []*imagePlan, channel string) error {
+	var refused []string
+	for _, r := range p.shipRepos(plans, channel) {
+		repo, err := p.Registry.Repo(r)
+		if err != nil {
+			return err
+		}
+		ok, err := p.Registry.MayPush(ctx, repo)
+		if err != nil {
+			return fmt.Errorf("registry.push: %s: %w", r, err)
+		}
+		if !ok {
+			refused = append(refused, r)
+		}
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	slices.Sort(refused)
+	return fmt.Errorf("registry.push: its account may not write %s: give it the right (on ghcr, a package first pushed by hand grants a workflow's repository the role Admin once (Write, where nothing is ever deleted), in its package settings, \"Manage Actions access\"), then run again",
+		strings.Join(slices.Compact(refused), ", "))
+}
+
 // privateRepos are the repositories among repos that hold tags the publisher reads and that refuse
 // an anonymous read, sorted. A repository not written yet holds none: its first push creates it,
 // and the checks after the pushes see it.
@@ -94,6 +119,20 @@ func (p *Publisher) releaseRefs(rel *Ref) ([]name.Reference, error) {
 		refs = append(refs, d)
 	}
 	return refs, nil
+}
+
+// References are what a release is made of, each `<repository>@<digest>`: its images, OS bundle, disks,
+// chart, OpenTofu package, installer and release manifest.
+func (p *Publisher) References(rel *Ref) ([]string, error) {
+	refs, err := p.releaseRefs(rel)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range refs {
+		out = append(out, r.Name())
+	}
+	return out, nil
 }
 
 // imageRefs are the images planned, by digest.

@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -179,7 +180,7 @@ func (p *Publisher) planOS(ctx context.Context, o ShipOptions, disks bool, tag s
 	if !disks {
 		return pl, nil
 	}
-	var missing []string
+	missing := false
 	for _, f := range p.Project.Spec.Shapes.Kairos.Formats() {
 		dt, err := p.Registry.Tag(p.diskRepo(), release.DiskTag(tag, f))
 		if err != nil {
@@ -200,14 +201,17 @@ func (p *Publisher) planOS(ctx context.Context, o ShipOptions, disks bool, tag s
 			if o.NoBuild {
 				return nil, fmt.Errorf("disk %s: no published disk has these inputs (%s); the tree differs from the release being promoted", f, a.key)
 			}
-			missing = append(missing, f)
+			missing = true
 		}
 		pl.disks = append(pl.disks, a)
 	}
-	if len(missing) > 0 {
-		if err := p.buildDisks(ctx, o, osRef, missing, pl.disks); err != nil {
+	if missing {
+		if err := p.buildDisks(ctx, o, osRef, pl.disks); err != nil {
 			return nil, err
 		}
+	}
+	if p.building != nil {
+		return pl, nil // a job makes the disks it was asked alone, and signs none
 	}
 	for _, a := range pl.disks {
 		d, err := p.Registry.Digest(p.diskRepo(), a.digest)
@@ -235,6 +239,12 @@ func preloaded(images map[string]string) map[string]string {
 
 // buildOS builds the bundle with the release's images preloaded and pushes it by digest.
 func (p *Publisher) buildOS(ctx context.Context, o ShipOptions, a *artifact, images, configs, manifests map[string]string) error {
+	if d, ok, err := p.take(ctx, graph.KindOSBundle, p.osRepo(), a.key); err != nil {
+		return err
+	} else if ok {
+		a.action, a.from, a.digest = actRetag, d, d.DigestStr()
+		return nil
+	}
 	if p.WorkDir == "" {
 		return errors.New("os bundle: no work directory to build in")
 	}
@@ -310,7 +320,7 @@ func (p *Publisher) buildOS(ctx context.Context, o ShipOptions, a *artifact, ima
 	if err != nil {
 		return err
 	}
-	if err := p.Registry.WriteImage(ctx, dst, annotated); err != nil {
+	if err := p.putImage(ctx, graph.KindOSBundle, a.key, dst, annotated, images); err != nil {
 		return err
 	}
 	a.action, a.from, a.digest = actRetag, dst, d.String()
@@ -358,11 +368,11 @@ func (p *Publisher) bundledCtl(o ShipOptions, key string, images, configs, manif
 // <repository>:PreloadTag(digest).
 func (p *Publisher) preload(ctx context.Context, img, digest, manifest, path string) (err error) {
 	repo := p.imageRepo(img)
-	ref, err := p.Registry.Digest(repo, manifest)
+	from, ref, err := p.source(img, repo, manifest)
 	if err != nil {
 		return err
 	}
-	image, err := p.Registry.Image(ctx, ref)
+	image, err := from.Image(ctx, ref)
 	if err != nil {
 		return err
 	}
@@ -508,8 +518,27 @@ func (p *Publisher) bundleMiB(ctx context.Context, osRef name.Digest) (int64, er
 	return n, nil
 }
 
-// buildDisks makes the disks of formats from the bundle at osRef and pushes each by digest.
-func (p *Publisher) buildDisks(ctx context.Context, o ShipOptions, osRef name.Digest, formats []string, plans []*artifact) error {
+// buildDisks makes the disks of plans to build from the bundle at osRef and pushes each by digest,
+// those of a part taken from it.
+func (p *Publisher) buildDisks(ctx context.Context, o ShipOptions, osRef name.Digest, plans []*artifact) error {
+	var formats []string
+	for _, a := range plans {
+		if a.action != actBuild || p.building != nil && !p.building.wants(NodeDisk(a.format)) {
+			continue // another format is another job's
+		}
+		d, ok, err := p.take(ctx, NodeDisk(a.format), p.diskRepo(), a.key)
+		if err != nil {
+			return err
+		}
+		if ok {
+			a.action, a.from, a.digest = actRetag, d, d.DigestStr()
+		} else {
+			formats = append(formats, a.format)
+		}
+	}
+	if len(formats) == 0 {
+		return nil
+	}
 	if p.Disks == nil {
 		return errors.New("disks: no disk builder")
 	}
@@ -559,7 +588,7 @@ func (p *Publisher) buildDisks(ctx context.Context, o ShipOptions, osRef name.Di
 		return err
 	}
 	for _, a := range plans {
-		if a.action != actBuild {
+		if a.action != actBuild || !slices.Contains(formats, a.format) {
 			continue
 		}
 		f := a.format
@@ -592,7 +621,7 @@ func (p *Publisher) buildDisks(ctx context.Context, o ShipOptions, osRef name.Di
 			m.Annotations[release.DiskSeedAnnotation] = strconv.Itoa(kairos.SeedSlot)
 		}
 		p.logf("disk %s: push %s", f, b.Annotations[registry.TitleAnnotation])
-		h, err := p.Registry.PutManifest(ctx, repo, m, nil)
+		h, err := p.putArtifact(ctx, NodeDisk(f), a.key, repo, m)
 		if err != nil {
 			return fmt.Errorf("disk %s: %w", f, err)
 		}

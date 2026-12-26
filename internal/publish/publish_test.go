@@ -235,6 +235,8 @@ type env struct {
 	// a manifest by tag (405), as a registry deleting by digest only does.
 	noDisks         bool
 	refuseTagDelete bool
+	// refusePush answers 403 to an upload to a path containing one of them.
+	refusePush []string
 	// ignorePut answers a manifest PUT to a path containing it with 201 and stores nothing.
 	ignorePut string
 	// indexOf maps an image digest to the manifest paths of the indexes naming it: the registry
@@ -378,13 +380,26 @@ func (f *fakeSigner) Attest(_ context.Context, d name.Digest, doc []byte, keys [
 	for _, k := range keys {
 		switch {
 		case k == 0 && !f.untrusted:
-			f.atts[d.String()] = doc
+			f.atts[d.String()] = reencoded(doc)
 		case k == 1:
 			f.secondKey["attest "+d.String()] = true
 		}
 	}
 	f.attest++
 	return nil
+}
+
+// reencoded is doc as a signer writes it in its statement: the same values, other bytes.
+func reencoded(doc []byte) []byte {
+	var v any
+	if json.Unmarshal(doc, &v) != nil {
+		return doc
+	}
+	b, err := json.MarshalIndent(v, "", " ")
+	if err != nil {
+		return doc
+	}
+	return b
 }
 
 func (f *fakeSigner) Attestation(_ context.Context, d name.Digest) ([]byte, error) {
@@ -627,6 +642,10 @@ func newEnv(t *testing.T) *env {
 				http.Error(w, "manifest is referenced by an index", http.StatusForbidden)
 				return
 			}
+		}
+		if r.Method == http.MethodPost && slices.ContainsFunc(e.refusePush, func(f string) bool { return strings.Contains(r.URL.Path, f) }) {
+			http.Error(w, "denied", http.StatusForbidden)
+			return
 		}
 		if e.ignorePut != "" && r.Method == http.MethodPut && strings.Contains(r.URL.Path, e.ignorePut) {
 			w.WriteHeader(http.StatusCreated)

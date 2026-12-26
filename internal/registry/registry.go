@@ -58,6 +58,7 @@ type Client struct {
 	roots       *x509.CertPool
 	log         io.Writer // a large blob's push: its progress and its retries
 	progress    Progress  // a large blob's push and a download, shown as they go in place of their progress lines
+	overlay     *Overlay  // content read before the registry's; nil: none
 	ceilings    sync.Map  // registry host → *chunkCeiling: the largest chunk it takes
 }
 
@@ -164,6 +165,9 @@ func New(keychain authn.Keychain, opts ...Option) *Client {
 		c.own = own
 	}
 	c.rt = httpsOnly{c.rt}
+	if c.overlay != nil {
+		c.rt = overlay{c.overlay, c.rt}
+	}
 	return c
 }
 
@@ -736,6 +740,20 @@ func FileBlob(mt types.MediaType, path string) (Blob, error) {
 		return Blob{}, fmt.Errorf("hash %s: %w", path, err)
 	}
 	return Blob{MediaType: mt, path: path, digest: h, size: n}, nil
+}
+
+// Digest is the blob's digest.
+func (b Blob) Digest() (v1.Hash, error) {
+	d, err := describe(b)
+	return d.Digest, err
+}
+
+// Open reads the blob.
+func (b Blob) Open() (io.ReadCloser, error) {
+	if b.path == "" {
+		return io.NopCloser(bytes.NewReader(b.Data)), nil
+	}
+	return os.Open(b.path)
 }
 
 // layer is the blob as go-containerregistry pushes it.

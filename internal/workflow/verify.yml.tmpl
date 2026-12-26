@@ -1,0 +1,51 @@
+[[.FileHeader]]
+# change that file and run it again, never this one.
+#
+# Verifies every release of [[.Name]] still published, each week: complete, digest-exact, and signed by
+# the release workflow[[if .Since]] (those published before [[.Since]] are listed, not verified)[[end]]. GitHub stops a schedule after 60 days without activity in a public
+# repository, and says so by mail.
+name: verify [[.Name]]'s releases
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: [[.Actions.checkout]]
+        with:
+          persist-credentials: false
+      - name: stowage [[.Stowage]]
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/bin/stowage" https://github.com/norvexlabs/stowage/releases/download/v[[.Stowage]]/stowage-linux-amd64
+          echo "[[.SHA256]]  $RUNNER_TEMP/bin/stowage" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/bin/stowage"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: verify each release
+[[- if .PullEnv]]
+        env:
+          [[.PullEnv]]: ${{ secrets.[[.PullEnv]] }}
+[[- end]]
+        run: |
+          [[.Command]] releases --json > "$RUNNER_TEMP/releases.json"
+[[- if .Since]]
+          jq -r '.[].manifest | select(.date < "[[.Since]]") | "::notice::\(.project_version) on \(.channel), revision \(.revision): published before [[.Since]], not verified"' "$RUNNER_TEMP/releases.json"
+[[- end]]
+          jq -r '.[].manifest | select(.yanked == null[[if .Since]] and .date >= "[[.Since]]"[[end]]) | [.project_version, .channel, .revision] | @tsv' "$RUNNER_TEMP/releases.json" > "$RUNNER_TEMP/list"
+          failed=0
+          while IFS=$'\t' read -r version channel revision; do
+            echo "::group::$version on $channel, revision $revision"
+            [[.Command]] verify "$version" --channel "$channel" --revision "$revision" </dev/null || { echo "::error::$version on $channel, revision $revision does not verify"; failed=1; }
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/list"
+          exit "$failed"

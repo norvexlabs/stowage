@@ -1,0 +1,720 @@
+# Written by `stowage workflow` for stowage.yaml:
+# change that file and run it again, never this one.
+#
+# A pushed release tag builds notes, signs it with this workflow's identity and publishes it on the
+# channel stable. The jobs that build run the project's code with a token that only reads; the
+# jobs that write and sign run none of it, and take a part only for the digest its job gave as an
+# output. Started by hand on a release's tag, it publishes that release again, promotes it to
+# another channel or yanks it.
+name: release
+run-name: ${{ inputs.action || 'release' }} ${{ github.ref_name }}
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do with the release of the tag chosen above
+        type: choice
+        options: [release, promote, yank]
+        default: release
+      channel:
+        description: The channel to release on, promote from or yank from
+        type: string
+        default: stable
+      to:
+        description: "promote: the channel to publish it on too"
+        type: string
+      version:
+        description: "yank: the release's version"
+        type: string
+      revision:
+        description: "yank: its package revision"
+        type: string
+        default: "1"
+      reason:
+        description: "yank: why, shown to operators"
+        type: string
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  # The tag is of the default branch: nothing else runs before it says so.
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: the run is on a tag of the default branch
+        env:
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          [ "$GITHUB_REF_TYPE" = tag ] || { echo "::error::$GITHUB_REF is no tag: push a release tag, or start the workflow on one"; exit 1; }
+          git merge-base --is-ancestor HEAD "refs/remotes/origin/$BRANCH" || { echo "::error::the tag $GITHUB_REF_NAME is not on $BRANCH"; exit 1; }
+
+  # The project's own: it makes the images' untracked files, gives them as the artifact `untracked`
+  # and their SHA-256 as the output `sha256`.
+  untracked:
+    needs: tag
+    if: ${{ inputs.action != 'yank' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/untracked-notes.yml
+
+  # Lint, then the release's version, which must be the tag's, and its changelog, for every job after.
+  release:
+    needs: [tag, untracked]
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && inputs.action != 'yank' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      part: ${{ steps.made.outputs.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: stowage 0.76.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/bin/stowage" https://github.com/norvexlabs/stowage/releases/download/v0.76.0/stowage-linux-amd64
+          echo "abababababababababababababababababababababababababababababababab  $RUNNER_TEMP/bin/stowage" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/bin/stowage"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # The files the project's own workflow made, each taken for the SHA-256 its output names.
+      - if: ${{ needs.untracked.outputs.sha256 != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: untracked
+          path: ${{ runner.temp }}/untracked
+      - name: the untracked files
+        env:
+          SHA256: ${{ needs.untracked.outputs.sha256 }}
+        run: |
+          cd "."
+          for f in web/app.dmg; do
+            sum="$(awk -v f="$f" '$2 == f { print $1 }' <<<"$SHA256")"
+            if [ -z "$sum" ]; then echo "::notice::untracked-notes.yml made no $f"; continue; fi
+            echo "$sum  $RUNNER_TEMP/untracked/$f" | sha256sum --check --strict
+            mode="$(awk -v f="$f" '$2 == f { print $3 == "executable" ? "0755" : "0644" }' <<<"$SHA256")"
+            install -D -m "$mode" "$RUNNER_TEMP/untracked/$f" "$f"
+          done
+      - id: made
+        env:
+          CHANNEL: ${{ inputs.channel || 'stable' }}
+          NOTES_PUSH_TOKEN: ${{ github.token }}
+          NOTES_PULL: ${{ secrets.NOTES_PULL }}
+        run: |
+          stowage -C "." build release --tag "$GITHUB_REF_NAME" --channel "$CHANNEL" --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
+          echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
+      - if: ${{ steps.made.outputs.part != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-release
+          path: ${{ runner.temp }}/parts/release
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
+
+  image-a_b:
+    needs: [release, untracked]
+    if: ${{ !cancelled() && !failure() && needs.release.result == 'success' && inputs.action != 'promote' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      part: ${{ steps.made.outputs.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: stowage 0.76.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/bin/stowage" https://github.com/norvexlabs/stowage/releases/download/v0.76.0/stowage-linux-amd64
+          echo "abababababababababababababababababababababababababababababababab  $RUNNER_TEMP/bin/stowage" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/bin/stowage"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # The files the project's own workflow made, each taken for the SHA-256 its output names.
+      - if: ${{ needs.untracked.outputs.sha256 != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: untracked
+          path: ${{ runner.temp }}/untracked
+      - name: the untracked files
+        env:
+          SHA256: ${{ needs.untracked.outputs.sha256 }}
+        run: |
+          cd "."
+          for f in web/app.dmg; do
+            sum="$(awk -v f="$f" '$2 == f { print $1 }' <<<"$SHA256")"
+            if [ -z "$sum" ]; then echo "::notice::untracked-notes.yml made no $f"; continue; fi
+            echo "$sum  $RUNNER_TEMP/untracked/$f" | sha256sum --check --strict
+            mode="$(awk -v f="$f" '$2 == f { print $3 == "executable" ? "0755" : "0644" }' <<<"$SHA256")"
+            install -D -m "$mode" "$RUNNER_TEMP/untracked/$f" "$f"
+          done
+      - if: ${{ needs.release.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-release
+          path: ${{ runner.temp }}/got/release
+      - id: made
+        env:
+          RELEASE: ${{ needs.release.outputs.part }}
+          NOTES_PUSH_TOKEN: ${{ github.token }}
+          NOTES_PULL: ${{ secrets.NOTES_PULL }}
+        run: |
+          stowage -C "." build image/a.b --parts "$RUNNER_TEMP/got" --expect "release=$RELEASE" --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
+          echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
+      - if: ${{ steps.made.outputs.part != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-image-a.b
+          path: ${{ runner.temp }}/parts/image-a.b
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
+
+  image-a_b_:
+    needs: [release, untracked]
+    if: ${{ !cancelled() && !failure() && needs.release.result == 'success' && inputs.action != 'promote' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      part: ${{ steps.made.outputs.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: stowage 0.76.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/bin/stowage" https://github.com/norvexlabs/stowage/releases/download/v0.76.0/stowage-linux-amd64
+          echo "abababababababababababababababababababababababababababababababab  $RUNNER_TEMP/bin/stowage" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/bin/stowage"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # The files the project's own workflow made, each taken for the SHA-256 its output names.
+      - if: ${{ needs.untracked.outputs.sha256 != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: untracked
+          path: ${{ runner.temp }}/untracked
+      - name: the untracked files
+        env:
+          SHA256: ${{ needs.untracked.outputs.sha256 }}
+        run: |
+          cd "."
+          for f in web/app.dmg; do
+            sum="$(awk -v f="$f" '$2 == f { print $1 }' <<<"$SHA256")"
+            if [ -z "$sum" ]; then echo "::notice::untracked-notes.yml made no $f"; continue; fi
+            echo "$sum  $RUNNER_TEMP/untracked/$f" | sha256sum --check --strict
+            mode="$(awk -v f="$f" '$2 == f { print $3 == "executable" ? "0755" : "0644" }' <<<"$SHA256")"
+            install -D -m "$mode" "$RUNNER_TEMP/untracked/$f" "$f"
+          done
+      - if: ${{ needs.release.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-release
+          path: ${{ runner.temp }}/got/release
+      - id: made
+        env:
+          RELEASE: ${{ needs.release.outputs.part }}
+          NOTES_PUSH_TOKEN: ${{ github.token }}
+          NOTES_PULL: ${{ secrets.NOTES_PULL }}
+        run: |
+          stowage -C "." build image/a_b --parts "$RUNNER_TEMP/got" --expect "release=$RELEASE" --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
+          echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
+      - if: ${{ steps.made.outputs.part != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-image-a_b
+          path: ${{ runner.temp }}/parts/image-a_b
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
+
+  image-a-b:
+    needs: [release, untracked]
+    if: ${{ !cancelled() && !failure() && needs.release.result == 'success' && inputs.action != 'promote' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      part: ${{ steps.made.outputs.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: stowage 0.76.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/bin/stowage" https://github.com/norvexlabs/stowage/releases/download/v0.76.0/stowage-linux-amd64
+          echo "abababababababababababababababababababababababababababababababab  $RUNNER_TEMP/bin/stowage" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/bin/stowage"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # The files the project's own workflow made, each taken for the SHA-256 its output names.
+      - if: ${{ needs.untracked.outputs.sha256 != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: untracked
+          path: ${{ runner.temp }}/untracked
+      - name: the untracked files
+        env:
+          SHA256: ${{ needs.untracked.outputs.sha256 }}
+        run: |
+          cd "."
+          for f in web/app.dmg; do
+            sum="$(awk -v f="$f" '$2 == f { print $1 }' <<<"$SHA256")"
+            if [ -z "$sum" ]; then echo "::notice::untracked-notes.yml made no $f"; continue; fi
+            echo "$sum  $RUNNER_TEMP/untracked/$f" | sha256sum --check --strict
+            mode="$(awk -v f="$f" '$2 == f { print $3 == "executable" ? "0755" : "0644" }' <<<"$SHA256")"
+            install -D -m "$mode" "$RUNNER_TEMP/untracked/$f" "$f"
+          done
+      - if: ${{ needs.release.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-release
+          path: ${{ runner.temp }}/got/release
+      - id: made
+        env:
+          RELEASE: ${{ needs.release.outputs.part }}
+          NOTES_PUSH_TOKEN: ${{ github.token }}
+          NOTES_PULL: ${{ secrets.NOTES_PULL }}
+        run: |
+          stowage -C "." build image/a-b --parts "$RUNNER_TEMP/got" --expect "release=$RELEASE" --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
+          echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
+      - if: ${{ steps.made.outputs.part != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-image-a-b
+          path: ${{ runner.temp }}/parts/image-a-b
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
+
+  image-web:
+    needs: [release, untracked]
+    if: ${{ !cancelled() && !failure() && needs.release.result == 'success' && inputs.action != 'promote' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      part: ${{ steps.made.outputs.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: stowage 0.76.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/bin/stowage" https://github.com/norvexlabs/stowage/releases/download/v0.76.0/stowage-linux-amd64
+          echo "abababababababababababababababababababababababababababababababab  $RUNNER_TEMP/bin/stowage" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/bin/stowage"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # The files the project's own workflow made, each taken for the SHA-256 its output names.
+      - if: ${{ needs.untracked.outputs.sha256 != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: untracked
+          path: ${{ runner.temp }}/untracked
+      - name: the untracked files
+        env:
+          SHA256: ${{ needs.untracked.outputs.sha256 }}
+        run: |
+          cd "."
+          for f in web/app.dmg; do
+            sum="$(awk -v f="$f" '$2 == f { print $1 }' <<<"$SHA256")"
+            if [ -z "$sum" ]; then echo "::notice::untracked-notes.yml made no $f"; continue; fi
+            echo "$sum  $RUNNER_TEMP/untracked/$f" | sha256sum --check --strict
+            mode="$(awk -v f="$f" '$2 == f { print $3 == "executable" ? "0755" : "0644" }' <<<"$SHA256")"
+            install -D -m "$mode" "$RUNNER_TEMP/untracked/$f" "$f"
+          done
+      - if: ${{ needs.release.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-release
+          path: ${{ runner.temp }}/got/release
+      - id: made
+        env:
+          RELEASE: ${{ needs.release.outputs.part }}
+          NOTES_PUSH_TOKEN: ${{ github.token }}
+          NOTES_PULL: ${{ secrets.NOTES_PULL }}
+        run: |
+          stowage -C "." build image/web --parts "$RUNNER_TEMP/got" --expect "release=$RELEASE" --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
+          echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
+      - if: ${{ steps.made.outputs.part != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-image-web
+          path: ${{ runner.temp }}/parts/image-web
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
+
+  # Reads what was built, or what is promoted: the SBOMs, and what govulncheck says of the Go programs.
+  inspect:
+    needs: [release, image-a_b, image-a_b_, image-a-b, image-web, untracked]
+    if: ${{ !cancelled() && !failure() && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      part: ${{ steps.made.outputs.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: stowage 0.76.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/bin/stowage" https://github.com/norvexlabs/stowage/releases/download/v0.76.0/stowage-linux-amd64
+          echo "abababababababababababababababababababababababababababababababab  $RUNNER_TEMP/bin/stowage" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/bin/stowage"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # The files the project's own workflow made, each taken for the SHA-256 its output names.
+      - if: ${{ needs.untracked.outputs.sha256 != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: untracked
+          path: ${{ runner.temp }}/untracked
+      - name: the untracked files
+        env:
+          SHA256: ${{ needs.untracked.outputs.sha256 }}
+        run: |
+          cd "."
+          for f in web/app.dmg; do
+            sum="$(awk -v f="$f" '$2 == f { print $1 }' <<<"$SHA256")"
+            if [ -z "$sum" ]; then echo "::notice::untracked-notes.yml made no $f"; continue; fi
+            echo "$sum  $RUNNER_TEMP/untracked/$f" | sha256sum --check --strict
+            mode="$(awk -v f="$f" '$2 == f { print $3 == "executable" ? "0755" : "0644" }' <<<"$SHA256")"
+            install -D -m "$mode" "$RUNNER_TEMP/untracked/$f" "$f"
+          done
+      - if: ${{ needs.release.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-release
+          path: ${{ runner.temp }}/got/release
+      - if: ${{ needs.image-a_b.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-image-a.b
+          path: ${{ runner.temp }}/got/image-a.b
+      - if: ${{ needs.image-a_b_.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-image-a_b
+          path: ${{ runner.temp }}/got/image-a_b
+      - if: ${{ needs.image-a-b.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-image-a-b
+          path: ${{ runner.temp }}/got/image-a-b
+      - if: ${{ needs.image-web.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-image-web
+          path: ${{ runner.temp }}/got/image-web
+      - id: made
+        env:
+          RELEASE: ${{ needs.release.outputs.part }}
+          IMAGE_A_B: ${{ needs.image-a_b.outputs.part }}
+          IMAGE_A_B_: ${{ needs.image-a_b_.outputs.part }}
+          IMAGE_A_B__: ${{ needs.image-a-b.outputs.part }}
+          IMAGE_WEB: ${{ needs.image-web.outputs.part }}
+          NOTES_PUSH_TOKEN: ${{ github.token }}
+          NOTES_PULL: ${{ secrets.NOTES_PULL }}
+        run: |
+          stowage -C "." inspect --parts "$RUNNER_TEMP/got" --expect "release=$RELEASE" --expect "image/a.b=$IMAGE_A_B" --expect "image/a_b=$IMAGE_A_B_" --expect "image/a-b=$IMAGE_A_B__" --expect "image/web=$IMAGE_WEB" --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
+          echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
+      - if: ${{ steps.made.outputs.part != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-inspect
+          path: ${{ runner.temp }}/parts/inspect
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
+
+  # Writes and signs, alone, and runs none of the project's code. It builds nothing: a part missing,
+  # or not the one its job named, stops it before anything is written.
+  publish:
+    needs: [release, image-a_b, image-a_b_, image-a-b, image-web, inspect, untracked]
+    if: ${{ !cancelled() && !failure() && inputs.action != 'promote' && needs.inspect.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    environment: release
+    # One run writes at a time. GitHub keeps one more waiting and cancels any other: run that again.
+    concurrency:
+      group: stowage-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      id-token: write      # the signing identity
+      attestations: write  # GitHub's provenance
+    outputs:
+      channel: ${{ steps.ship.outputs.channel }}
+      version: ${{ steps.ship.outputs.version }}
+      revision: ${{ steps.ship.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: stowage 0.76.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/bin/stowage" https://github.com/norvexlabs/stowage/releases/download/v0.76.0/stowage-linux-amd64
+          echo "abababababababababababababababababababababababababababababababab  $RUNNER_TEMP/bin/stowage" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/bin/stowage"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # The files the project's own workflow made, each taken for the SHA-256 its output names.
+      - if: ${{ needs.untracked.outputs.sha256 != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: untracked
+          path: ${{ runner.temp }}/untracked
+      - name: the untracked files
+        env:
+          SHA256: ${{ needs.untracked.outputs.sha256 }}
+        run: |
+          cd "."
+          for f in web/app.dmg; do
+            sum="$(awk -v f="$f" '$2 == f { print $1 }' <<<"$SHA256")"
+            if [ -z "$sum" ]; then echo "::notice::untracked-notes.yml made no $f"; continue; fi
+            echo "$sum  $RUNNER_TEMP/untracked/$f" | sha256sum --check --strict
+            mode="$(awk -v f="$f" '$2 == f { print $3 == "executable" ? "0755" : "0644" }' <<<"$SHA256")"
+            install -D -m "$mode" "$RUNNER_TEMP/untracked/$f" "$f"
+          done
+      - if: ${{ needs.release.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-release
+          path: ${{ runner.temp }}/got/release
+      - if: ${{ needs.image-a_b.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-image-a.b
+          path: ${{ runner.temp }}/got/image-a.b
+      - if: ${{ needs.image-a_b_.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-image-a_b
+          path: ${{ runner.temp }}/got/image-a_b
+      - if: ${{ needs.image-a-b.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-image-a-b
+          path: ${{ runner.temp }}/got/image-a-b
+      - if: ${{ needs.image-web.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-image-web
+          path: ${{ runner.temp }}/got/image-web
+      - if: ${{ needs.inspect.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-inspect
+          path: ${{ runner.temp }}/got/inspect
+      - id: ship
+        env:
+          RELEASE: ${{ needs.release.outputs.part }}
+          IMAGE_A_B: ${{ needs.image-a_b.outputs.part }}
+          IMAGE_A_B_: ${{ needs.image-a_b_.outputs.part }}
+          IMAGE_A_B__: ${{ needs.image-a-b.outputs.part }}
+          IMAGE_WEB: ${{ needs.image-web.outputs.part }}
+          INSPECT: ${{ needs.inspect.outputs.part }}
+          NOTES_PUSH_TOKEN: ${{ github.token }}
+          NOTES_PULL: ${{ secrets.NOTES_PULL }}
+        run: |
+          code=0
+          stowage -C "." ship --json --parts "$RUNNER_TEMP/got" --expect "release=$RELEASE" --expect "image/a.b=$IMAGE_A_B" --expect "image/a_b=$IMAGE_A_B_" --expect "image/a-b=$IMAGE_A_B__" --expect "image/web=$IMAGE_WEB" --expect "inspect=$INSPECT" > "$RUNNER_TEMP/release.json" || code=$?
+          # 3: published, and something older could not be deleted: said, and nothing after it skipped.
+          if [ "$code" = 3 ] && [ -s "$RUNNER_TEMP/release.json" ]; then
+            echo "::warning::the release is published, and its cleanup is not done: see the log"
+          elif [ "$code" != 0 ]; then
+            exit "$code"
+          fi
+          jq -r '.manifest | "channel=\(.channel)\nversion=\(.project_version)\nrevision=\(.revision)"' "$RUNNER_TEMP/release.json" >> "$GITHUB_OUTPUT"
+          jq -r '.artifacts[] | capture("^(?<name>[^@]+)@sha256:(?<sum>[0-9a-f]{64})$") | "\(.sum)  \(.name)"' "$RUNNER_TEMP/release.json" > "$RUNNER_TEMP/subjects"
+      # GitHub's provenance, beside Stowage's signatures: no install reads it. It needs a public
+      # repository, or GitHub Enterprise.
+      - if: ${{ !github.event.repository.private }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/subjects
+
+  # Reads the release back as an install does, with a token that only reads.
+  verify:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: stowage 0.76.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/bin/stowage" https://github.com/norvexlabs/stowage/releases/download/v0.76.0/stowage-linux-amd64
+          echo "abababababababababababababababababababababababababababababababab  $RUNNER_TEMP/bin/stowage" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/bin/stowage"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - env:
+          CHANNEL: ${{ needs.publish.outputs.channel }}
+          VERSION: ${{ needs.publish.outputs.version }}
+          REVISION: ${{ needs.publish.outputs.revision }}
+          NOTES_PUSH_TOKEN: ${{ github.token }}
+          NOTES_PULL: ${{ secrets.NOTES_PULL }}
+        run: stowage -C "." verify "$VERSION" --channel "$CHANNEL" --revision "$REVISION"
+
+  # Publishes the tag's release on another channel, building nothing.
+  promote:
+    needs: [release, inspect, untracked]
+    if: ${{ !cancelled() && !failure() && inputs.action == 'promote' && needs.inspect.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: release
+    concurrency:
+      group: stowage-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: stowage 0.76.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/bin/stowage" https://github.com/norvexlabs/stowage/releases/download/v0.76.0/stowage-linux-amd64
+          echo "abababababababababababababababababababababababababababababababab  $RUNNER_TEMP/bin/stowage" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/bin/stowage"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # The files the project's own workflow made, each taken for the SHA-256 its output names.
+      - if: ${{ needs.untracked.outputs.sha256 != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: untracked
+          path: ${{ runner.temp }}/untracked
+      - name: the untracked files
+        env:
+          SHA256: ${{ needs.untracked.outputs.sha256 }}
+        run: |
+          cd "."
+          for f in web/app.dmg; do
+            sum="$(awk -v f="$f" '$2 == f { print $1 }' <<<"$SHA256")"
+            if [ -z "$sum" ]; then echo "::notice::untracked-notes.yml made no $f"; continue; fi
+            echo "$sum  $RUNNER_TEMP/untracked/$f" | sha256sum --check --strict
+            mode="$(awk -v f="$f" '$2 == f { print $3 == "executable" ? "0755" : "0644" }' <<<"$SHA256")"
+            install -D -m "$mode" "$RUNNER_TEMP/untracked/$f" "$f"
+          done
+      - if: ${{ needs.release.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-release
+          path: ${{ runner.temp }}/got/release
+      - if: ${{ needs.inspect.outputs.part != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-inspect
+          path: ${{ runner.temp }}/got/inspect
+      - id: ship
+        env:
+          RELEASE: ${{ needs.release.outputs.part }}
+          INSPECT: ${{ needs.inspect.outputs.part }}
+          TO: ${{ inputs.to }}
+          NOTES_PUSH_TOKEN: ${{ github.token }}
+          NOTES_PULL: ${{ secrets.NOTES_PULL }}
+        run: |
+          code=0
+          stowage -C "." promote --json --to "$TO" --parts "$RUNNER_TEMP/got" --expect "release=$RELEASE" --expect "inspect=$INSPECT" > "$RUNNER_TEMP/release.json" || code=$?
+          # 3: published, and something older could not be deleted: said, and nothing after it skipped.
+          if [ "$code" = 3 ] && [ -s "$RUNNER_TEMP/release.json" ]; then
+            echo "::warning::the release is published, and its cleanup is not done: see the log"
+          elif [ "$code" != 0 ]; then
+            exit "$code"
+          fi
+          jq -r '.manifest | "channel=\(.channel)\nversion=\(.project_version)\nrevision=\(.revision)"' "$RUNNER_TEMP/release.json" >> "$GITHUB_OUTPUT"
+          jq -r '.artifacts[] | capture("^(?<name>[^@]+)@sha256:(?<sum>[0-9a-f]{64})$") | "\(.sum)  \(.name)"' "$RUNNER_TEMP/release.json" > "$RUNNER_TEMP/subjects"
+      # GitHub's provenance, beside Stowage's signatures: no install reads it. It needs a public
+      # repository, or GitHub Enterprise.
+      - if: ${{ !github.event.repository.private }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/subjects
+
+  # Marks a release so that no install upgrades to it. Refused on any tag but its own.
+  yank:
+    needs: tag
+    if: ${{ inputs.action == 'yank' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    concurrency:
+      group: stowage-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: stowage 0.76.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/bin/stowage" https://github.com/norvexlabs/stowage/releases/download/v0.76.0/stowage-linux-amd64
+          echo "abababababababababababababababababababababababababababababababab  $RUNNER_TEMP/bin/stowage" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/bin/stowage"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - env:
+          CHANNEL: ${{ inputs.channel }}
+          VERSION: ${{ inputs.version }}
+          REVISION: ${{ inputs.revision }}
+          REASON: ${{ inputs.reason }}
+          NOTES_PUSH_TOKEN: ${{ github.token }}
+          NOTES_PULL: ${{ secrets.NOTES_PULL }}
+        run: stowage -C "." yank "$VERSION" --channel "$CHANNEL" --revision "$REVISION" --reason "$REASON"

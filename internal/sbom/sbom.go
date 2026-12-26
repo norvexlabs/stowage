@@ -124,6 +124,8 @@ type Source struct {
 	Platform string
 	Insecure bool
 	Config   string
+	// Name is what the document names the image, when Ref is not where it is published.
+	Name string
 }
 
 // Generate is the SPDX document of the image src names, as syft writes it.
@@ -145,6 +147,9 @@ func Generate(ctx context.Context, docker Docker, src Source) ([]byte, error) {
 	// matches against fixes a distribution backports, and each module without one; the OS
 	// bundle's kernel is its distribution's packages, which the package catalogers read.
 	args = append(args, Syft, "registry:"+src.Ref, "--platform", cmp.Or(src.Platform, Platform), "--select-catalogers", "+sbom-cataloger,-linux-kernel-cataloger", "-o", "spdx-json")
+	if src.Name != "" {
+		args = append(args, "--source-name", src.Name)
+	}
 	out := &capped{max: MaxDocument}
 	if err := docker(ctx, out, args...); err != nil {
 		return nil, fmt.Errorf("syft %s: %w", src.Ref, err)

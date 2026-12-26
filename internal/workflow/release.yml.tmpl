@@ -1,0 +1,356 @@
+[[- define "checkout" ]]
+      - uses: [[.Actions.checkout]]
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+[[- end ]]
+[[- define "stowage" ]]
+      - name: stowage [[.Stowage]]
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/bin/stowage" https://github.com/norvexlabs/stowage/releases/download/v[[.Stowage]]/stowage-linux-amd64
+          echo "[[.SHA256]]  $RUNNER_TEMP/bin/stowage" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/bin/stowage"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+[[- end ]]
+[[- define "tag" ]]
+      - name: the run is on a tag of the default branch
+        env:
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          [ "$GITHUB_REF_TYPE" = tag ] || { echo "::error::$GITHUB_REF is no tag: push a release tag, or start the workflow on one"; exit 1; }
+          git merge-base --is-ancestor HEAD "refs/remotes/origin/$BRANCH" || { echo "::error::the tag $GITHUB_REF_NAME is not on $BRANCH"; exit 1; }
+[[- end ]]
+[[- define "untracked" ]]
+[[- if .Untracked ]]
+      # The files the project's own workflow made, each taken for the SHA-256 its output names.
+      - if: ${{ needs.untracked.outputs.sha256 != '' }}
+        uses: [[.Actions.download]]
+        with:
+          name: untracked
+          path: ${{ runner.temp }}/untracked
+      - name: the untracked files
+        env:
+          SHA256: ${{ needs.untracked.outputs.sha256 }}
+        run: |
+          cd "[[.Dir]]"
+          for f in[[range .Untracked]] [[.Path]][[end]]; do
+            sum="$(awk -v f="$f" '$2 == f { print $1 }' <<<"$SHA256")"
+            if [ -z "$sum" ]; then echo "::notice::[[.UntrackedFile]] made no $f"; continue; fi
+            echo "$sum  $RUNNER_TEMP/untracked/$f" | sha256sum --check --strict
+            mode="$(awk -v f="$f" '$2 == f { print $3 == "executable" ? "0755" : "0644" }' <<<"$SHA256")"
+            install -D -m "$mode" "$RUNNER_TEMP/untracked/$f" "$f"
+          done
+[[- end ]]
+[[- end ]]
+[[- define "take" ]]
+      - if: ${{ needs.[[.ID]].outputs.part != '' }}
+        uses: [[.Download]]
+        with:
+          name: part-[[.Part]]
+          path: ${{ runner.temp }}/got/[[.Part]]
+[[- end ]]
+[[- define "accounts" ]]
+          [[.PushEnv]]: ${{ github.token }}
+[[- if .PullEnv ]]
+          [[.PullEnv]]: ${{ secrets.[[.PullEnv]] }}
+[[- end ]]
+[[- end ]]
+[[- define "keep" ]]
+      - if: ${{ steps.made.outputs.part != '' }}
+        uses: [[.Upload]]
+        with:
+          name: part-[[.Part]]
+          path: ${{ runner.temp }}/parts/[[.Part]]
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
+[[- end -]]
+[[.FileHeader]]
+# change that file and run it again, never this one.
+#
+# A pushed release tag builds [[.Name]], signs it with this workflow's identity and publishes it on the
+# channel [[.Channel]]. The jobs that build run the project's code with a token that only reads; the
+# jobs that write and sign run none of it, and take a part only for the digest its job gave as an
+# output. Started by hand on a release's tag, it publishes that release again, promotes it to
+# another channel or yanks it.
+name: release
+run-name: ${{ inputs.action || 'release' }} ${{ github.ref_name }}
+on:
+  push:
+    tags: ['[[.TagPattern]]']
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do with the release of the tag chosen above
+        type: choice
+        options: [release, promote, yank]
+        default: release
+      channel:
+        description: The channel to release on, promote from or yank from
+        type: string
+        default: [[.Channel]]
+      to:
+        description: "promote: the channel to publish it on too"
+        type: string
+      version:
+        description: "yank: the release's version"
+        type: string
+      revision:
+        description: "yank: its package revision"
+        type: string
+        default: "1"
+      reason:
+        description: "yank: why, shown to operators"
+        type: string
+[[- if .OnDemand ]]
+      disks:
+        description: "release: make the VM's disks too (a release out without them stays so on an immutable channel)"
+        type: boolean
+        default: false
+[[- end ]]
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  # The tag is of the default branch: nothing else runs before it says so.
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+[[- if .OnDemand]]
+    outputs:
+      disks: ${{ [[.DisksAsked]] }}
+[[- end]]
+    steps:
+[[- template "checkout" .]]
+[[- template "tag" .]]
+[[- if .Untracked]]
+
+  # The project's own: it makes the images' untracked files, gives them as the artifact `untracked`
+  # and their SHA-256 as the output `sha256`.
+  untracked:
+    needs: tag
+    if: ${{ inputs.action != 'yank' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/[[.UntrackedFile]]
+[[- end]]
+
+  # Lint, then the release's version, which must be the tag's, and its changelog, for every job after.
+  release:
+    needs: [tag[[if .Untracked]], untracked[[end]]]
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && inputs.action != 'yank' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      part: ${{ steps.made.outputs.part }}
+    steps:
+[[- template "checkout" .]]
+[[- template "stowage" .]]
+[[- template "untracked" .]]
+      - id: made
+        env:
+          CHANNEL: ${{ inputs.channel || '[[.Channel]]' }}
+[[- template "accounts" .]]
+        run: |
+          [[.Command]] build release --tag "$GITHUB_REF_NAME" --channel "$CHANNEL" --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
+          echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
+[[- template "keep" (.Keep .Release)]]
+[[- range $j := .Builds]]
+
+  [[$j.ID]]:
+    needs: [[$.NeedsOf $j]]
+    if: ${{ !cancelled() && !failure() && needs.release.result == 'success' && inputs.action != 'promote'[[if $j.OnDemand]] && needs.tag.outputs.disks == 'true'[[end]] }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      part: ${{ steps.made.outputs.part }}
+    steps:
+[[- template "checkout" $]]
+[[- template "stowage" $]]
+[[- template "untracked" $]]
+[[- range $j.Needs]][[template "take" ($.Take .)]][[end]]
+      - id: made
+        env:
+[[- range $j.Needs]]
+          [[.Env]]: ${{ needs.[[.ID]].outputs.part }}
+[[- end]]
+[[- template "accounts" $]]
+        run: |
+          [[$.Command]] build [[$j.Node]] --parts "$RUNNER_TEMP/got"[[range $j.Needs]] --expect "[[.Node]]=$[[.Env]]"[[end]] --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
+          echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
+[[- template "keep" ($.Keep $j)]]
+[[- end]]
+
+  # Reads what was built, or what is promoted: the SBOMs, and what govulncheck says of the Go programs.
+  inspect:
+    needs: [[.NeedsOf .Inspected]]
+    if: ${{ !cancelled() && !failure() && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      part: ${{ steps.made.outputs.part }}
+    steps:
+[[- template "checkout" .]]
+[[- template "stowage" .]]
+[[- template "untracked" .]]
+[[- range .Inspected.Needs]][[template "take" ($.Take .)]][[end]]
+      - id: made
+        env:
+[[- range .Inspected.Needs]]
+          [[.Env]]: ${{ needs.[[.ID]].outputs.part }}
+[[- end]]
+[[- template "accounts" .]]
+        run: |
+          [[.Command]] inspect --parts "$RUNNER_TEMP/got"[[range .Inspected.Needs]] --expect "[[.Node]]=$[[.Env]]"[[end]] --out "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/made"
+          echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
+[[- template "keep" (.Keep .Inspect)]]
+
+  # Writes and signs, alone, and runs none of the project's code. It builds nothing: a part missing,
+  # or not the one its job named, stops it before anything is written.
+  publish:
+    needs: [[.NeedsOf .Published]]
+    if: ${{ !cancelled() && !failure() && inputs.action != 'promote' && needs.inspect.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    environment: release
+    # One run writes at a time. GitHub keeps one more waiting and cancels any other: run that again.
+    concurrency:
+      group: stowage-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      id-token: write      # the signing identity
+      attestations: write  # GitHub's provenance
+    outputs:
+      channel: ${{ steps.ship.outputs.channel }}
+      version: ${{ steps.ship.outputs.version }}
+      revision: ${{ steps.ship.outputs.revision }}
+    steps:
+[[- template "checkout" .]]
+[[- template "stowage" .]]
+[[- template "untracked" .]]
+[[- range .Published.Needs]][[template "take" ($.Take .)]][[end]]
+      - id: ship
+        env:
+[[- range .Published.Needs]]
+          [[.Env]]: ${{ needs.[[.ID]].outputs.part }}
+[[- end]]
+[[- if .OnDemand]]
+          DISKS: ${{ needs.tag.outputs.disks == 'true' }}
+[[- end]]
+[[- template "accounts" .]]
+        run: |
+          code=0
+          [[.Command]] ship --json[[if .OnDemand]] "--disks=$DISKS"[[end]] --parts "$RUNNER_TEMP/got"[[range .Published.Needs]] --expect "[[.Node]]=$[[.Env]]"[[end]] > "$RUNNER_TEMP/release.json" || code=$?
+[[- template "published" .]]
+[[- template "attest" .]]
+
+  # Reads the release back as an install does, with a token that only reads.
+  verify:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    steps:
+[[- template "checkout" .]]
+[[- template "stowage" .]]
+      - env:
+          CHANNEL: ${{ needs.publish.outputs.channel }}
+          VERSION: ${{ needs.publish.outputs.version }}
+          REVISION: ${{ needs.publish.outputs.revision }}
+[[- template "accounts" .]]
+        run: [[.Command]] verify "$VERSION" --channel "$CHANNEL" --revision "$REVISION"
+
+  # Publishes the tag's release on another channel, building nothing.
+  promote:
+    needs: [[.NeedsOf .Promoted]]
+    if: ${{ !cancelled() && !failure() && inputs.action == 'promote' && needs.inspect.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: release
+    concurrency:
+      group: stowage-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+[[- template "checkout" .]]
+[[- template "stowage" .]]
+[[- template "untracked" .]]
+[[- range .Promoted.Needs]][[template "take" ($.Take .)]][[end]]
+      - id: ship
+        env:
+[[- range .Promoted.Needs]]
+          [[.Env]]: ${{ needs.[[.ID]].outputs.part }}
+[[- end]]
+          TO: ${{ inputs.to }}
+[[- template "accounts" .]]
+        run: |
+          code=0
+          [[.Command]] promote --json --to "$TO" --parts "$RUNNER_TEMP/got"[[range .Promoted.Needs]] --expect "[[.Node]]=$[[.Env]]"[[end]] > "$RUNNER_TEMP/release.json" || code=$?
+[[- template "published" .]]
+[[- template "attest" .]]
+
+  # Marks a release so that no install upgrades to it. Refused on any tag but its own.
+  yank:
+    needs: tag
+    if: ${{ inputs.action == 'yank' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    concurrency:
+      group: stowage-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+[[- template "checkout" .]]
+[[- template "stowage" .]]
+      - env:
+          CHANNEL: ${{ inputs.channel }}
+          VERSION: ${{ inputs.version }}
+          REVISION: ${{ inputs.revision }}
+          REASON: ${{ inputs.reason }}
+[[- template "accounts" .]]
+        run: [[.Command]] yank "$VERSION" --channel "$CHANNEL" --revision "$REVISION" --reason "$REASON"
+[[- define "published"]]
+          # 3: published, and something older could not be deleted: said, and nothing after it skipped.
+          if [ "$code" = 3 ] && [ -s "$RUNNER_TEMP/release.json" ]; then
+            echo "::warning::the release is published, and its cleanup is not done: see the log"
+          elif [ "$code" != 0 ]; then
+            exit "$code"
+          fi
+          jq -r '.manifest | "channel=\(.channel)\nversion=\(.project_version)\nrevision=\(.revision)"' "$RUNNER_TEMP/release.json" >> "$GITHUB_OUTPUT"
+          jq -r '.artifacts[] | capture("^(?<name>[^@]+)@sha256:(?<sum>[0-9a-f]{64})$") | "\(.sum)  \(.name)"' "$RUNNER_TEMP/release.json" > "$RUNNER_TEMP/subjects"
+[[- end]]
+[[- define "attest"]]
+      # GitHub's provenance, beside Stowage's signatures: no install reads it. It needs a public
+      # repository, or GitHub Enterprise.
+      - if: ${{ !github.event.repository.private }}
+        uses: [[.Actions.attest]]
+        with:
+          subject-checksums: ${{ runner.temp }}/subjects
+[[- end]]

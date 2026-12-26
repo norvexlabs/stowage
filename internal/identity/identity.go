@@ -105,6 +105,23 @@ func (i Identity) GitTag(v string, revision int) string {
 	return strings.Replace(i.Tag, "{v}", v, 1)
 }
 
+// Revision is the package revision of version v released from tag; ok is false when tag is not v's.
+func (i Identity) Revision(v, tag string) (revision int, ok bool) {
+	if tag == i.GitTag(v, 1) {
+		return 1, true
+	}
+	before, after, _ := strings.Cut(i.Tag, "{v}")
+	n, ok := strings.CutPrefix(tag, before+v+"-r")
+	if !ok || !strings.HasSuffix(n, after) {
+		return 0, false
+	}
+	r, err := strconv.Atoi(strings.TrimSuffix(n, after))
+	if err != nil || r < 2 || tag != i.GitTag(v, r) {
+		return 0, false
+	}
+	return r, true
+}
+
 // OwnTag reports whether tag is of the identity's form.
 func (i Identity) OwnTag(tag string) bool {
 	return tag != "" && regexp.MustCompile(i.SANPattern()).MatchString(i.SAN(tag))

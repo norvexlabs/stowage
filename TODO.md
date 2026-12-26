@@ -76,45 +76,15 @@ Cloud alone proven.
 Beyond parity, required for the first version (user, 2026-12-25): a project's whole release made by
 a GitHub Actions workflow on GitHub-hosted runners, signed keyless with the workflow's identity
 (`cosign-keyless`), no private key kept anywhere. No Stowage release carries `cosign-keyless` before
-item 3 has passed.
+item 1 has passed.
 
-1. **`ship` inside hosted runners, split over jobs**: GitHub states 14 GB of disk and 6 hours for a
-   job on a standard runner. The disks alone need about 15 GB while they are made
-   ([publisher](docs/publisher.md)), and one Rust image's tests can leave a 6 GB layer. So one job
-   per image, one for the OS bundle and one per disk format (or one format at a time, freed once
-   pushed), then one last job that signs and moves the tags and the channel, once every artifact
-   is there. Measure each job's peak on a real runner first, grype's database (about 1 GB)
-   counted.
-   - What a job hands to the next is several GB (an OS bundle is about 2 GB compressed): settle
-     how it travels, as GitHub's artifact storage is 500 MB on the free plan (whether that binds a
-     public repository is to be checked) and a build job that could push would hold a write token.
-   - ghcr stops an upload after 10 minutes: check that a disk (over 2 GB) goes up from a runner.
-   - A failed run is run again on the same tag, and ships only what is missing.
-2. **The release workflow, documented and generated**: a reference workflow for a project, every
-   action pinned by commit.
-   - As in Stowage's own `release.yml`, no project code runs where the release can be written or
-     signed: the builds and the project's `command` providers run with a read-only token, and a job
-     that runs none of them pushes and signs. `ship` does all of it in one process today, so it
-     needs that split, the second half checking the digests the first one hands over. The SBOMs and
-     scans parse built content: they run in a job of their own, with no write or signing right.
-   - A first job refuses any ref but a release tag, a read-only job verifies every artifact before
-     the channel moves, and a scheduled one verifies the past releases again.
-   - The push account is the job's own `GITHUB_TOKEN` (`packages: write`), no personal token.
-     Packages first pushed by hand must each grant the repository access once: `ship` names, before
-     it builds, each one that refuses it. The token does for
-     `registry.delete: github` when the repository is admin of the package, as others' workflows
-     show; confirm it on a real run. ghcr refuses to delete a package's last tagged version.
-   - An image's `untracked` files come from earlier jobs (a macOS runner's build), checked by the
-     SHA-256 the release records.
-   - GitHub's build provenance attestation is added beside the signature. It is never what an
-     install checks.
-   - The docs say who can release: whoever can push a tag of the form, so a tag ruleset is part of
-     the setup. They also say what keyless does not replace: Authenticode and Apple's signing and
-     notarization stay the project's, with its own keys.
-3. **Proven on GitHub, not only against a fake**: a public example project released by the
+1. **Proven on GitHub, not only against a fake**: a public example project released by the
    workflow to ghcr with no secret set, then installed, upgraded across the steps from a
    key to keyless and verified
-   offline on the three shapes.
+   offline on the three shapes. To measure and confirm there: each job's peak disk against the runner's
+   14 GB (the disks take about 15 GB while they are made), how GitHub's artifact storage counts what the
+   jobs hand over, a disk over 2 GB pushed to ghcr within its 10 minutes an upload, `GITHUB_TOKEN` deleting a
+   package's versions (`registry.delete: github`), and a failed run run again.
 
 ### Blocked — upstream or accounts
 
@@ -190,6 +160,8 @@ item 3 has passed.
 
 ## Should
 
+- **`stowage workflow` registers `cloud_publish`'s images**: the publishing job given each cloud's settings
+  and a login by the job's identity (AWS, Azure, Google Cloud), with no stored credential.
 - **The operator's release-specific verbs run by the pinned release's own installer**: the same
   rule as on the box ("a release is run by the installer it carries"): the
   operator's release-specific verbs run by the pinned release's own `<short>-stow` (published for

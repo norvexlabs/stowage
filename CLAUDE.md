@@ -199,7 +199,7 @@ docs-only: a test reads it, so a change to it runs `make check`. Every other com
    e2e-full-k8s, and e2e-full-vm when an entry of artifact `os` or `"*"` changes; Stowage's own
    `audit-allow.yaml`, `test/selfaudit/` and `internal/publish/docker.go` (the recipe cache its builds share with `ship`) `make self-audit` after lint; `.github/workflows/`,
    `test/release.sh` and `test/release-notes.sh` (the release workflow's reading of CHANGELOG.md)
-   `test/release.sh` after lint; `internal/lint`, `internal/testutil`, `docs/`, `.gitignore` and
+   `test/release.sh` after lint; `internal/lint`, `internal/workflow` (the GitHub workflows it writes: no suite runs them), `internal/testutil`, `docs/`, `.gitignore` and
    `test/gate.sh` none. A path no rule
    names refuses the gate until its rule is added, there and here;
    `Dockerfile`/`Makefile`/`.dockerignore` the suites but e2e-kairos, e2e-vm and e2e-full-vm; `.githooks/` and

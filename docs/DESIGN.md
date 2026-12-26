@@ -38,6 +38,10 @@ stowage project-version           the project version and the tag a channel ship
 stowage changelog [--from V]      the project's changelog sections up to the current version
 stowage plan [--channel C]        show the build graph and which nodes are stale
 stowage ship [--channel C] [--revision]
+stowage build NODE… --out DIR     build parts of a release for another job, writing nothing to the registry
+stowage inspect --parts DIR --out DIR   the parts' SBOMs and VEX judgements
+stowage ship --parts DIR --expect NODE=DIGEST…   publish what those jobs made
+stowage workflow [--check]        write the GitHub Actions workflows that do so
 stowage verify [--channel C] [<version>]
 stowage promote <version> --from C --to C
 stowage yank <version> --reason TEXT [--channel C]
@@ -316,6 +320,20 @@ pushed artifact.
 - `verify`: every ref of the release manifest exists, and each floating tag (`latest`, the channel
   pointer) is digest-equal to its target — an existence check alone would pass on the previous
   build.
+- **A ship may be split over jobs**: some build (`build`), one reads the built content (`inspect`), the last
+  publishes and signs (`ship --parts`). Three trust levels: project code runs with a read-only token,
+  parsers of built content too, and the job that writes and signs runs neither. All three run the same plan from the same
+  commit, so a part is taken for its node's inputs digest, never for its name. What carries a part is
+  not trusted (any job of a GitHub run can replace an artifact): it is named by the SHA-256 of its `part.json`,
+  which lists every file's, and that digest travels as its job's output. The jobs that build read the
+  parts through an overlay of the registry that refuses any write.
+- **The GitHub workflow is generated** (`stowage workflow`), from the same list of nodes a split ship
+  takes, one static job per node: a matrix's jobs share one output. An identity names one workflow file, so
+  `promote` and `yank` are in it too. The channel's pointer still moves in the job that publishes,
+  after its own `verify`: a read-only job between would need a second job that writes and signs. The read-only
+  `verify` follows, and the scheduled one repeats it for every release.
+- **A ship first opens an upload to each repository it writes**, and gives it up: an account refused on one is
+  told so before a build, every such repository at once.
 - Every image is planned before anything is written, so a refusal leaves the registry untouched.
 - Builds and mirrors are pushed by digest, untagged, before any tag moves; a failed build or an
   interrupt leaves every tag as it was.

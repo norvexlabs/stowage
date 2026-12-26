@@ -24,6 +24,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"golang.org/x/vuln/scan"
 
+	"github.com/norvexlabs/stowage/internal/registry"
 	"github.com/norvexlabs/stowage/internal/release"
 	"github.com/norvexlabs/stowage/internal/sbom"
 )
@@ -82,7 +83,17 @@ func (p *Publisher) ensureVEX(ctx context.Context, a release.Artifacts) (map[str
 			key := sha256.Sum256(doc)
 			judged, ok := answers[key]
 			if !ok {
-				if judged, err = p.judgeBinaries(ctx, j, t, doc); err != nil {
+				if judged, ok, err = p.Parts.judged(doc); err != nil {
+					return nil, err
+				}
+			}
+			// Of a release made by several jobs, this one reads the installer's programs alone.
+			if !ok && p.Parts != nil && !p.isInstaller(t.Digest) {
+				p.logf("vex: %s: the part %s judged none of it: no VEX made", t.Digest, NodeInspect)
+				continue
+			}
+			if !ok {
+				if judged, err = p.judgeBinaries(ctx, j, p.Registry, t.Digest, cmp.Or(t.Platform, sbom.Platform), doc); err != nil {
 					return nil, err
 				}
 				answers[key] = judged
@@ -120,30 +131,27 @@ var ErrNoSymbols = errors.New("no symbol table: govulncheck cannot tell the code
 // is judged.
 type judging struct{ stopped bool }
 
-// judgeBinaries is govulncheck's answer on every Go binary the SBOM doc of target t lists: none
+// judgeBinaries is govulncheck's answer on every Go binary doc, the SBOM of d's image for platform
+// read with from, lists: none
 // when it lists none, and none when one of them could not be judged (logged), so a VEX never says
 // less than the newest one attested only because a judgement failed. After a judge answers
 // ErrDatabase, j judges no other.
-func (p *Publisher) judgeBinaries(ctx context.Context, j *judging, t sbom.Target, doc []byte) ([]sbom.Judged, error) {
+func (p *Publisher) judgeBinaries(ctx context.Context, j *judging, from *registry.Client, d name.Digest, platform string, doc []byte) ([]sbom.Judged, error) {
 	if j.stopped {
 		return nil, nil
 	}
 	bins, err := sbom.GoBinaries(doc)
 	if err != nil {
-		p.logf("vex: %s: %v: no VEX made", t.Digest, err)
+		p.logf("vex: %s: %v: no VEX made", d, err)
 		return nil, nil
-	}
-	platform := t.Platform
-	if platform == "" {
-		platform = sbom.Platform
 	}
 	var judged []sbom.Judged
 	for _, b := range bins {
 		answer, err := p.VEX.Judge(ctx, b, func(ctx context.Context) (io.ReadCloser, error) {
-			return p.binary(ctx, t.Digest, platform, b)
+			return binary(ctx, from, d, platform, b)
 		})
 		if errors.Is(err, ErrNoSymbols) {
-			p.logf("vex: %s %s: %v: not judged", t.Digest, b.Path, err)
+			p.logf("vex: %s %s: %v: not judged", d, b.Path, err)
 			continue
 		}
 		if err != nil {
@@ -152,10 +160,10 @@ func (p *Publisher) judgeBinaries(ctx context.Context, j *judging, t sbom.Target
 			}
 			if errors.Is(err, ErrDatabase) {
 				j.stopped = true
-				p.logf("vex: %s %s: %v: no VEX is made of it, nor of any artifact after it", t.Digest, b.Path, err)
+				p.logf("vex: %s %s: %v: no VEX is made of it, nor of any artifact after it", d, b.Path, err)
 				return nil, nil
 			}
-			p.logf("vex: %s %s: %v: no VEX is made of it", t.Digest, b.Path, err)
+			p.logf("vex: %s %s: %v: no VEX is made of it", d, b.Path, err)
 			return nil, nil
 		}
 		judged = append(judged, sbom.Judged{Binary: b, Answer: answer})
@@ -234,12 +242,12 @@ func (p *Publisher) attestEach(ctx context.Context, d name.Digest, k Attestation
 
 // binary reads the file b of d's image for platform: from the layer the SBOM names, else from the
 // image's layers flattened.
-func (p *Publisher) binary(ctx context.Context, d name.Digest, platform string, b sbom.Binary) (io.ReadCloser, error) {
+func binary(ctx context.Context, from *registry.Client, d name.Digest, platform string, b sbom.Binary) (io.ReadCloser, error) {
 	pl, err := v1.ParsePlatform(platform)
 	if err != nil {
 		return nil, err
 	}
-	img, err := p.Registry.ImageFor(ctx, d, *pl)
+	img, err := from.ImageFor(ctx, d, *pl)
 	if err != nil {
 		return nil, err
 	}

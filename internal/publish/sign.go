@@ -545,6 +545,33 @@ type SyftMaker struct {
 
 // SBOM is the SPDX document of d's image for platform.
 func (m *SyftMaker) SBOM(ctx context.Context, d name.Digest, platform string) ([]byte, error) {
+	var c *authn.AuthConfig
+	if m.Auth != nil {
+		var err error
+		if c, err = m.Auth.Authorization(); err != nil {
+			return nil, fmt.Errorf("sbom: registry credentials: %w", err)
+		}
+	}
+	return m.make(ctx, m.Registry, c, sbom.Source{Ref: d.String(), Platform: platform})
+}
+
+// ProxiedSBOM makes an SBOM from a loopback proxy of the image (registry.Client.ReadProxy).
+type ProxiedSBOM interface {
+	// Proxied is the SPDX document of the image at source, read with acct, which d names.
+	Proxied(ctx context.Context, source string, acct authn.AuthConfig, d name.Digest, platform string) ([]byte, error)
+}
+
+// Proxied is SBOM of the image a proxy serves at source.
+func (m *SyftMaker) Proxied(ctx context.Context, source string, acct authn.AuthConfig, d name.Digest, platform string) ([]byte, error) {
+	host, _, _ := strings.Cut(source, "/")
+	reg, err := name.NewRegistry(host)
+	if err != nil {
+		return nil, err
+	}
+	return m.make(ctx, reg, &acct, sbom.Source{Ref: source, Platform: platform, Name: d.String()})
+}
+
+func (m *SyftMaker) make(ctx context.Context, reg name.Registry, c *authn.AuthConfig, src sbom.Source) ([]byte, error) {
 	if err := os.MkdirAll(m.WorkDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -553,16 +580,11 @@ func (m *SyftMaker) SBOM(ctx context.Context, d name.Digest, platform string) ([
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	var c *authn.AuthConfig
-	if m.Auth != nil {
-		if c, err = m.Auth.Authorization(); err != nil {
-			return nil, fmt.Errorf("sbom: registry credentials: %w", err)
-		}
-	}
-	if err := registry.WriteDockerConfig(dir, m.Registry, c, nil); err != nil {
+	if err := registry.WriteDockerConfig(dir, reg, c, nil); err != nil {
 		return nil, err
 	}
-	return sbom.Generate(ctx, m.Docker, sbom.Source{Ref: d.String(), Platform: platform, Insecure: m.Registry.Scheme() == "http", Config: dir})
+	src.Insecure, src.Config = reg.Scheme() == "http", dir
+	return sbom.Generate(ctx, m.Docker, src)
 }
 
 // run runs cosign's verb, with auth the registry's credentials in a private Docker config (an
