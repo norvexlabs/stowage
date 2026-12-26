@@ -1246,7 +1246,8 @@ What each job may do:
 | `tag` (the tag is on the default branch) | no | reads the code |
 | `release` (lint; the version, which must be the tag's, and the changelog), one per image, `os-bundle`, one per disk format | yes | reads the code and the packages |
 | `inspect` (SBOMs, `govulncheck`), `verify` (the release read back) | no | the same |
-| `publish`, `promote`, `yank` | no | writes the packages and signs, in the environment `release` |
+| `approve` (in the environment `release`: a reviewer's approval, when it has some) | no | none |
+| `publish`, `promote`, `yank`, once approved | no | writes the packages and signs |
 
 No secret is set but `registry.pull`'s password when it is not `none`: give it as a repository secret
 named as its `token_env`. `registry.push` is a `token` whose `token_env` receives the job's own
@@ -1258,7 +1259,7 @@ the workflow by hand with `disks` (the variable, set on the repository and not o
 artifact (`gh attestation verify oci://<artifact>@sha256:… --repo <owner>/<name>`): it is never what an install checks.
 One release or promotion of a project runs at a time, those started meanwhile wait their turn (up to 100): one that waits for a
 reviewer's approval holds the others until it is approved, rejected or cancelled. A yank waits only for one that is
-publishing. A yank while the next release is being built may stop that one before it publishes (it counted on what the yanked one
+publishing, never for another's approval. A job failed after its approval and run again asks for none. A yank while the next release is being built may stop that one before it publishes (it counted on what the yanked one
 published): run every job of it again, or yank first and push the tag after.
 A failed run is run again from its failed jobs, within 3 days (what the jobs hand over is kept that long), or whole
 from the same tag (every job: after 3 days, or once another release of the project was published or yanked since): what is published already is not made again.
@@ -1268,7 +1269,7 @@ Set up once, in the repository's settings:
 1. *A tag ruleset* on the form of the release tags, creation, update and deletion restricted to those who
    may release: whoever can push such a tag releases, and keyless signing adds no other check.
 2. *The environment `release`*, limited to those tags, with required reviewers if a person is to approve each
-   release. GitHub makes it with no rule at the first run otherwise.
+   release, promotion and yank. GitHub makes it with no rule at the first run otherwise.
 3. *Packages first pushed by hand* each give the repository the role Admin ("Manage Actions access" in the
    package's settings): Write is enough to publish, and GitHub lets only Admin delete the versions `registry.delete: github` removes
    (older disks). A package the workflow itself creates gives it. Every ship checks its account may write each repository before it builds or

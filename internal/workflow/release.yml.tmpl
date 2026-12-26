@@ -226,14 +226,26 @@ jobs:
           echo "part=$(cut -d' ' -f2 "$RUNNER_TEMP/made")" >> "$GITHUB_OUTPUT"
 [[- template "keep" (.Keep .Inspect)]]
 
+  # Where a reviewer of the environment release, if it has some, approves what the jobs below write:
+  # apart from them, as a job waiting for its approval holds its concurrency group, and a yank would
+  # wait for the approval of another release.
+  approve:
+    needs: [[.NeedsOf .Approved]]
+    if: ${{ !cancelled() && !failure() && (inputs.action == 'yank' || needs.inspect.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions: {}
+    steps:
+      - run: echo "approved"
+
   # Writes and signs, alone, and runs none of the project's code. It builds nothing: a part missing,
   # or not the one its job named, stops it before anything is written.
   publish:
     needs: [[.NeedsOf .Published]]
-    if: ${{ !cancelled() && !failure() && inputs.action != 'promote' && needs.inspect.result == 'success' }}
+    if: ${{ !cancelled() && !failure() && inputs.action != 'promote' && needs.inspect.result == 'success' && needs.approve.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
-    environment: release
     # One run writes at a time, the others wait their turn: by default GitHub keeps one waiting and
     # cancels any other.
     concurrency:
@@ -291,10 +303,9 @@ jobs:
   # Publishes the tag's release on another channel, building nothing.
   promote:
     needs: [[.NeedsOf .Promoted]]
-    if: ${{ !cancelled() && !failure() && inputs.action == 'promote' && needs.inspect.result == 'success' }}
+    if: ${{ !cancelled() && !failure() && inputs.action == 'promote' && needs.inspect.result == 'success' && needs.approve.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    environment: release
     concurrency:
       group: stowage-publish-[[.Name]]
       cancel-in-progress: false
@@ -324,11 +335,10 @@ jobs:
 
   # Marks a release so that no install upgrades to it. Refused on any tag but its own.
   yank:
-    needs: tag
-    if: ${{ inputs.action == 'yank' }}
+    needs: [tag, approve]
+    if: ${{ !cancelled() && !failure() && inputs.action == 'yank' && needs.approve.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    environment: release
     concurrency:
       group: stowage-publish-[[.Name]]
       cancel-in-progress: false

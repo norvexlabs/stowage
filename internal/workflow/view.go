@@ -24,11 +24,14 @@ func (v values) NeedsOf(j job) string {
 	for _, n := range j.Needs {
 		ids = append(ids, n.ID)
 	}
-	if v.OnDemand && (j.OnDemand || j.ID == "publish") {
-		ids = append(ids, "tag") // whether disks are asked
+	if v.OnDemand && (j.OnDemand || j.ID == "publish") || j.ID == "approve" {
+		ids = append(ids, "tag") // whether disks are asked, or the tag may release
 	}
-	if len(v.Untracked) > 0 {
+	if len(v.Untracked) > 0 && j.ID != "approve" {
 		ids = append(ids, "untracked")
+	}
+	if j.ID == "publish" || j.ID == "promote" {
+		ids = append(ids, "approve")
 	}
 	return "[" + strings.Join(ids, ", ") + "]"
 }
@@ -51,6 +54,11 @@ func (v values) Command() string {
 
 // FileHeader is the files' first line.
 func (v values) FileHeader() string { return Header(v.Spec, v.Args) }
+
+// Approved is the job approve: it waits for all publish takes, so what is approved is made.
+func (v values) Approved() job {
+	return job{ID: "approve", Needs: v.Published().Needs}
+}
 
 // Promoted is the job promote: it takes the release's values and what was read of its artifacts.
 func (v values) Promoted() job {

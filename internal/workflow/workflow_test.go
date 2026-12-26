@@ -140,7 +140,14 @@ func TestTheJobsThatWriteRunNoProjectCode(t *testing.T) {
 		if c := j.Concurrency; writes && (c["group"] != "stowage-publish-notes" || c["cancel-in-progress"] != false || c["queue"] != "max") {
 			t.Errorf("%s: concurrency %v", id, c)
 		}
-		if writes != slices.Contains(writers, id) || writes != (j.Environment == "release") {
+		// The approval holds no turn: a yank would wait for the approval of a release beside it.
+		if approve := id == "approve"; approve != (j.Environment == "release") || approve && (j.Concurrency != nil || j.Permissions == nil || len(j.Permissions) != 0) {
+			t.Errorf("%s: environment %q, concurrency %v, permissions %v", id, j.Environment, j.Concurrency, j.Permissions)
+		}
+		if needs, _ := j.Needs.([]any); writes && (!slices.Contains(needs, any("approve")) || !strings.Contains(j.If, "needs.approve.result == 'success'")) {
+			t.Errorf("%s writes with no approval: needs %v, if %q", id, j.Needs, j.If)
+		}
+		if writes != slices.Contains(writers, id) {
 			t.Errorf("%s: permissions %v in the environment %q", id, j.Permissions, j.Environment)
 		}
 		var runs strings.Builder
@@ -154,7 +161,7 @@ func TestTheJobsThatWriteRunNoProjectCode(t *testing.T) {
 				t.Errorf("%s: a script holds an expression:\n%s", id, s.Run)
 			}
 		}
-		if builds := strings.Contains(runs.String(), " build ") || strings.Contains(runs.String(), " inspect "); builds == writes && id != "verify" && id != "tag" {
+		if builds := strings.Contains(runs.String(), " build ") || strings.Contains(runs.String(), " inspect "); builds == writes && id != "verify" && id != "tag" && id != "approve" {
 			t.Errorf("%s: builds %v, writes %v", id, builds, writes)
 		}
 	}
@@ -255,7 +262,7 @@ func TestJobsFollowTheSpec(t *testing.T) {
 	// A need that was skipped (a project's untracked workflow with nothing to make) skips no job
 	// after it: without a status function GitHub adds success(), which a skipped need fails.
 	for id, j := range f.Jobs {
-		if j.Needs != nil && id != "yank" && !strings.Contains(j.If, "!cancelled()") {
+		if j.Needs != nil && !strings.Contains(j.If, "!cancelled()") {
 			t.Errorf("%s: %q", id, j.If)
 		}
 	}
