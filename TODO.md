@@ -71,20 +71,11 @@ Cloud alone proven.
    build carrying the package: repin it, then drop the raise), the `apk upgrade` and any module the
    release does not require it leaves to judge, base repins, and the findings with no fix yet.
 
-### GitHub — a release built, signed and published by a workflow
-
-Beyond parity, required for the first version (user, 2026-12-25): a project's whole release made by
-a GitHub Actions workflow on GitHub-hosted runners, signed keyless with the workflow's identity
-(`cosign-keyless`), no private key kept anywhere. No Stowage release carries `cosign-keyless` before
-item 1 has passed.
-
-1. **Proven on GitHub, not only against a fake**: a public example project released by the
-   workflow to ghcr with no secret set, then installed, upgraded across the steps from a
-   key to keyless and verified
-   offline on the three shapes. To measure and confirm there: each job's peak disk against the runner's
-   14 GB (the disks take about 15 GB while they are made), how GitHub's artifact storage counts what the
-   jobs hand over, a disk over 2 GB pushed to ghcr within its 10 minutes an upload, `GITHUB_TOKEN` deleting a
-   package's versions (`registry.delete: github`), and a failed run run again.
+2. **grype 0.124.0** (unblocked: its image index is published, checked 2026-12-26; 0.123.0's never
+   was): it no longer links github.com/blakesmith/ar (unmaintained, GHSA-8r27-mm5g-38ww high,
+   GO-2026-6905 and GO-2026-7043, no fixed version). Move the scanner's recipe and `internal/sbom`'s
+   Grype to it together, then drop the recipe's overrides it already requires and the allowances
+   this clears.
 
 ### Blocked — upstream or accounts
 
@@ -94,15 +85,7 @@ item 1 has passed.
    Caddy's master requires v4 alone (4.1.9, checked 2026-12-17): unblocks with Caddy's next
    release — move the front's recipe to it.
 
-2. **The scanner's github.com/blakesmith/ar** (unmaintained since 2021, GHSA-8r27-mm5g-38ww high,
-   GO-2026-6905 and GO-2026-7043, no fixed version): grype 0.122.1 links it through syft. grype
-   0.123.0 (syft 1.58.0) no longer requires it, and golang.org/x/crypto 0.59.0 with it, but its
-   image index `docker.io/anchore/grype:v0.123.0` is not published (its per-platform tags alone,
-   checked 2026-12-17), and the recipe's grype is the one `internal/sbom`'s Grype pins (the
-   publisher's own audit runs it). Unblocks when that index is out: move the recipe and Grype
-   to it together, and drop the recipe's go-jose `go get` (0.123.0 requires 4.1.7).
-
-3. **Cloud images on AWS and Azure**: `ship` registers the `cloud_publish` images through
+2. **Cloud images on AWS and Azure**: `ship` registers the `cloud_publish` images through
    OpenTofu, run for real on Google Cloud only (`STOWAGE_CLOUD_ENV=<file> make e2e-kairos`). Run it
    with the AWS and Azure test accounts once they exist, and fix what they find. Azure, known:
    its probe takes an image of the name whatever its provisioning state (its resource list gives
@@ -110,30 +93,30 @@ item 1 has passed.
    (`azurerm_storage_blob` refuses an existing blob): check both there, and that the service
    principal needs *Storage Blob Data Contributor* on the storage account (blobs are written with
    Entra ID).
-4. **Scaleway, run for real**: `cloud_publish: [scaleway]` is written against `scaleway/scaleway`
+3. **Scaleway, run for real**: `cloud_publish: [scaleway]` is written against `scaleway/scaleway`
    2.91.0 and checked against its schema, not yet run on Scaleway (`STOWAGE_CLOUD_ENV=<file> make
    e2e-kairos`, then a VM from the provider's Scaleway example). Check there: the import takes the
    compressed qcow2 (`qemu-img -c`), a tag holding the description's spaces and colon is accepted
    and filtered on, the 5 GB single PUT holds the disk, and the bundle's `scaleway` datasource reads
    the `cloud-init` user data at first boot (its source port below 1024).
-5. **OVHcloud**: the same for OVHcloud Public Cloud (OpenStack): a `vm seed` platform and
+4. **OVHcloud**: the same for OVHcloud Public Cloud (OpenStack): a `vm seed` platform and
    `cloud_publish` (the disk uploaded as a Glance image of the project, `ovh/ovh` and/or
    `terraform-provider-openstack/openstack`, whichever the latest official docs make canonical).
    Before writing the registration's module, read the latest provider's official docs and its
    schema, and pin that release.
-6. **The darwin installer, run on a real Mac**: needs Mac hardware (arm64, and amd64 if one is at
+5. **The darwin installer, run on a real Mac**: needs Mac hardware (arm64, and amd64 if one is at
    hand). The darwin images of the installer index are Go's ad-hoc linker-signed Mach-O with the
    payload appended after the code signature's range, checked by structure alone. Run `script`,
    `describe --json` and a `k8s` verb from each; if macOS refuses one (killed, `Code Signature
    Invalid`), re-sign it ad hoc after the payload is appended (the code directory's code limit
    covering it, as Go's `cmd/internal/codesign` writes one), and add that run to the proof.
-7. **`vm truenas import-image|seed` back to the TrueNAS provider**: the TrueNAS example's
+6. **`vm truenas import-image|seed` back to the TrueNAS provider**: the TrueNAS example's
    `local-exec` steps run them because `truenas/truenas` (1.9.3, checked 2026-11-25) cannot put a
    file on the host (its issue #55, `truenas_filesystem_file`, open: no API deletes a file, and an
    HTTP `/_upload/` transport is needed) or write a disk image into a zvol (`vm.device.convert`; no
    issue found). Each goes once the provider covers it: drop the verb and its step from the
    example, and `internal/truenas` with the last.
-8. **Post-quantum signatures (ML-DSA, FIPS 204) once Sigstore signs with them; checked at each
+7. **Post-quantum signatures (ML-DSA, FIPS 204) once Sigstore signs with them; checked at each
    release.** Every signature of the stack is classic today: the release checksums of Stowage and
    stowage-deploy (keyless, ECDSA P-384 with SHA-384), the module's package (keyless, P-256: `cosign
    sign` takes no algorithm) and a project's releases (`signing: cosign-key`, P-256 to P-521, checked
@@ -143,18 +126,18 @@ item 1 has passed.
    they sign and verify it, add it beside today's signature, by the rule above: an ML-DSA (or hybrid)
    publisher key that `signing` accepts and the verifier checks, the release workflows signing with it
    too, every existing key and signature still accepted.
-9. **`vm vsphere power` removed once the provider's native power is proven on a live vCenter**:
+8. **`vm vsphere power` removed once the provider's native power is proven on a live vCenter**:
    `vmware/vsphere` (2.18.0, checked 2026-12-08) keeps a VM on — `power_state` is read alone, its
    update powers the VM on (its issue #2709, power operations, open) — so the OpenTofu provider's
    `stowage_vm_power` powers it natively from provider 0.17.0, with no installer. The verb, its
    capability `vsphere-power` and `internal/vsphere` go once a vCenter (7.0 Update 2 or later) is at
    hand: both are proven against a fake of the API's OpenAPI description alone, and a live run
    checks the privileges, a real guest's shutdown time, and DRS or HA powering on a VM powered off.
-10. **Hybrid ML-DSA SSH host keys.** `x/crypto/ssh` (v0.59) has the pure `ssh-mldsa-44/65/87`
+9. **Hybrid ML-DSA SSH host keys.** `x/crypto/ssh` (v0.59) has the pure `ssh-mldsa-44/65/87`
    (behind a go1.27 build tag) but not OpenSSH 10.6's hybrid `ssh-mldsa44-ed25519`. Pure ML-DSA
    is not enough where a hybrid is required. The VM's OpenSSH must also be 10.6 or later. At each
    release, check `x/crypto` for the hybrid names and Kairos for its OpenSSH version.
-11. **The front's NIST hybrid groups (`SecP256r1MLKEM768`, `SecP384r1MLKEM1024`).** Caddy's
+10. **The front's NIST hybrid groups (`SecP256r1MLKEM768`, `SecP384r1MLKEM1024`).** Caddy's
    `curves` refuses the names. At each release, check the latest Caddy, then add them beside
    `x25519mlkem768`, by the rule above.
 
