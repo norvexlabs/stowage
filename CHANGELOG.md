@@ -35,6 +35,9 @@ follow [SemVer](https://semver.org/).
 
 - The first release of a project to ghcr failed (`DENIED: requested access to the resource is denied`)
   while copying an image of several platforms: GitHub refuses what arrives while it makes the package.
+- A disk's push to ghcr no longer prints `the registry lost the upload` four times, and a connection cut
+  does not send it again from the first byte at every cut: it goes up in one request, and, once that
+  one failed, by chunks that resume. ghcr refuses a chunk over 4 MiB, which Stowage took for an upload lost.
 - What Stowage deletes from a registry (an older disk, a pruned release) takes its signatures and SBOMs
   with it, as documented: they stayed, some 33 MB a disk. The record of a channel's older disk set goes
   too. What earlier versions left on ghcr is untagged: delete it on the package's page.

@@ -1055,9 +1055,10 @@ needs `delete:packages`; a workflow's own token, its repository the role Admin o
 **A disk's push** goes up in chunks (the OCI distribution API's chunked upload, 1 to 64 MiB each but
 the last, raised to the `OCI-Chunk-Min-Length` a registry answers, sized to about a minute at the
 rate the last one went and halved after a failure). A 413 to a chunk, or a 416 to any but the first
-chunk of a disk's upload (below), asks the registry how far the upload got: an upload it no longer
+chunk of a disk's upload (below), is read for how far the upload got: in its own `Range`, else by
+asking the registry (whose answer from a page it redirects to tells nothing: ghcr.io's). An upload it no longer
 knows is lost (below), one further on goes on from there, one behind is retried from there.
-Otherwise — the upload still at the last byte acknowledged (ghcr.io caps a request at 4 MiB and
+Otherwise — the upload still at the last byte acknowledged (ghcr.io caps a chunk at 4 MiB and
 answers 416), or a 413 or 416 it cannot tell — the chunk's size was refused: the chunk is halved
 (at once, or after the wait below when the registry could not tell), said in the log (`the registry
 refuses a chunk of <size>; chunks of at most <size> from now`), and no later chunk to that
@@ -1068,7 +1069,12 @@ now`) while that gap is over the least chunk: a refusal that was transient costs
 under the registry's cap the ceiling settles a little below it. The smallest chunk refused so is
 retried, 3 times at most at one offset, once this disk's upload had a whole chunk that large
 acknowledged (a last chunk shorter than the least is such a chunk); before that, or refused a
-fourth time, the disk goes up in one stream. A 413 or 416 naming a refusal of
+fourth time, the disk goes up in one stream. A registry whose 416 names in its `Range` the bytes it holds (ghcr.io) takes small
+chunks alone, a round trip each: when the chunk refused is larger than what was sent so far, the disk goes up in one
+request with no range instead, logged `in one request`, as do the run's later disks to that registry.
+Once such a request fails (a cut, a stall, any refusal but one of the push), the disk is sent by chunks from the first
+byte, logged `again by chunks, from the first byte`, and the run's later ones by chunks too: from there a
+failure resumes, as below. A 413 or 416 naming a refusal of
 the push (`DENIED`, `SIZE_INVALID`, …) fails it at once. After a failure (a dropped or stalled
 connection, a 5xx, a 408 or 429, a 413 to any other request, with `Retry-After` not read) it waits
 (2 s, doubled up to a minute) and goes on from the last byte the registry acknowledged, asking it
@@ -1081,7 +1087,7 @@ per 20 MiB of the disk (a registry verifying or moving a large blob; in one stre
 from the commit's start. A push with no byte acknowledged for 5 minutes fails, naming the disk (its file and
 digest); so does, at once, a refusal no retry changes: a credential (401, 403), the repository
 (`NAME_UNKNOWN`, `NAME_INVALID`, `DENIED`), a registry that takes no push (405, `UNSUPPORTED`), the
-digest or size, or any other 400. Between chunks, every 30 s at most, the push logs its progress to
+digest or size, or any other 400. Between chunks and during the one request, every 30 s at most, the push logs its progress to
 stderr (bytes sent, of the total, and the rate since its upload began), and each retry with its
 cause. A registry that refuses the first chunk of a disk's upload, before any was acknowledged (400,
 405, 416 or 501), or that lost the upload 4 times, gets the disk in one stream, as any other blob.

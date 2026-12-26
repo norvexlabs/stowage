@@ -71,7 +71,8 @@ var errChunkRefused = errors.New("the registry refuses chunked uploads")
 // pushFile pushes a file blob in chunks (the OCI distribution spec's chunked upload): after a
 // failure the upload resumes from the last byte the registry acknowledged, and it fails, naming
 // the blob, when no byte is acknowledged for uploadStall. A registry that refuses chunks gets the
-// blob in one stream.
+// blob in one stream; one that takes small ones alone gets it in one request first, as fast as the
+// link, and by chunks once such a request failed (chunkCeiling.whole).
 func (c *Client) pushFile(ctx context.Context, repo name.Repository, b Blob) error {
 	auth, err := authn.Resolve(ctx, c.keychain, repo)
 	if err != nil {
@@ -148,6 +149,30 @@ type chunkCeiling struct {
 	refused int64 // the smallest chunk refused for its size
 	took    int64 // the largest chunk taken whole under refused
 	streak  int   // chunks taken whole at limit since the last refusal or rise
+	// whole is whether a blob goes up in one request, with no range: the registry refused a chunk for
+	// its size alone, naming the bytes it holds (ghcr.io over 4 MiB, a round trip each), and no
+	// such request failed (failed: never again).
+	whole, failed bool
+}
+
+func (c *chunkCeiling) oneRequest() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.whole
+}
+
+// tryWhole has the next blobs go up in one request, unless one failed; it reports whether they do.
+func (c *chunkCeiling) tryWhole() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.whole = !c.failed
+	return c.whole
+}
+
+func (c *chunkCeiling) wholeFailed() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.whole, c.failed = false, true
 }
 
 func (c *chunkCeiling) get() int64 {
@@ -229,6 +254,7 @@ type upload struct {
 	took       int64     // the largest chunk the registry acknowledged whole
 	again      int       // the retries of a chunk that cannot shrink at this offset (sized)
 	patched    bool      // a chunk was sent in this session
+	whole      bool      // this session's request holds the whole blob
 	from       time.Time // the session began: the rate is measured from then
 	lostAt     int64     // the bytes the last session lost held
 	chunk      int64
@@ -237,6 +263,8 @@ type upload struct {
 	least      int64         // the smallest chunk but the last
 	ceiling    *chunkCeiling // the largest chunk the registry takes
 	acked      time.Time     // when the registry last acknowledged a byte (or the upload began)
+	logged     time.Time     // when a progress line was last logged
+	read       atomic.Int64  // the bytes of the last request's body read
 	sent       atomic.Int64  // when a request's body was last read, in Unix nanoseconds
 }
 
@@ -266,9 +294,40 @@ func (u *upload) stalled(err error) error {
 	return fmt.Errorf("push %s: no byte acknowledged for %s, at %d of %d bytes: %w", u.label, bound, u.off, u.b.size, err)
 }
 
+// show shows done bytes of the blob gone up: on the progress bar, else on a line now and then.
+func (u *upload) show(done int64) {
+	shown := u.progress != nil && u.progress.Progress(progressLabel(u.b), done, u.b.size)
+	if !shown && time.Since(u.logged) >= progressEvery*uploadUnit && done < u.b.size {
+		u.logged = time.Now()
+		rate := float64(done) / time.Since(u.from).Seconds()
+		u.logf("push %s: %s of %s (%d %%), %s/s", u.label, size(done), size(u.b.size), done*100/u.b.size, size(int64(rate)))
+	}
+}
+
+// showing shows, every unit until the function it returns is called, the bytes the blob's one
+// request sent: the registry acknowledges none before its end.
+func (u *upload) showing() (stop func()) {
+	done, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		t := time.NewTicker(uploadUnit)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				u.show(u.read.Load())
+			}
+		}
+	}()
+	return func() { close(done); <-ended }
+}
+
 func (u *upload) run(ctx context.Context) error {
 	u.acked, u.from = time.Now(), time.Now()
-	start, logged := time.Now(), time.Now()
+	start := time.Now()
+	u.logged = start
 	wait := retryWait * uploadUnit
 	for {
 		var err error
@@ -283,6 +342,7 @@ func (u *upload) run(ctx context.Context) error {
 			}
 		case u.loc == nil:
 			err = u.begin(ctx)
+			u.whole = u.ceiling.oneRequest()
 		case u.off < u.b.size:
 			err = u.patch(ctx)
 		default:
@@ -295,12 +355,7 @@ func (u *upload) run(ctx context.Context) error {
 		}
 		if err == nil {
 			wait = retryWait * uploadUnit
-			shown := u.progress != nil && u.progress.Progress(progressLabel(u.b), u.off, u.b.size)
-			if !shown && time.Since(logged) >= progressEvery*uploadUnit && u.off < u.b.size {
-				logged = time.Now()
-				rate := float64(u.off) / time.Since(u.from).Seconds()
-				u.logf("push %s: %s of %s (%d %%), %s/s", u.label, size(u.off), size(u.b.size), u.off*100/u.b.size, size(int64(rate)))
-			}
+			u.show(u.off)
 			continue
 		}
 		if ctx.Err() != nil {
@@ -308,6 +363,13 @@ func (u *upload) run(ctx context.Context) error {
 		}
 		if errors.Is(err, errChunkRefused) || errors.Is(err, errSessions) {
 			return err
+		}
+		if u.whole && u.patched && u.off == 0 && !denied(err) {
+			u.logf("push %s: %v; again by chunks, from the first byte", u.label, err)
+			u.ceiling.wholeFailed()
+			u.restart(ctx)
+			u.acked = time.Now()
+			continue
 		}
 		if final(err) {
 			return fmt.Errorf("push %s: %w", u.label, err)
@@ -397,6 +459,12 @@ func final(err error) bool {
 	return false
 }
 
+// denied reports whether err refuses the push itself, whatever way the blob is sent.
+func denied(err error) bool {
+	var te *transport.Error
+	return errors.As(err, &te) && (refusal(te) || te.StatusCode == http.StatusUnauthorized || te.StatusCode == http.StatusForbidden)
+}
+
 // refusal reports whether the registry names a refusal of the push itself, whatever the request.
 func refusal(te *transport.Error) bool {
 	for _, d := range te.Errors {
@@ -430,6 +498,12 @@ func sessionLost(te *transport.Error) bool {
 func (u *upload) lost(ctx context.Context) {
 	u.abort(ctx)
 	u.loc, u.checked, u.lostAt = nil, false, u.off
+}
+
+// restart drops the session to send the blob another way, which is no session the registry lost.
+func (u *upload) restart(ctx context.Context) {
+	u.lost(ctx)
+	u.sessions, u.whole = 0, false
 }
 
 func (u *upload) exists(ctx context.Context) (bool, error) {
@@ -519,9 +593,16 @@ func (u *upload) patch(ctx context.Context) error {
 	fresh := !u.ever && !u.patched
 	u.patched = true
 	n := min(u.bounded(u.chunk), u.b.size-u.off)
+	whole := u.whole && u.off == 0
+	if whole {
+		n = u.b.size
+	}
 	off := u.off
 	u.last, u.reach = n, max(u.reach, off+n)
-	body := func() io.Reader { return &touch{io.NewSectionReader(u.f, off, n), &u.sent} }
+	body := func() io.Reader {
+		u.read.Store(0)
+		return &touch{io.NewSectionReader(u.f, off, n), &u.sent, &u.read}
+	}
 	req, err := http.NewRequest(http.MethodPatch, u.loc.String(), body())
 	if err != nil {
 		return err
@@ -529,9 +610,24 @@ func (u *upload) patch(ctx context.Context) error {
 	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(body()), nil }
 	req.ContentLength = n
 	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("Content-Range", fmt.Sprintf("%d-%d", off, off+n-1))
+	if !whole {
+		req.Header.Set("Content-Range", fmt.Sprintf("%d-%d", off, off+n-1))
+	}
 	t0 := time.Now()
-	resp, err := u.do(ctx, req)
+	hc, stall := u.hc, uploadStall*uploadUnit
+	if whole {
+		ctx = withHeaderWait(ctx, commitWait(n))
+		if hc, err = u.waiting(); err != nil {
+			return err
+		}
+	}
+	stop := func() {}
+	if whole {
+		stall = max(stall, commitWait(n))
+		stop = u.showing()
+	}
+	resp, err := u.doOn(ctx, hc, req, stall)
+	stop()
 	if err != nil {
 		return err
 	}
@@ -540,12 +636,15 @@ func (u *upload) patch(ctx context.Context) error {
 		named := errors.As(err, &te) && refusal(te)
 		switch resp.StatusCode {
 		case http.StatusBadRequest, http.StatusMethodNotAllowed, http.StatusRequestedRangeNotSatisfiable, http.StatusNotImplemented:
-			if fresh && !named {
+			if fresh && !whole && !named {
 				return fmt.Errorf("%w: %w", errChunkRefused, err)
 			}
 		}
+		if whole {
+			return err // run goes on by chunks
+		}
 		if !named && (resp.StatusCode == http.StatusRequestEntityTooLarge || resp.StatusCode == http.StatusRequestedRangeNotSatisfiable) {
-			return u.sized(ctx, resp.StatusCode, n, err)
+			return u.sized(ctx, resp, n, err)
 		}
 		if !named && te != nil && sessionLost(te) {
 			u.lost(ctx)
@@ -565,7 +664,7 @@ func (u *upload) patch(ctx context.Context) error {
 	}
 	u.advance(got)
 	u.ever = true
-	if got == off+n {
+	if got == off+n && !whole {
 		u.took = max(u.took, n)
 		if c := u.ceiling.take(n, u.least); c > 0 {
 			u.logf("push %s: the registry took %d chunks of %s; chunks of up to %s from now", u.label, probeAfter, size(n), size(c))
@@ -589,7 +688,7 @@ func (u *upload) bounded(n int64) int64 {
 }
 
 // sized answers a 413 or a 416 to a chunk of n bytes that names no refusal of the push, from the
-// session's status. A session the registry no longer knows is lost; one further on goes on from
+// bytes the refusal's own Range says the session holds, else from the session's status. A session the registry no longer knows is lost; one further on goes on from
 // there at once, one behind is retried from there. Otherwise — the session at the acknowledged
 // offset, a 413 the status does not explain, a 416 whose status cannot be read — it is a refusal
 // of the chunk's size (a registry that caps a request's body answers it, ghcr.io a 416 over
@@ -598,9 +697,15 @@ func (u *upload) bounded(n int64) int64 {
 // or after a retry's wait and a new look at the session when its status could not be read. A
 // chunk that cannot shrink (the smallest the upload takes, or a last one under it) is retried,
 // sizeRetries times at most, when the registry took a whole chunk as large; past that, or before
-// it took one, it is a registry that takes no chunk that small (errChunkRefused).
-func (u *upload) sized(ctx context.Context, status int, n int64, err error) error {
-	got, lost := u.held(ctx)
+// it took one, it is a registry that takes no chunk that small (errChunkRefused). A 416 whose
+// own Range tells the size refused has the blob sent in one request, until one failed, when less than
+// that chunk is held: a slow link meets the cap late, and keeps what it sent.
+func (u *upload) sized(ctx context.Context, resp *http.Response, n int64, err error) error {
+	got, lost := acknowledged(resp, u.off), false
+	told := got >= 0 && got <= u.reach
+	if !told {
+		got, lost = u.held(ctx)
+	}
 	switch {
 	case lost:
 		u.lost(ctx)
@@ -624,7 +729,12 @@ func (u *upload) sized(ctx context.Context, status int, n int64, err error) erro
 	}
 	u.ceiling.refuse(n, u.least)
 	u.logf("push %s: the registry refuses a chunk of %s; chunks of at most %s from now", u.label, size(n), size(max(u.ceiling.get(), u.least)))
-	if got < 0 && status == http.StatusRequestedRangeNotSatisfiable {
+	if told && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && n > u.off && u.ceiling.tryWhole() {
+		u.logf("push %s: in one request", u.label)
+		u.restart(ctx)
+		return nil
+	}
+	if got < 0 && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		return err // run cuts the chunk, as after any failure
 	}
 	u.chunk = u.bounded(u.chunk)
@@ -655,7 +765,9 @@ func (u *upload) resync(ctx context.Context) {
 
 // held asks the registry for the bytes the session holds: -1 when it cannot tell, and lost when it
 // no longer knows the session (404, 416, or 400 BLOB_UPLOAD_*, as one that cancels an upload
-// resumed at another offset answers) or claims bytes never sent to it.
+// resumed at another offset answers) or claims bytes never sent to it. A refusal by a page the
+// registry redirects to tells nothing: ghcr.io serves no status, and sends the request to its web
+// site, which answers 404.
 func (u *upload) held(ctx context.Context) (got int64, lost bool) {
 	req, err := http.NewRequest(http.MethodGet, u.loc.String(), nil)
 	if err != nil {
@@ -679,8 +791,23 @@ func (u *upload) held(ctx context.Context) (got int64, lost bool) {
 		}
 		return -1, false
 	}
+	if resp.Request != nil && resp.Request.URL.String() != req.URL.String() {
+		return -1, false
+	}
 	te := (*transport.Error)(nil)
 	return -1, errors.As(transport.CheckError(resp), &te) && sessionLost(te)
+}
+
+// waiting is the client that awaits the answer to a request holding, or closing, the whole blob.
+func (u *upload) waiting() (*http.Client, error) {
+	if u.commitHC == nil {
+		hc, err := u.commitClient()
+		if err != nil {
+			return nil, err
+		}
+		u.commitHC = hc
+	}
+	return u.commitHC, nil
 }
 
 // commit closes the session with the blob's digest, its response awaited for commitWait, and
@@ -691,12 +818,9 @@ func (u *upload) commit(ctx context.Context) error {
 	if !u.committing {
 		u.acked, u.committing = time.Now(), true
 	}
-	if u.commitHC == nil {
-		hc, err := u.commitClient()
-		if err != nil {
-			return err
-		}
-		u.commitHC = hc
+	hc, err := u.waiting()
+	if err != nil {
+		return err
 	}
 	q := u.loc.Query()
 	q.Set("digest", u.b.digest.String())
@@ -708,7 +832,7 @@ func (u *upload) commit(ctx context.Context) error {
 	}
 	req.ContentLength = 0
 	req.Header.Set("Content-Type", "application/octet-stream")
-	resp, err := u.doOn(withHeaderWait(ctx, wait), u.commitHC, req, max(wait, uploadStall*uploadUnit))
+	resp, err := u.doOn(withHeaderWait(ctx, wait), hc, req, max(wait, uploadStall*uploadUnit))
 	if err == nil {
 		if err = transport.CheckError(resp, http.StatusCreated, http.StatusNoContent); err == nil {
 			return nil
@@ -742,12 +866,14 @@ func (u *upload) abort(ctx context.Context) {
 type touch struct {
 	r    io.Reader
 	when *atomic.Int64
+	read *atomic.Int64
 }
 
 func (t *touch) Read(p []byte) (int, error) {
 	n, err := t.r.Read(p)
 	if n > 0 {
 		t.when.Store(time.Now().UnixNano())
+		t.read.Add(int64(n))
 	}
 	return n, err
 }

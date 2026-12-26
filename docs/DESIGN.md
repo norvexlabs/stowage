@@ -463,12 +463,16 @@ pushed artifact.
   the session survives at the acknowledged offset: a proxy capping a request's body answers it,
   ghcr.io at 4 MiB) is a ceiling, not a lost session: the chunk is halved and the ceiling held for
   the client's later chunks to that registry (a cap on a request's body is the registry's, whatever
-  the repository), so the first disk pays a few refused bodies (from a 64 MiB chunk on ghcr.io: 64,
-  32, 16, 8) and the others none, instead of four sessions each. The
-  session's status (`GET`) classifies, once, every 413 and 416 but one to a disk's first chunk or
+  the repository), so the first disk pays the refused bodies and the others none. Where a 416 names in
+  its `Range` the bytes held (ghcr.io), the size alone was refused, and small chunks cost a round trip
+  each (3.7 MiB/s measured there on 2026-12-26 where one request went three times as fast): the blob
+  goes up in one request with no range, as every other client sends it, and the client's later ones
+  too; once such a request fails, by chunks, resumed, for good. The
+  bytes the refusal's own `Range` says are held, else the session's status (`GET`), classify, once, every 413 and 416 but one to a disk's first chunk or
   one naming a refusal: at the acknowledged offset it is a size (so is a 413 it cannot answer),
   elsewhere it is followed, a session the registry no longer knows (or one claiming bytes never
-  sent) is lost, and a 416 it cannot answer is a size too: left alone, each disk would climb back
+  sent) is lost, and a 416 it cannot answer is a size too (ghcr.io serves no status: it sends the `GET` to
+  a page of its web site that answers 404, which says nothing of the session, still held there): left alone, each disk would climb back
   and pay it again. The ceiling is a guess either way, so it recovers: after a few chunks taken
   whole at it, it rises halfway to the smallest chunk refused, never to it, while that gap is over
   the least chunk — a transient refusal climbs back to near the chunk refused, a real cap is

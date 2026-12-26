@@ -33,16 +33,20 @@ type faulty struct {
 	held map[string]int64 // session → bytes acknowledged
 	// patch, when set, sees each chunk (its index from 0) before the registry: true takes it over.
 	patch   func(n int, w http.ResponseWriter, r *http.Request) bool
-	put     func(w http.ResponseWriter, r *http.Request) bool
-	status  func(w http.ResponseWriter, r *http.Request) bool
-	head    func(w http.ResponseWriter, r *http.Request) bool
-	post    func(w http.ResponseWriter, r *http.Request) bool
-	posts   int
-	chunks  int
-	deletes int
-	sizes   []int64      // each chunk's length
-	minimum string       // the OCI-Chunk-Min-Length a session is opened with
-	pings   atomic.Int32 // GET /v2/: one per transport made
+	stream  func(w http.ResponseWriter, r *http.Request) bool // a PATCH with no range: the whole blob
+	streams int
+	// streaming is a stream's test's: its request is under way.
+	streaming atomic.Bool
+	put       func(w http.ResponseWriter, r *http.Request) bool
+	status    func(w http.ResponseWriter, r *http.Request) bool
+	head      func(w http.ResponseWriter, r *http.Request) bool
+	post      func(w http.ResponseWriter, r *http.Request) bool
+	posts     int
+	chunks    int
+	deletes   int
+	sizes     []int64      // each chunk's length
+	minimum   string       // the OCI-Chunk-Min-Length a session is opened with
+	pings     atomic.Int32 // GET /v2/: one per transport made
 }
 
 func (f *faulty) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -90,6 +94,14 @@ func (f *faulty) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.mu.Unlock()
 		}
 		return
+	case upload && r.Method == http.MethodPatch:
+		f.streams++
+		f.mu.Unlock()
+		if f.stream != nil && f.stream(w, r) {
+			return
+		}
+		f.next.ServeHTTP(w, r)
+		return
 	case upload && r.Method == http.MethodGet:
 		held := f.held[id]
 		f.mu.Unlock()
@@ -111,6 +123,12 @@ func (f *faulty) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	f.next.ServeHTTP(w, r)
 }
+
+// progressFunc is a Progress shown each count of bytes.
+type progressFunc func(done int64)
+
+func (f progressFunc) Progress(_ string, done, _ int64) bool { f(done); return true }
+func (progressFunc) ProgressDone(string)                     {}
 
 // drop reads half a chunk, then breaks the connection.
 func drop(w http.ResponseWriter, r *http.Request) {
@@ -481,6 +499,148 @@ func TestAFileBlobGoesUpInChunksAndResumes(t *testing.T) {
 
 	// Unexplained, it is taken for a refusal of the chunk's size: the ceiling drops, so the next
 	// upload does not climb back and pay it again.
+	// ghcr.io as it answers (2026-12-26): a 416 over 4 MiB whose Range is what the session holds, a
+	// status sent to a page of its web site that answers 404, and a session that lives on through
+	// both, and through a chunk cut half way. ranged false: a 416 that names no Range.
+	ghcr := func(f *faulty, ranged bool) (asked *int, cut *bool) {
+		asked, cut = new(int), new(bool)
+		f.patch = func(n int, w http.ResponseWriter, r *http.Request) bool {
+			f.mu.Lock()
+			held := f.held[path.Base(r.URL.Path)]
+			f.mu.Unlock()
+			if r.ContentLength > 2<<10 {
+				if ranged {
+					w.Header().Set("Range", fmt.Sprintf("0-%d", held-1))
+				}
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return true
+			}
+			if held > 8<<10 && !*cut {
+				*cut = true
+				drop(w, r)
+			}
+			return false
+		}
+		f.status = func(w http.ResponseWriter, r *http.Request) bool {
+			*asked++
+			http.Redirect(w, r, "/web/page", http.StatusSeeOther)
+			return true
+		}
+		return asked, cut
+	}
+	t.Run("a status redirected to a page loses no session", func(t *testing.T) {
+		f, c, out, repo, b := uploadFixture(t)
+		_, cut := ghcr(f, false)
+		if err := pushed(t, c, repo, b); err != nil {
+			t.Fatal(err)
+		}
+		if f.posts != 1 || f.streams != 0 || !*cut || strings.Contains(out.String(), "one stream") || strings.Contains(out.String(), "lost the upload") {
+			t.Fatalf("%d sessions, cut %v, log:\n%s", f.posts, *cut, out)
+		}
+	})
+	t.Run("a registry of small chunks gets the blob in one request", func(t *testing.T) {
+		f, c, out, repo, b := uploadFixture(t)
+		asked, _ := ghcr(f, true)
+		if err := pushed(t, c, repo, b); err != nil {
+			t.Fatal(err)
+		}
+		if f.streams != 1 || f.posts != 2 || *asked != 0 || strings.Contains(out.String(), "again") || strings.Contains(out.String(), "lost the upload") || !strings.Contains(out.String(), "in one request") {
+			t.Fatalf("%d requests, %d sessions, status asked %d times, log:\n%s", f.streams, f.posts, *asked, out)
+		}
+		// Another blob, same client: no chunk is tried.
+		f.streams, f.posts, f.chunks = 0, 0, 0
+		if err := pushed(t, c, repo, fileBlob(t, 20<<10)); err != nil || f.streams != 1 || f.posts != 1 || f.chunks != 0 {
+			t.Fatalf("%v, %d requests, %d sessions, %d chunks", err, f.streams, f.posts, f.chunks)
+		}
+	})
+	for _, c := range []struct {
+		name string
+		fail func(w http.ResponseWriter, r *http.Request)
+	}{
+		{"cut", drop},
+		{"refused with 400", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadRequest) }},
+	} {
+		t.Run("a blob's one request "+c.name+" goes on by chunks, resumed", func(t *testing.T) {
+			f, cl, out, repo, b := uploadFixture(t)
+			_, cut := ghcr(f, true)
+			f.stream = func(w http.ResponseWriter, r *http.Request) bool { c.fail(w, r); return true }
+			if err := pushed(t, cl, repo, b); err != nil {
+				t.Fatal(err)
+			}
+			if f.streams != 1 || f.posts != 3 || !*cut || strings.Count(out.String(), "again in") != 1 || !strings.Contains(out.String(), "again by chunks") {
+				t.Fatalf("%d requests, %d sessions, cut %v, log:\n%s", f.streams, f.posts, *cut, out)
+			}
+			f.streams = 0
+			if err := pushed(t, cl, repo, fileBlob(t, 20<<10)); err != nil || f.streams != 0 {
+				t.Fatalf("the next blob: %v, %d requests", err, f.streams)
+			}
+		})
+	}
+	t.Run("a later blob's one request refused goes on by chunks", func(t *testing.T) {
+		f, c, out, repo, b := uploadFixture(t)
+		ghcr(f, true)
+		if err := pushed(t, c, repo, b); err != nil {
+			t.Fatal(err)
+		}
+		f.streams, f.chunks = 0, 0
+		f.stream = func(w http.ResponseWriter, r *http.Request) bool {
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		if err := pushed(t, c, repo, fileBlob(t, 20<<10)); err != nil || f.streams != 1 || f.chunks == 0 || strings.Contains(out.String(), "one stream") {
+			t.Fatalf("%v, %d requests, %d chunks, log:\n%s", err, f.streams, f.chunks, out)
+		}
+	})
+	// A slow link's chunks grow past the cap late: what is held is kept.
+	t.Run("a chunk refused with more than it held sends nothing again", func(t *testing.T) {
+		f, c, out, repo, b := uploadFixture(t)
+		ghcr(f, true)
+		capped := f.patch
+		f.patch = func(n int, w http.ResponseWriter, r *http.Request) bool {
+			f.mu.Lock()
+			held := f.held[path.Base(r.URL.Path)]
+			f.mu.Unlock()
+			return held > 6<<10 && capped(n, w, r)
+		}
+		if err := pushed(t, c, repo, b); err != nil || f.posts != 1 || f.streams != 0 || !strings.Contains(out.String(), "refuses a chunk") {
+			t.Fatalf("%v, %d sessions, %d requests, log:\n%s", err, f.posts, f.streams, out)
+		}
+	})
+	t.Run("a blob's one request shows what it sent", func(t *testing.T) {
+		f, c, _, repo, b := uploadFixture(t)
+		ghcr(f, true)
+		seen := make(chan struct{})
+		c.progress = progressFunc(func(done int64) {
+			if f.streaming.Load() && done == b.size {
+				f.streaming.Store(false)
+				close(seen)
+			}
+		})
+		f.stream = func(w http.ResponseWriter, r *http.Request) bool {
+			f.streaming.Store(true)
+			select { // the body is small: sent whole though the registry reads none
+			case <-seen:
+			case <-time.After(10 * time.Second):
+				t.Error("nothing shown while the request went on")
+			}
+			return false
+		}
+		if err := pushed(t, c, repo, b); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a blob's one request DENIED fails the push", func(t *testing.T) {
+		f, c, out, repo, b := uploadFixture(t)
+		ghcr(f, true)
+		f.stream = func(w http.ResponseWriter, r *http.Request) bool {
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		}
+		if err := pushed(t, c, repo, b); err == nil || f.streams != 1 || strings.Contains(out.String(), "by chunks") {
+			t.Fatalf("%v, %d requests, log:\n%s", err, f.streams, out)
+		}
+	})
+
 	t.Run("a 416 whose status cannot be read lowers the ceiling and is retried", func(t *testing.T) {
 		f, c, out, repo, b := uploadFixture(t)
 		refused := false
@@ -982,6 +1142,26 @@ func TestACommitIsAwaitedForTheBlobsSize(t *testing.T) {
 	}
 	if n := commits.Load(); n != 1 {
 		t.Fatalf("one stream: %d commits", n)
+	}
+	// The blob's one request is awaited as long too, past the stall's 300 ms.
+	lo, hi := chunkMin, chunkMax
+	chunkMin, chunkMax = 1<<10, 4<<10
+	t.Cleanup(func() { chunkMin, chunkMax = lo, hi })
+	f, c, out, repo, b = uploadFixture(t)
+	f.patch = func(n int, w http.ResponseWriter, r *http.Request) bool {
+		if n == 0 {
+			return false
+		}
+		w.Header().Set("Range", fmt.Sprintf("0-%d", chunkMin-1))
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return true
+	}
+	f.stream = func(w http.ResponseWriter, r *http.Request) bool {
+		time.Sleep(450 * time.Millisecond)
+		return false
+	}
+	if err := pushed(t, c, repo, b); err != nil || f.streams != 1 || strings.Contains(out.String(), "by chunks") {
+		t.Fatalf("one request: %v, %d of them, chunks %v, log:\n%s", err, f.streams, f.sizes, out)
 	}
 }
 
