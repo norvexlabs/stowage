@@ -1489,8 +1489,8 @@ Rules:
   with the service down. The initial seed is what a first install runs: the release's migrations
   on an empty database, then the provision hook from the recorded inputs and secrets — so the
   hook's own record (`provision.env`, `outputs`) is forgotten, or it would answer for data that is
-  gone. On the VM the host daemon is not in the stack, so no reboot is needed (a reboot would only
-  matter combined with an upgrade: `upgrade --reset-db`, later). On Kubernetes the chart owns its
+  gone. On the VM the host daemon is not in the stack, so no reboot is needed (only
+  `reset-db --new-baseline`, which moves the VM to another release, boots into it). On Kubernetes the chart owns its
   storage: the release is uninstalled and installed again with the values it was given, the
   claims its manifest makes or its StatefulSets claim deleted between, the installer's Secrets
   kept; no label contract is asked of the chart.

@@ -211,7 +211,6 @@ a real registry, the local Docker engine, a kind cluster and a VM on TrueNAS
 | Part | Not built yet |
 |---|---|
 | Publisher | registering the cloud images on AWS, Azure and Scaleway: written, run on Google Cloud only |
-| Installer, every shape | `upgrade --reset-db` (an upgrade across a schema baseline in one run: [TODO.md](TODO.md)) |
 
 Everything the next section lists is built.
 

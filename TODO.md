@@ -13,6 +13,17 @@ Batched by the gate they share: a batch is one slice, one review, one gate run. 
 Must above Blocked (user, 2026-11-15): the clouds under Blocked ship in it as preview, Google
 Cloud alone proven.
 
+### Data at rest
+
+1. **The dumps an upgrade takes are plain and kept for ever**: every upgrade of a project with a
+   database (Docker, VM) writes `pg_dump | gzip` to `snapshots/` (0700, each file 0600) and nothing
+   deletes one, so they hold data the application's own retention has since expired, and fill the
+   disk. Asked: encrypt each to the backup recipients when the install has some, keep the last N, say
+   each one's size. A clean-up never deletes the dump `.stowage-prev/` names, nor runs before the new
+   dump is whole. The rollback's refusal names the dump to restore and no command that loads it: it
+   must give one that works, for an encrypted dump and a plain one. The design and N are the
+   maintainer's to approve first.
+
 ### Supply chain — stopgaps back to canonical
 
 1. **Check every stopgap at each release, and drop each one the upstream has caught up with**:
@@ -55,7 +66,8 @@ Cloud alone proven.
      golang.org/x/net 0.55.0, but runc compiles x/net's bpf package alone (its vendor/modules.txt),
      and containerd v2.4.3 none of x/net's html: the scanner matches by version, and the binaries
      are stripped, so govulncheck cannot judge them. Checked 2026-12-16: containerd's release/2.4
-     pins runc v1.6.0 (x/net 0.63.0), so containerd.io 2.4.4 should clear it; runc's release-1.5
+     pins runc v1.6.0 (x/net 0.63.0), so containerd.io 2.4.4 should clear it (containerd v2.4.4 is out with runc v1.6.1, Docker's
+     packages still at 2.4.3-1, checked 2026-12-29); runc's release-1.5
      stays on x/net 0.55.0; containerd 2.4 and Compose v5.8.1 still require x/net 0.60.0
      (GO-2026-6860, in a package neither compiles). Caddy's master no longer requires go-jose/v3:
      its next release clears the front's GHSA-mgcc-cww5-fp2q. Alpine's next 3.24 point release
@@ -74,7 +86,7 @@ Cloud alone proven.
 1. **The front's go-jose/v3 3.0.5**: Caddy 2.11.9 (the latest) links it beside v4,
    GHSA-mgcc-cww5-fp2q (high), GHSA-4w3g-jfj2-cw2q, GHSA-vvm8-gf78-28g4 and GO-2026-6813, with no
    fixed v3 release; v3 and v4 are distinct import paths, so no `--replace` can force v4 over it.
-   Caddy's master requires v4 alone (4.1.9, checked 2026-12-17): unblocks with Caddy's next
+   Caddy's master requires v4 alone (4.1.9, checked 2026-12-29): unblocks with Caddy's next
    release — move the front's recipe to it.
 
 2. **Cloud images on AWS and Azure**: `ship` registers the `cloud_publish` images through
@@ -103,7 +115,7 @@ Cloud alone proven.
    Invalid`), re-sign it ad hoc after the payload is appended (the code directory's code limit
    covering it, as Go's `cmd/internal/codesign` writes one), and add that run to the proof.
 6. **`vm truenas import-image|seed` back to the TrueNAS provider**: the TrueNAS example's
-   `local-exec` steps run them because `truenas/truenas` (1.9.3, checked 2026-11-25) cannot put a
+   `local-exec` steps run them because `truenas/truenas` (1.12.0, checked 2026-12-29) cannot put a
    file on the host (its issue #55, `truenas_filesystem_file`, open: no API deletes a file, and an
    HTTP `/_upload/` transport is needed) or write a disk image into a zvol (`vm.device.convert`; no
    issue found). Each goes once the provider covers it: drop the verb and its step from the
@@ -112,26 +124,26 @@ Cloud alone proven.
    release.** Every signature of the stack is classic today: the release checksums of Stowage and
    stowage-deploy (keyless, ECDSA P-384 with SHA-384), the module's package (keyless, P-256: `cosign
    sign` takes no algorithm) and a project's releases (`signing: cosign-key`, P-256 to P-521, checked
-   in-process with sigstore-go). Checked 2026-12-06: cosign v3.0.2's `--signing-algorithm` offers
-   ECDSA and RSA alone, and Fulcio issues no ML-DSA certificate. At each release, check the latest
+   in-process with sigstore-go). Cosign v3.1.7's `--signing-algorithm` offers
+   ECDSA and RSA alone (checked 2026-12-29); Fulcio issued no ML-DSA certificate on 2026-12-06. At each release, check the latest
    cosign, sigstore-go and the public Fulcio and Rekor for ML-DSA (or a hybrid ML-DSA + ECDSA); once
    they sign and verify it, add it beside today's signature, by the rule above: an ML-DSA (or hybrid)
    publisher key that `signing` accepts and the verifier checks, the release workflows signing with it
    too, every existing key and signature still accepted.
 8. **`vm vsphere power` removed once the provider's native power is proven on a live vCenter**:
-   `vmware/vsphere` (2.18.0, checked 2026-12-08) keeps a VM on — `power_state` is read alone, its
+   `vmware/vsphere` (2.18.0, the latest, checked 2026-12-29) keeps a VM on — `power_state` is read alone, its
    update powers the VM on (its issue #2709, power operations, open) — so the OpenTofu provider's
    `stowage_vm_power` powers it natively from provider 0.17.0, with no installer. The verb, its
    capability `vsphere-power` and `internal/vsphere` go once a vCenter (7.0 Update 2 or later) is at
    hand: both are proven against a fake of the API's OpenAPI description alone, and a live run
    checks the privileges, a real guest's shutdown time, and DRS or HA powering on a VM powered off.
-9. **Hybrid ML-DSA SSH host keys.** `x/crypto/ssh` (v0.59) has the pure `ssh-mldsa-44/65/87`
-   (behind a go1.27 build tag) but not OpenSSH 10.6's hybrid `ssh-mldsa44-ed25519`. Pure ML-DSA
-   is not enough where a hybrid is required. The VM's OpenSSH must also be 10.6 or later. At each
-   release, check `x/crypto` for the hybrid names and Kairos for its OpenSSH version.
-10. **The front's NIST hybrid groups (`SecP256r1MLKEM768`, `SecP384r1MLKEM1024`).** Caddy's
-   `curves` refuses the names. At each release, check the latest Caddy, then add them beside
-   `x25519mlkem768`, by the rule above.
+9. **Hybrid ML-DSA SSH host keys.** OpenSSH 10.6's hybrid `ssh-mldsa44-ed25519` is in `x/crypto/ssh`
+   since v0.60.0 (Stowage takes v0.61.0), and not in the VM's OpenSSH: Ubuntu 26.04 serves 10.2
+   (checked 2026-12-29). Pure ML-DSA is not enough where a hybrid is required. Unblocks with a
+   bundle base whose OpenSSH is 10.6 or later: check it at each release.
+10. **The front's NIST hybrid groups (`SecP256r1MLKEM768`, `SecP384r1MLKEM1024`).** Caddy 2.11.9's
+   `curves` refuses the names; its master takes both (checked 2026-12-29). Unblocks with Caddy's next
+   release, item 1's: add them beside `x25519mlkem768`, by the rule above.
 
 11. **TrueNAS fails a VM's restart when the guest stops as it is forced off**: `vm.stop` waits for the
    guest, reads its state, then powers it off when it is not `STOPPED` yet; a guest that ends in between
@@ -140,6 +152,12 @@ Cloud alone proven.
    seed) can fail: the next apply starts it, with the change. Seen twice in e2e-vm (0.69.0's gate and
    0.76.1's, 2026-12-26). Unblocks with a TrueNAS release whose `vm.stop` takes a stopped guest as
    stopped.
+12. **networkd's router solicitations**: networkd (systemd v259, `sd-ndisc.c`,
+   `ndisc_handle_router`) stops soliciting on any router's advertisement, a lifetime-0 one included,
+   where RFC 4861 § 6.3.7 desists only on a non-zero lifetime; Stowage solicits itself
+   (`route6-boot`, the daemon's watch). Unblocks with a networkd that does, shipped in the bundle:
+   drop the workaround then. e2e-vm proves the daemon brings back a dropped advertised route; a test
+   link with a lifetime-0 router answering first is not built.
 
 ## Should
 
@@ -182,14 +200,6 @@ Cloud alone proven.
   disk-pressure hook) until someone deletes files by hand. A `backup remove OBJECT` (a local one;
   refused for a destination's) on Docker and the VM, or pruning the kept ones when the mode
   changes, with `status` naming the space they take.
-- **Encrypted data on the Kairos shape**: `COS_PERSISTENT` (the app's data, its volumes, the
-  install's secrets) encrypted by Kairos's kcrypt — a spec key carried to the install's config,
-  the installer ISO's install and the disks' first boot (`kcrypt.encrypt_on_boot`, to prove),
-  the recovery system unlocking, the health gate's and the upgrade's unattended reboots kept. The
-  key source decides what it protects: the TPM (unattended; without Trusted Boot a stolen machine
-  unlocks itself), a passphrase at boot (Kairos 4.5; every reboot needs the console), a key
-  server (kcrypt-challenger), or the TPM with a passphrase fallback. Needs a test machine with a
-  TPM (TrueNAS's virtual TPM to check, else libvirt with swtpm).
 - **Trusted Boot on bare metal**: signed UKIs booted by systemd-boot, the encryption key sealed to
   the measured boot. Replaces what the VM shape builds on GRUB — the health gate's boot assessment
   (systemd-boot's boot counting), `host.kernel_args` (in the signed command line), the recovery
@@ -235,19 +245,18 @@ Cloud alone proven.
   route. Prove it with an e2e: an upstream reads the header and sees the test client's address
   over IPv4 and IPv6, on a pass-through route and on a TLS route.
 
-- **A file input on a chart**: lint refuses one asked on the `kubernetes` shape, as the Secret holds
-  its recorded form and a chart can only mount a key as it is. A second Secret of the decoded
-  contents, named in `.Values.stowage`, would give it the same reach as on Docker and the VM.
 - **A real-iptables suite for the Docker host's L4 allowlist**: the rules are proven by unit tests
   and by a one-off probe on Docker-in-Docker (a source off the list dropped, one on it let through),
   but no suite runs a consented start on a real engine, as e2e-full stops at "not in force". A
   privileged Docker-in-Docker step in e2e-full would prove the chain, the IPv4-only publication and
   the boot's order.
 
-- **A volumes-age-rclone backup reads its volumes live**: without a dump, the archive is the
-  whole backup, and files a service writes together (a CA's index and serial) may be archived
-  between two writes. A provider option stopping the services that mount the volumes for the
-  archive (a short downtime per backup), or a service's own quiesce hook, would make it consistent.
+- **A volume quiesced for its backup, opt-in**: volumes are read live (DESIGN: stopping the stack
+  for a nightly backup is downtime), which suits material written once. Files a service writes
+  together (a CA's index and serial) may be archived between two writes, in a volumes-age-rclone
+  backup as in `backup.volumes` beside a dump. A service's own quiesce hook around the archive, or
+  a provider option stopping the services that mount the volumes, off by default, would make it
+  consistent.
 
 - **A host-network service's ports, per client container**: the VM accepts them from every
   container of the stack (`iifname "br-*"`); lint warns of a guarded front route to one. Accepting
@@ -258,20 +267,20 @@ Cloud alone proven.
 
 - **How many NICs of a role is an install's choice, not the release's**: `host.interfaces`
   fixes the roles, so a gateway serving one client LAN on one site and three on another needs
-  `lan1` … `lanN` declared in every release, their `forward`, `transparent` and L4 routes
-  repeated, and the unused ones warned on every VM ("its ports reach nothing"). Let a role be
-  declared once as a family (`lan: { count: { max: 4 } }`, named `lan0` … on the VM, the
-  service's table matching `iifname "lan*"`) and an install name as many NICs of it as it has,
-  `vm create --interface lan=…` repeated; a role an install names no NIC for then says nothing.
+  `lan1` … `lanN` declared in every release (the ones a machine may lack `optional: true`), their
+  `forward`, `transparent` and L4 routes repeated. Let a role be declared once as a family
+  (`lan: { count: { max: 4 } }`, named `lan0` … on the VM, the service's table matching
+  `iifname "lan*"`) and an install name as many NICs of it as it has, `vm create --interface lan=…`
+  repeated.
 
 - **A NIC role's device on a Docker host, beyond `--interface`**: the forwarding and `tune`'s
   rules name the NIC `--interface ROLE=NIC` recorded; the `primary` role could default to the
   default route's NIC (said in the output), and `status` / `tune --check` could judge each role's
-  device (it exists, is up, holds the default route for `primary`).
-- **An upgrade adding a route on the VM, leftovers**: a new domain input cannot be given on the
-  VM (neither the daemon nor the boot takes `--set`: `UpgradeRequest` would carry values to the
-  boot); the daemon's check before the OS is written leaves out the kept-installer and L4 checks,
-  which need the boot's OS.
+  device: it exists, is up, holds the default route for `primary`, its MTU and ethtool settings as
+  the VM's. Judged and advised only: a Docker host's NICs are the operator's.
+- **The VM's upgrade check before the OS is written, the L4 ports**: the host daemon checks the
+  front, the inputs and an added route's domain, and leaves an L4 route's port to the boot, which
+  falls back when it is taken; judging it before the OS is written would spare that reboot.
 - **A Docker host's gateway proven end to end**: `tune --apply`'s tables, forwarding chain,
   networkd files and boot unit are unit-tested; no suite applies them to a real Docker host (the
   gate's host is not one to change). A disposable Docker host (a VM of the Docker shape) running
@@ -296,25 +305,20 @@ Cloud alone proven.
   which need a subnet (AWS, Azure) or a VPC network (Google Cloud) for each. Naming them by their
   order on the bus (`Path=` in the `.link`), each cloud's root taking a list of subnets, once the
   test accounts can prove it.
-- **`tune` judging a Docker host's mapped NIC**: `install --interface ROLE=NIC` records which NIC
-  plays a role (for an ipvlan's parent); `tune` could judge that NIC's MTU and ethtool settings
-  as it does the VM's, rather than advise them for any NIC.
 
-- **The data partition encrypted with the TPM** (`shapes.kairos.encryption: tpm`): Kairos's LUKS of
-  `COS_PERSISTENT` (`install.encrypted_partitions` from the installer, `kcrypt.encrypt_on_boot` on a disk
-  image's first boot), its key in the TPM's NV memory. The VM gets a virtual TPM where the
-  platform has one (TrueNAS `trusted_platform_module`, Proxmox's TPM state disk, libvirt's swtpm, a
-  Google Cloud Shielded VM, Azure's Trusted Launch, AWS NitroTPM registered with `tpm_support`), metal
-  needs TPM 2.0; a boot without the TPM halts (no plaintext fallback). What it protects, said: the key
-  is not sealed to the boot's measurements, so a disk taken from its machine (a drive, a copied zvol or
-  snapshot) is unreadable, the machine itself is not; sealing to the boot is Kairos's Trusted Boot
-  (UKI, Secure Boot), another boot chain (systemd-boot, no `grub_options`): Won't for the first version.
-  The OEM partition stays clear (the seed holds no secret but the one-time host key).
+- **The data partition encrypted** (`shapes.kairos.encryption: tpm`): Kairos's LUKS of
+  `COS_PERSISTENT` (`install.encrypted_partitions` from the installer, `kcrypt.encrypt_on_boot` on a
+  disk image's first boot, to prove), its key in the TPM's NV memory. The VM gets a virtual TPM where
+  the platform has one (TrueNAS `trusted_platform_module`, to check; Proxmox's TPM state disk,
+  libvirt's swtpm, a Google Cloud Shielded VM, Azure's Trusted Launch, AWS NitroTPM registered with
+  `tpm_support`), metal needs TPM 2.0; a boot without the TPM halts (no plaintext fallback). The
+  recovery system must unlock it too, and the health gate's and the upgrade's reboots stay
+  unattended. What it protects, said: the key is not sealed to the boot's measurements, so a disk
+  taken from its machine (a drive, a copied zvol or snapshot) is unreadable, the machine itself is
+  not; sealing to the boot is Trusted Boot's, its own entry. The OEM partition stays clear (the seed holds no
+  secret but the one-time host key). Other key sources, later: a passphrase typed at each boot, a key
+  server (kcrypt-challenger), a cloud KMS releasing it after attestation.
 
-- **PM QoS under `host.power: performance`**: a held `/dev/cpu_dma_latency` request bounding the
-  idle states where a cpuidle driver is bound. Needs a process holding it for the host's life
-  (the host daemon on the VM; a unit of its own on a Docker host); the static cap is a kernel
-  argument today (`intel_idle.max_cstate=`, `host.kernel_args`), which `tune` could advise.
 - **`tune` advising the C-state cap and PCIe ASPM under `host.power: performance`**
   (`intel_idle.max_cstate=1`, `pcie_aspm.policy=performance` as `host.kernel_args`), with their
   cost stated: power and heat, and a fanless box held at its turbo frequency meets its limits
@@ -372,12 +376,9 @@ Cloud alone proven.
   channel that may since have been pruned, and only an explicit `--channel` finds the next
   release. Same release (version, revision, digests) on C: record C, write no OS, no reboot.
 
-- **Kubernetes: reconfigure a release's inputs without a new release**: `k8s upgrade` keeps every
-  recorded input, so changing one (an extension's endpoint set after the install) needs the
-  Secret edited by hand. Design lessons from an attempt: an immutable values Secret per revision,
-  the deployed revision's values first, an explicit choice for a release-less install, no
-  inferred stamps; the interplay with secret rotation (a rolled-back pass, generated values a
-  later revision added) is the hard part.
+- **`k8s upgrade --set` on a recorded input**: `--set` and `--answers` take only the inputs the
+  release adds; a recorded one is replaced by `k8s upgrade --given FILE` alone, where a Docker or VM
+  re-run takes `--set`.
 - **The chart's Service of the endpoint**: `<short>-stow k8s` prints
   `http://<release>-<service>.<namespace>.svc:<port>` from the endpoint route's upstream, the
   chart's contract; nothing checks the chart keeps it. Lint could render the chart and warn when
@@ -386,14 +387,15 @@ Cloud alone proven.
   release's that runs; after a failed `k8s upgrade --version` the operator fetches that release's
   installer (or uses the one the upgrade kept). Fetching and running it, as `upgrade --version`
   does, would spare that step.
-- **Shaping the Kubernetes hook's pod**: the Job's pod sets no resource requests or limits, node
-  selector or tolerations, so a namespace whose ResourceQuota requires requests, or nodes all
-  tainted, refuse or never schedule it (the run fails after 2 minutes, naming why). A chart value
-  or the hook's ConfigMap giving those fields would cover them.
+- **Shaping the Kubernetes hook's pod**: the Job's pod sets no resource requests or limits and no
+  tolerations, and its node selector is the platform's alone, so a namespace whose ResourceQuota
+  requires requests refuses it (the run fails after 2 minutes, naming why) and nodes all tainted
+  never take it (10 minutes). A chart value or the hook's ConfigMap giving those fields would
+  cover them.
 - **The Kubernetes hook's stderr while it runs**: the Job's logs are copied to the installer's
   output when it ends; following them live would show a long hook's progress.
 - **The front holds a long request with a body**: Caddy 2.11.6 cut the response to any request
-  carrying a body at 60 s (the front's Dockerfile refuses that version by comment only). An e2e
+  carrying a body at 60 s (a unit test refuses that version by its number). An e2e
   case holding a POST's streamed answer past 60 s through the front, on every shape with a front,
   would catch a regressed Caddy release before a project's long streams do.
 - **Encrypted DNS upstreams for the VM's network override**: `network set` writes resolvers in the
@@ -401,10 +403,6 @@ Cloud alone proven.
   per-server hostname pins, `UseDNS=false` so DHCP cannot bypass it); strict fails closed — a VM
   that cannot reach its resolver over TLS resolves nothing — so the verb and the console should
   say so. DNS-over-HTTPS would need a resolver daemon in the OS bundle; only on demand.
-- **A hypervisor-side watchdog for the VM**: the health gate covers a bad boot, not a reboot that
-  never completes (a wedge before GRUB or userspace). A watchdog on the hypervisor that power-cycles
-  a VM on a missed heartbeat would; on TrueNAS it cannot use the QEMU guest agent (`vm.device.create`
-  offers no channel/serial dtype), so it would read the VM power state the host already sees.
 
 - **The `cnpg` Postgres mode on Kubernetes** (`postgres_modes` validates it; DESIGN § 7 row 7).
   The mode is the project's chart's, and Stowage has no code for it: `examples/full`'s chart
@@ -414,24 +412,20 @@ Cloud alone proven.
   database.
 - **Reconfigure beyond the re-run**: on a terminal, a re-run asks nothing; a form pre-filled with
   the recorded values would let an operator change inputs without naming them. A re-run also keeps
-  the loopback address, the registry and its CA, and the channel (TLS: done); changing them
-  needs a new install today. Rotating the pull password is its variable at the next run.
+  the loopback address, the registry and the channel; changing them needs a new install today (the
+  registry's CA: below).
 - **Sealed secrets, opt-in per deployment**: `<short>-stow answers seal` generates the generated
   secrets and asks for the supplied ones, and encrypts them all with the sops library to the
   operator's age key plus a per-deployment age key (or a KMS); `install --answers x.sops.yaml`
   then takes every secret from the file instead of generating it. Docker: the deployment key and
   the payload next to the install, decrypted at each start. Kubernetes: `<short>-stow` decrypts and
-  writes the Secret (an External Secrets Operator source later). VM: cloud-config carries the
-  payload and the deployment key (never the operator's), the seed is removed after the first
-  boot (the OpenTofu root detaches it; the manual steps say so; cloud steps block containers from the
-  metadata service), the payload is decrypted at each boot into `/run`. KMS seal flags and a real
-  KMS test come with it or after.
-- **`gen` fallback on a secret input**: `{ key: K, prompt: …, secret: true, gen: pass18 }` asks,
-  and generates when the answer is left empty (lets an operator keep an old value, as in a
-  disaster recovery).
-- **Kairos at-rest encryption**: the persistent partition encrypted with a TPM-sealed key
-  (Kairos kcrypt), or the sealed secrets' deployment key sealed by the TPM; later a key server or
-  a cloud KMS releasing it at boot after attestation. The boot flow stays the same.
+  writes the Secret (an External Secrets Operator source later). VM: both go over SSH after the boot,
+  as `--await-secrets` takes an export, never in the seed; the payload is decrypted at each boot into
+  `/run`, the deployment key sealed by the TPM where the data partition is encrypted. KMS seal flags
+  and a real KMS test come with it or after.
+- **A generated secret's value chosen at the first install**: `install --secrets` takes a whole
+  export and `secrets set` a `settable` secret of a running install; an operator holding one old
+  value (a password the data was made with) has no way to give it alone at the first install.
 
 - **The lock pins a version label, not bytes**: a `stowage` built between two of its releases
   reports the top CHANGELOG version, so it passes the pin with another installer or front. An
@@ -457,10 +451,6 @@ Cloud alone proven.
   project's own keys; meanwhile README asks for an account that cannot write the project's
   repositories.
 
-- **Installers for more platforms**: `<short>-stow` is linux/amd64, so a Kubernetes install (and
-  the OpenTofu provider's Kubernetes target) runs from a Linux amd64 machine only: no macOS
-  runner, a common place to run OpenTofu. Build darwin/arm64, darwin/amd64 and linux/arm64
-  installers, the payload appended to each; needed before the provider's Kubernetes target ships.
 - **A VM behind NAT reached through a reverse SSH jump host** (VM and bare metal; beyond parity):
   the machine keeps an outgoing `ssh -N -R` to a jump
   host the operator runs, forwarding its own sshd to a port or socket there, so nothing on the
@@ -469,10 +459,11 @@ Cloud alone proven.
   and disk images, so a clone or a netboot image never shares it); a unit in the OS bundle keeps
   the tunnel up and reconnects; on the jump host the machine's key is `restrict` with
   `permitlisten` to its own forward only (no shell), the line `vm seed --json` prints. The VM
-  verbs that dial SSH take a proxy-command flag (`-o ProxyCommand=ssh -W … jump`, generic: any
-  tunnel fits) with the machine's host key still pinned; `status` names the tunnel's state. Open:
+  verbs that dial SSH read the operator's `ssh_config`, so its `ProxyJump` or `ProxyCommand` should
+  reach the machine with its host key still pinned: prove and document it, a flag only if it does
+  not; `status` names the tunnel's state. Open:
   a port per machine or a Unix socket on the jump host, and who allocates it; the OpenTofu
-  provider passing the flag.
+  provider doing the same.
 
 ## Could
 
@@ -493,10 +484,6 @@ Cloud alone proven.
   warned. Telling those from the L4 routes' own NodePort Services (built from
   `.Values.stowage.l4`) needs that range expanded from the spec, and a written manifest needs
   rendering; a chart doing so departs from the chart contract (front routes through its ingress).
-- **A `network reset` retried without end while the seed does not read**: a reset whose apply
-  fails while the cloud-config's network files do not read has its restore of the settings
-  before it tried again every few seconds, never given up; a restore that stops and says what to
-  restore would close it.
 - **The re-pin and a NIC added for another role**: when the pinned NIC is removed and a NIC for
   another role added in the same power cycle, before `network attach` records it, the boot may
   pin that NIC as the role's; a re-pin that waits for the attach (or asks) would close it.
@@ -552,14 +539,6 @@ Cloud alone proven.
   `l4.routes[].tls` domain is not, so a service of the stack dialing `<domain>:<port>` leaves
   through the host's public address (hairpin NAT) rather than straight to the front.
 
-- **networkd's router solicitations, upstream**: networkd (systemd v259, `sd-ndisc.c`,
-  `ndisc_handle_router`) stops soliciting on any router's advertisement, a lifetime-0 one
-  included, where RFC 4861 § 6.3.7 desists only on a non-zero lifetime; Stowage solicits itself
-  (`route6-boot`, the daemon's watch). Report it to systemd, and drop the workaround once a fixed
-  networkd ships in the bundle. e2e-vm proves the daemon brings back a dropped advertised route; a
-  test link with a lifetime-0 router answering first and the default router's solicited answer
-  dropped (the field case) is not built.
-
 - **A decline proven in e2e-full**: the overlap reads the new container itself (never Compose's
   `--wait`), a decline under a restart policy included, unit-tested against the engine's calls; a
   real decline in e2e-full (an environment flag on the example's api) would prove it against
@@ -603,9 +582,10 @@ Cloud alone proven.
 - **What packages install on a host, taken from them** (a project renders its table at development time and feeds its sets over the app socket today, which works): a package does more than its files in a
   container — it installs what only a host applies, and a stack built from it repeats each piece
   by hand in the spec, a second declaration that drifts from the package's. Three kinds:
-  - **A service table generated by its image**: `services.<name>.nftables` as `{ command: [...] }`
-    besides a file — run in the service's image at install (and at each start whose inputs
-    changed), the stack's inputs in its environment, its output the one `table inet <name>` lint
+  - **A service table generated by its image**: `services.<name>.nftables` from a `command`
+    provider besides a file (its one contract: JSON on stdin and stdout) — run in the service's
+    image at install (and at each start whose inputs changed), the stack's inputs in its request,
+    its answer the one `table inet <name>` lint
     and the loader judge today (refused as a file's would be, the previous table kept). A package
     shipping its ruleset as a generator (rendered from its own declaration and its operator's
     settings) then has one source: no table copied into the project, no drift, and a setting that
@@ -662,9 +642,6 @@ Cloud alone proven.
 - **Retired release tags stay**: on a registry that deletes no tag alone, a tag `prune` retired
   (a release's, an image's, an installer's) is never visited again, even once the registry deletes
   tags alone; each costs a read in every release listing. Only floating tags are deleted then.
-- **`compose config` on every start**: a start reads the stack as Compose runs it for the content
-  labels and the new volumes, even for a stack with no inline config, no environment-sourced
-  secret and no volume of a `uid`, where it finds nothing; skip it there.
 - **No front as one install mode**: a project without a front is a set of `HasFront` guards across
   the installer (preflight, decide, renderStack, up, openPorts, reconfig, upgrade, vm create, the
   CLI's flags); one front mode with no ports, Caddyfile or image would keep a new path from
@@ -672,9 +649,6 @@ Cloud alone proven.
 - **A mirror import's blobs in chunks too**: `mirror import` pushes each blob in one stream, as
   a ship pushed disks before; a disk set imported over a lossy link restarts from zero. Push the
   archive's large blobs as a ship pushes a disk.
-- **A volume quiesced for its backup**: `backup.volumes` are read while the stack runs,
-  which suits material written once; a service writing a volume continuously would need its own
-  pause (a hook around the archive).
 - Not built for non-HTTP stacks: x509/key generators (product PKI; DR is covered by volume
   backup), a pre-start hook.
 
@@ -692,28 +666,17 @@ Cloud alone proven.
   it beside the host (the same compose network, namespace or VM) and set the host's input from the
   endpoint it recorded. Today the operator runs the extension's installer and gives the endpoint
   (the tip a host install ends with names both steps).
-- **An extension's loopback endpoint on Docker**: in loopback mode the endpoint printed is
-  `http://127.0.0.1:<port>`, which another compose project's containers cannot reach (two
-  projects never share a network); a host on the same machine needs the extension behind a TLS
-  front, or the host's address.
 - **A verb deleting the backups of a dropped profile**: retention never prunes the backups of a
   profile the release no longer declares (`backup list` marks them); the operator deletes them
   with the destination's own tools. `backup delete <name>` (the dump, or the manifest, with its
   volume archives) would do it through the daemon's rclone config.
 
-- **`upgrade --reset-db`**: an upgrade that wipes the data in the same run — the way across a
-  schema baseline, which today takes a fresh install (on the VM, in the boot that upgrades, judged
-  with `health_gate.deadline_after_reset_s`, validated only today). A review of one attempt
-  found: the confirmation must list every volume either release's `data.reset` names; a run
-  stopped between the `.env` switch and the wipe leaves the new release recorded on old data
-  (the hints and `rollback` must know); the recovering `reset-db` must wipe the old release's
-  volumes too.
-- **A helm release's schema baseline in its chart values**: `k8s upgrade` fetches the installer of
-  the release the helm release runs only to read its baseline; recorded in the chart's values, it
-  would be read without that fetch.
+- **`health_gate.deadline_after_reset_s` read by nothing**: the key is validated and documented,
+  and no boot uses it: the boot that crosses a schema baseline (`reset-db --new-baseline`) is judged
+  with `deadline_s`. Apply it to that boot, or remove the key.
 - **Reset extras**: a `seed` provider (a project's dataset loaded after a reset, beyond what the
-  provision hook creates); `keep_on_reset` on Kubernetes (today every claim of the release goes);
-  a database outside the Kubernetes release (`external`) is not reset.
+  provision hook creates); the spec's `keep_on_reset` on Kubernetes, where the chart's own
+  `helm.sh/resource-policy: keep` keeps a claim today.
 
 - **What `test/sweep.sh` does not sweep**: a TrueNAS VM `stowage-e2e-<run>` whose run died
   without its cleanup (a host crash; its destroy needs the run's state, gone with it), and the
@@ -757,7 +720,5 @@ Cloud alone proven.
 - A route's login page (a form, a session cookie, a sign-out, a lockout): a route's login is
   `basic_auth`, the browser's own prompt.
 
-- The other extensions of DESIGN § 10 (restore verb on Kubernetes, Kubernetes provision hook +
-  portal URL): none exists today; revisit after parity. The Docker backups and restore, the
-  Kubernetes barrier pre-flight are done.
-- Secret rotation (DESIGN § 7 row 24, an application concern).
+- A restore verb on Kubernetes: the database's backups are the cluster owner's. The portal URL on
+  Kubernetes (DESIGN § 10): revisit after parity.

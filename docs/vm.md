@@ -2045,7 +2045,7 @@ showed another plan: look again`), `GET updates?channel=&version=` (`left_by_rol
   list` and `restore OBJECT` load the data back (proven by the backup's seal, under the key the
   export carried). The front's local CA (`--tls internal`) goes
   with the secrets: the new VM's front issues from the same root.
-- Not yet: `upgrade --reset-db`, secrets sealed in an encrypted answers file.
+- Not yet: secrets sealed in an encrypted answers file.
 - The firewall: the bundle's `/etc/nftables.conf` holds a table of the project's own (`inet
   <name>`, flushed by itself on each load, never the whole ruleset: Docker's rules stay) whose
   input chain drops by default and accepts the loopback, replies (`ct state
