@@ -83,11 +83,15 @@ func (c *Client) pushFile(ctx context.Context, repo name.Repository, b Blob) err
 	if err != nil {
 		return err
 	}
-	f, err := os.Open(b.path)
-	if err != nil {
-		return err
+	var content io.ReaderAt = b.section
+	if b.section == nil {
+		f, err := os.Open(b.path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		content = f
 	}
-	defer f.Close()
 	// The commit's response comes once the registry verified (or moved) the whole blob: it goes
 	// through the client's waiting transport, authenticated when a commit is first sent.
 	commitClient := func() (*http.Client, error) {
@@ -102,7 +106,7 @@ func (c *Client) pushFile(ctx context.Context, repo name.Repository, b Blob) err
 		commitClient: commitClient,
 		repo:         repo,
 		b:            b,
-		f:            f,
+		content:      content,
 		log:          c.log,
 		progress:     c.progress,
 		label:        cmpLabel(b),
@@ -242,7 +246,8 @@ type upload struct {
 	committing bool
 	repo       name.Repository
 	b          Blob
-	f          *os.File
+	content    io.ReaderAt
+	verified   bool // an archive's content was checked against the digest
 	log        io.Writer
 	progress   Progress // shown the bytes acknowledged, in place of the progress lines while it shows them
 	label      string
@@ -338,6 +343,9 @@ func (u *upload) run(ctx context.Context) error {
 				if ok {
 					return nil
 				}
+				if err := u.verify(ctx); err != nil {
+					return fmt.Errorf("push %s: %w", u.label, err)
+				}
 				u.checked = true
 			}
 		case u.loc == nil:
@@ -392,6 +400,29 @@ func (u *upload) run(ctx context.Context) error {
 			u.resync(ctx)
 		}
 	}
+}
+
+// verify reads an archive's blob whole, once, before any of it is sent: content that is not its
+// digest's is refused here, whatever the registry would say of it. The time it takes is no stall.
+func (u *upload) verify(ctx context.Context) error {
+	if u.b.section == nil || u.verified {
+		return nil
+	}
+	r, err := u.b.Open()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if _, err := io.Copy(io.Discard, readerFunc(func(p []byte) (int, error) {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		return r.Read(p)
+	})); err != nil {
+		return err
+	}
+	u.verified, u.acked = true, time.Now()
+	return nil
 }
 
 // do sends req with a watchdog: the request is cancelled once nothing was acknowledged for
@@ -601,7 +632,7 @@ func (u *upload) patch(ctx context.Context) error {
 	u.last, u.reach = n, max(u.reach, off+n)
 	body := func() io.Reader {
 		u.read.Store(0)
-		return &touch{io.NewSectionReader(u.f, off, n), &u.sent, &u.read}
+		return &touch{io.NewSectionReader(u.content, off, n), &u.sent, &u.read}
 	}
 	req, err := http.NewRequest(http.MethodPatch, u.loc.String(), body())
 	if err != nil {

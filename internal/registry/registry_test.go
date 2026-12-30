@@ -7,12 +7,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -813,9 +816,88 @@ func TestDownloadDecompressesAZstdLayerAndChecksItsFile(t *testing.T) {
 	if _, _, err := c.Download(ctx, push(map[string]string{TitleAnnotation: "none.raw.zst"}), kind, kind, dir, "f", nil); err == nil || !strings.Contains(err.Error(), UncompressedAnnotation) {
 		t.Errorf("no file digest: %v", err)
 	}
+	// A file size that is none, or is not the decompressed file's, is refused, and leaves no file.
+	real := b.Annotations[UncompressedSizeAnnotation]
+	for given, want := range map[string]string{"": UncompressedSizeAnnotation, "-1": UncompressedSizeAnnotation, "x": UncompressedSizeAnnotation,
+		strconv.Itoa(len(data) - 1): "decompressed, the layer is more than", strconv.Itoa(len(data) + 1): "decompressed, the layer is " + real + " bytes, not"} {
+		ann := maps.Clone(b.Annotations)
+		ann[TitleAnnotation], ann[UncompressedSizeAnnotation] = "sized.raw.zst", given
+		if _, _, err := c.Download(ctx, push(ann), kind, kind, dir, "f", nil); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("a file size of %q: %v", given, err)
+		}
+	}
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 {
 		t.Errorf("left %v", entries)
+	}
+}
+
+// A compressed layer's file size, when it is annotated, refuses another file of its name unread
+// and is what the progress counts to; a layer without it is judged by digest and counts its
+// compressed bytes.
+func TestDownloadReadsACompressedLayersFileSize(t *testing.T) {
+	t.Parallel()
+	host := serve(t, func(h http.Handler) http.Handler { return h })
+	c := New(authn.DefaultKeychain)
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "atlas.raw")
+	data := bytes.Repeat([]byte("a raw disk, mostly zeros\x00\x00\x00\x00"), 1<<15)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := ZstdFileBlob(kind, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Annotations[UncompressedSizeAnnotation]; got != strconv.Itoa(len(data)) {
+		t.Fatalf("annotated with the size %q, the file has %d bytes", got, len(data))
+	}
+	repo, _ := c.Repo(host + "/p/disk")
+	for name, tc := range map[string]struct {
+		sized   bool
+		total   int64
+		refusal string
+	}{
+		"with its size":    {true, int64(len(data)), fmt.Sprintf(" (7 bytes, not %d): move it away", len(data))},
+		"without its size": {false, b.size, b.Annotations[UncompressedAnnotation] + ": move it away"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := b
+			l.Annotations = maps.Clone(b.Annotations)
+			if !tc.sized {
+				delete(l.Annotations, UncompressedSizeAnnotation)
+			}
+			h, err := c.PutManifest(ctx, repo, Manifest{ArtifactType: kind, Config: Blob{MediaType: EmptyMediaType, Data: []byte("{}")}, Layers: []Blob{l}}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, dir := repo.Digest(h.String()), t.TempDir()
+			var last, total int64
+			p, _, err := c.Download(ctx, d, kind, kind, dir, "f", func(done, of int64) {
+				if done < last {
+					t.Errorf("progress went from %d to %d", last, done)
+				}
+				last, total = done, of
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := os.ReadFile(p); !bytes.Equal(got, data) {
+				t.Error("not the file decompressed")
+			}
+			if last != tc.total || total != tc.total {
+				t.Errorf("progress ended at %d of %d, want %d", last, total, tc.total)
+			}
+			if err := os.WriteFile(p, []byte("another"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := c.Download(ctx, d, kind, kind, dir, "f", nil); err == nil || !strings.HasSuffix(err.Error(), tc.refusal) {
+				t.Errorf("another file of that name: %v", err)
+			}
+			if got, _ := os.ReadFile(p); string(got) != "another" {
+				t.Error("the other file was replaced")
+			}
+		})
 	}
 }
 

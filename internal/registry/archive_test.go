@@ -432,6 +432,128 @@ func TestImportRefusesTamperedOrUnnamedContent(t *testing.T) {
 	}
 }
 
+// An import pushes a blob over the smallest chunk as a ship pushes a disk: in chunks, resumed from
+// the last byte acknowledged, its content checked before any of it goes up.
+func TestAnImportsLargeBlobsGoUpInChunksAndResume(t *testing.T) {
+	unit, lo, hi := uploadUnit, chunkMin, chunkMax
+	uploadUnit, chunkMin, chunkMax = time.Millisecond, 1<<10, 4<<10
+	t.Cleanup(func() { uploadUnit, chunkMin, chunkMax = unit, lo, hi })
+	ctx := context.Background()
+	src := referrers(t)
+	sc := New(authn.DefaultKeychain)
+	data := make([]byte, 20<<10)
+	_, _ = rand.Read(data)
+	at, _ := sc.Tag(src+"/p/disk", "a")
+	h, err := sc.PutArtifact(ctx, at, Artifact{Type: kind, Data: data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := export(t, sc, src+"/p", []Entry{{Repo: "disk", Tag: "a", Digest: h.String()}})
+	// importTo imports file into f's registry and returns the client and the prefix.
+	importTo := func(t *testing.T, f *faulty, c *Client, repo, file string) (string, error) {
+		t.Helper()
+		a, err := ReadArchive(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Close()
+		prefix := strings.TrimSuffix(repo, "/disk")
+		_, err = c.Import(ctx, a, prefix, nil, nil)
+		return prefix, err
+	}
+	held := func(t *testing.T, c *Client, prefix string) {
+		t.Helper()
+		tag, _ := c.Tag(prefix+"/disk", "a")
+		if got, gh, err := c.GetArtifact(ctx, tag, kind); err != nil || got == nil || gh != h || !bytes.Equal(got.Data, data) {
+			t.Fatalf("the registry does not hold the blob whole: %v", err)
+		}
+	}
+
+	t.Run("resumed after a broken chunk", func(t *testing.T) {
+		f, c, out, repo, _ := uploadFixture(t)
+		f.patch = func(n int, w http.ResponseWriter, r *http.Request) bool {
+			if n == 1 || n == 4 {
+				drop(w, r)
+			}
+			return false
+		}
+		prefix, err := importTo(t, f, c, repo, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held(t, c, prefix)
+		// One session for the blob; the config, a chunk at most, goes in its own one stream.
+		if f.posts != 2 || f.streams != 1 || f.chunks < 7 {
+			t.Errorf("%d sessions, %d streams, %d chunks", f.posts, f.streams, f.chunks)
+		}
+		if !strings.Contains(out.String(), "from the last byte acknowledged") {
+			t.Errorf("the log:\n%s", out)
+		}
+	})
+
+	t.Run("in one stream where chunks are refused", func(t *testing.T) {
+		f, c, _, repo, _ := uploadFixture(t)
+		f.patch = func(_ int, w http.ResponseWriter, _ *http.Request) bool {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return true
+		}
+		prefix, err := importTo(t, f, c, repo, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held(t, c, prefix)
+		if f.streams != 2 || f.chunks != 1 {
+			t.Errorf("%d streams, %d chunks", f.streams, f.chunks)
+		}
+	})
+
+	t.Run("held already, not sent", func(t *testing.T) {
+		f, c, _, repo, _ := uploadFixture(t)
+		prefix, err := importTo(t, f, c, repo, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		posts := f.posts
+		if _, err := importTo(t, f, c, repo, file); err != nil || f.posts != posts {
+			t.Errorf("%d sessions the second time: %v", f.posts-posts, err)
+		}
+		held(t, c, prefix)
+	})
+
+	large := func(h *tar.Header) bool { return h.Size == int64(len(data)) }
+	for name, tc := range map[string]struct {
+		edit func(h *tar.Header, d []byte) []byte
+		want string
+	}{
+		"another content": {func(h *tar.Header, d []byte) []byte {
+			if large(h) {
+				d = bytes.Clone(d)
+				d[len(d)-1] ^= 1
+			}
+			return d
+		}, "not the one its digest names"},
+		"another size": {func(h *tar.Header, d []byte) []byte {
+			if large(h) {
+				return d[:len(d)-1]
+			}
+			return d
+		}, "bytes in the archive, its manifest says"},
+	} {
+		t.Run(name+" is refused before any of it is sent", func(t *testing.T) {
+			f, c, _, repo, _ := uploadFixture(t)
+			// A registry that takes whatever it is sent.
+			f.put = func(w http.ResponseWriter, _ *http.Request) bool { w.WriteHeader(http.StatusCreated); return true }
+			f.head = func(w http.ResponseWriter, _ *http.Request) bool { w.WriteHeader(http.StatusNotFound); return true }
+			if _, err := importTo(t, f, c, repo, rewrite(t, file, tc.edit)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v", err)
+			}
+			if f.posts != 1 || f.chunks != 0 { // the config's alone
+				t.Errorf("%d sessions, %d chunks", f.posts, f.chunks)
+			}
+		})
+	}
+}
+
 func TestRootCAsLeaveAGivenTransportAlone(t *testing.T) {
 	t.Parallel()
 	caPEM, _ := testCA(t)

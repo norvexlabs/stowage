@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -747,17 +748,23 @@ func (a Artifact) Digest() (v1.Hash, error) {
 	return h, err
 }
 
-// Blob is a blob of a manifest: its media type and content, in memory or, from FileBlob, in a
-// file read as it is pushed.
+// Blob is a blob of a manifest: its media type and content, in memory or, from FileBlob or an
+// archive, in a file read as it is pushed.
 type Blob struct {
 	MediaType types.MediaType
 	Data      []byte
 	// Annotations go on the blob's descriptor in the manifest.
 	Annotations map[string]string
 	path        string
-	digest      v1.Hash
-	size        int64
+	// section, in place of path, is the content in an archive: nothing hashed it yet, so it is
+	// checked against digest before any of it is pushed.
+	section *io.SectionReader
+	digest  v1.Hash
+	size    int64
 }
+
+// inFile reports whether the blob's content is in a file, its digest and size given.
+func (b Blob) inFile() bool { return b.path != "" || b.section != nil }
 
 // FileBlob is the file at path as a blob. It is hashed once, here: the file must not change
 // until it is pushed.
@@ -780,20 +787,23 @@ func (b Blob) Digest() (v1.Hash, error) {
 	return d.Digest, err
 }
 
-// Open reads the blob.
+// Open reads the blob; an archive's fails at its end unless the content is its digest's.
 func (b Blob) Open() (io.ReadCloser, error) {
-	if b.path == "" {
-		return io.NopCloser(bytes.NewReader(b.Data)), nil
+	switch {
+	case b.section != nil:
+		return io.NopCloser(&verifying{r: io.NewSectionReader(b.section, 0, b.size), left: b.size, h: sha256.New(), want: b.digest.Hex}), nil
+	case b.path != "":
+		return os.Open(b.path)
 	}
-	return os.Open(b.path)
+	return io.NopCloser(bytes.NewReader(b.Data)), nil
 }
 
 // layer is the blob as go-containerregistry pushes it.
 func (b Blob) layer() v1.Layer {
-	if b.path == "" {
-		return static.NewLayer(b.Data, b.MediaType)
+	if b.inFile() {
+		return fileLayer{b}
 	}
-	return fileLayer{b}
+	return static.NewLayer(b.Data, b.MediaType)
 }
 
 // fileLayer is a file blob pushed as it is: its digest is the file's.
@@ -801,8 +811,8 @@ type fileLayer struct{ b Blob }
 
 func (l fileLayer) Digest() (v1.Hash, error)             { return l.b.digest, nil }
 func (l fileLayer) DiffID() (v1.Hash, error)             { return l.b.digest, nil }
-func (l fileLayer) Compressed() (io.ReadCloser, error)   { return os.Open(l.b.path) }
-func (l fileLayer) Uncompressed() (io.ReadCloser, error) { return os.Open(l.b.path) }
+func (l fileLayer) Compressed() (io.ReadCloser, error)   { return l.b.Open() }
+func (l fileLayer) Uncompressed() (io.ReadCloser, error) { return l.b.Open() }
 func (l fileLayer) Size() (int64, error)                 { return l.b.size, nil }
 func (l fileLayer) MediaType() (types.MediaType, error)  { return l.b.MediaType, nil }
 
@@ -818,7 +828,7 @@ type Manifest struct {
 }
 
 func describe(b Blob) (v1.Descriptor, error) {
-	if b.path != "" {
+	if b.inFile() {
 		return v1.Descriptor{MediaType: b.MediaType, Digest: b.digest, Size: b.size, Annotations: b.Annotations}, nil
 	}
 	h, n, err := v1.SHA256(bytes.NewReader(b.Data))
@@ -853,6 +863,15 @@ func (m Manifest) Body() ([]byte, v1.Hash, error) {
 	return body, h, err
 }
 
+// pushBlob pushes b into repo: a blob in a file in chunks, resumed after a failure (pushFile), one
+// in memory in one stream.
+func (c *Client) pushBlob(ctx context.Context, repo name.Repository, b Blob) error {
+	if b.inFile() {
+		return c.pushFile(ctx, repo, b)
+	}
+	return remote.WriteLayer(repo, b.layer(), c.opts(ctx)...)
+}
+
 // PutManifest pushes m's blobs, then m under tag, or by digest only when tag is nil.
 func (c *Client) PutManifest(ctx context.Context, repo name.Repository, m Manifest, tag *name.Tag) (v1.Hash, error) {
 	body, h, err := m.Body()
@@ -860,11 +879,7 @@ func (c *Client) PutManifest(ctx context.Context, repo name.Repository, m Manife
 		return v1.Hash{}, err
 	}
 	for _, b := range append([]Blob{m.Config}, m.Layers...) {
-		push := func() error { return remote.WriteLayer(repo, b.layer(), c.opts(ctx)...) }
-		if b.path != "" {
-			push = func() error { return c.pushFile(ctx, repo, b) }
-		}
-		if err := push(); err != nil {
+		if err := c.pushBlob(ctx, repo, b); err != nil {
 			return v1.Hash{}, fmt.Errorf("push %s: %w", repo, err)
 		}
 	}

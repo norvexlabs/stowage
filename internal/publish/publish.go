@@ -1936,8 +1936,20 @@ func incomplete(err error) bool {
 }
 
 // verifyRelease checks the release tag holds rel and every image tag holds its recorded digest, and,
-// for a signed project, that the manifest and every image carry a signature by a trusted key.
+// for a signed project, that the manifest and every image carry a signature by a trusted key. Its
+// incompleteError names every problem.
 func (p *Publisher) verifyRelease(ctx context.Context, rel *Ref, tag string) error {
+	return p.checkRelease(ctx, rel, tag, false)
+}
+
+// verifyCandidate is verifyRelease of a release the channel's pointer may fall back to: one missing
+// signature refuses it, so the check ends at the first.
+func (p *Publisher) verifyCandidate(ctx context.Context, rel *Ref) error {
+	return p.checkRelease(ctx, rel, rel.Manifest.Tag, true)
+}
+
+// checkRelease is verifyRelease, ended at the first missing signature with firstUnsigned.
+func (p *Publisher) checkRelease(ctx context.Context, rel *Ref, tag string, firstUnsigned bool) error {
 	var problems []string
 	// A missing signature is a problem of the release; a failure to check aborts, so a registry or
 	// key store outage never reads as an incomplete release (and never moves a pointer back).
@@ -1954,6 +1966,9 @@ func (p *Publisher) verifyRelease(ctx context.Context, rel *Ref, tag string) err
 		}
 		if err := p.verifyOnce(d, func() error { return verify(d) }); errors.Is(err, ErrUnsigned) {
 			problems = append(problems, err.Error())
+			if firstUnsigned {
+				return &incompleteError{problems}
+			}
 		} else if err != nil {
 			return err
 		}
@@ -2334,7 +2349,7 @@ func (p *Publisher) retreatPointer(ctx context.Context, channel string) error {
 	}
 	for i := len(rs) - 1; i >= 0; i-- {
 		if rs[i].Manifest.Yanked == nil {
-			if err := p.verifyRelease(ctx, rs[i], rs[i].Manifest.Tag); incomplete(err) {
+			if err := p.verifyCandidate(ctx, rs[i]); incomplete(err) {
 				p.logf("channel %s: not falling back to %s: %v", channel, rs[i].Manifest.Tag, err)
 				continue
 			} else if err != nil {

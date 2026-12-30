@@ -31,14 +31,16 @@ const TitleAnnotation = "org.opencontainers.image.title"
 // Download writes the one layer of the artifact at d — of artifactType, its layer of type layer,
 // or layer+ZstdSuffix, then decompressed as it is written and its title's ".zst" dropped — into
 // dir, under the layer's title (a plain file name), else fallback, and returns its path and the
-// file's digest (what the file's bytes hash to: a compressed layer's UncompressedAnnotation, checked). The
+// file's digest (what the file's bytes hash to: a compressed layer's UncompressedAnnotation, checked,
+// with its size when UncompressedSizeAnnotation gives it). The
 // manifest is checked against d's digest (by go-containerregistry's read), and the layer's bytes
 // against its digest and size as they are read; the file reaches its name only once read whole and
 // checked. A layer read cut short is resumed where it stopped (see blobReader). A file of that name already
 // holding the layer is kept, not fetched again; any other is refused, never replaced. The file is
 // 0644: what it holds is published, and a program running as another user (a hypervisor) reads
 // it. As bytes arrive, the client's Progress (WithProgress) is shown them, and progress, when set,
-// is called with them while that Progress does not show them.
+// is called with them while that Progress does not show them: the file's bytes, or a compressed
+// layer's own when it does not give its file's size.
 func (c *Client) Download(ctx context.Context, d name.Digest, artifactType, layer types.MediaType, dir, fallback string, progress func(done, total int64)) (string, v1.Hash, error) {
 	desc, err := c.Get(ctx, d)
 	if err != nil {
@@ -64,7 +66,10 @@ func (c *Client) Download(ctx context.Context, d name.Digest, artifactType, laye
 		if want, err = uncompressedDigest(l); err != nil {
 			return "", v1.Hash{}, fmt.Errorf("%s: %w", d, err)
 		}
-		size, title = -1, strings.TrimSuffix(title, ".zst")
+		if size, err = uncompressedSize(l); err != nil {
+			return "", v1.Hash{}, fmt.Errorf("%s: %w", d, err)
+		}
+		title = strings.TrimSuffix(title, ".zst")
 	}
 	file := fallback
 	if plainName(title) {
@@ -88,6 +93,7 @@ func (c *Client) Download(ctx context.Context, d name.Digest, artifactType, laye
 	}
 	defer os.Remove(tmp.Name()) // a no-op once renamed
 	var r io.Reader = rc
+	var w io.Writer = tmp
 	if c.progress != nil {
 		label := blobLabel(l.Annotations, l.Digest)
 		defer c.progress.ProgressDone(label)
@@ -98,10 +104,14 @@ func (c *Client) Download(ctx context.Context, d name.Digest, artifactType, laye
 			}
 		}
 	}
-	if progress != nil {
+	switch {
+	case progress == nil:
+	case compressed && size >= 0:
+		w = &counter{w: w, total: size, progress: progress}
+	default:
 		r = &counter{r: r, total: l.Size, progress: progress}
 	}
-	err = write(tmp, r, compressed, want)
+	err = write(w, r, compressed, want, size)
 	if err == nil {
 		err = tmp.Chmod(0o644)
 	}
@@ -117,9 +127,10 @@ func (c *Client) Download(ctx context.Context, d name.Digest, artifactType, laye
 	return path, want, nil
 }
 
-// write copies the layer r into w: as it is, or decompressed, its bytes then checked against want.
+// write copies the layer r into w: as it is, or decompressed, its bytes then checked against want
+// and, unless it is negative, size: never more than size and a byte are written.
 // The layer is read to its end either way, where its own digest is checked (by blobReader).
-func write(w io.Writer, r io.Reader, compressed bool, want v1.Hash) error {
+func write(w io.Writer, r io.Reader, compressed bool, want v1.Hash, size int64) error {
 	if !compressed {
 		_, err := io.Copy(w, r)
 		return err
@@ -130,8 +141,18 @@ func write(w io.Writer, r io.Reader, compressed bool, want v1.Hash) error {
 	}
 	defer dec.Close()
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(w, h), dec); err != nil {
+	var from io.Reader = dec
+	if size >= 0 {
+		from = io.LimitReader(dec, size+1)
+	}
+	n, err := io.Copy(io.MultiWriter(w, h), from)
+	switch {
+	case err != nil:
 		return fmt.Errorf("decompress: %w", err)
+	case size >= 0 && n > size:
+		return fmt.Errorf("decompressed, the layer is more than %d bytes", size)
+	case size >= 0 && n < size:
+		return fmt.Errorf("decompressed, the layer is %d bytes, not %d", n, size)
 	}
 	if _, err := io.Copy(io.Discard, r); err != nil {
 		return err
@@ -165,14 +186,15 @@ func holds(path string, want v1.Hash, size int64) (bool, error) {
 	if !st.Mode().IsRegular() {
 		return false, fmt.Errorf("%s exists and is not a file", path)
 	}
+	if size >= 0 && st.Size() != size {
+		return false, fmt.Errorf("%s exists and is not %s (%d bytes, not %d): move it away", path, want, st.Size(), size)
+	}
 	h := sha256.New()
-	if size < 0 || st.Size() == size {
-		if _, err := io.Copy(h, f); err != nil {
-			return false, err
-		}
-		if "sha256:"+hex.EncodeToString(h.Sum(nil)) == want.String() {
-			return true, nil
-		}
+	if _, err := io.Copy(h, f); err != nil {
+		return false, err
+	}
+	if "sha256:"+hex.EncodeToString(h.Sum(nil)) == want.String() {
+		return true, nil
 	}
 	return false, fmt.Errorf("%s exists and is not %s: move it away", path, want)
 }
@@ -186,9 +208,10 @@ func blobLabel(ann map[string]string, d v1.Hash) string {
 	return Short(d.String())
 }
 
-// counter reports the bytes read through it.
+// counter reports the bytes read, or written, through it.
 type counter struct {
 	r        io.Reader
+	w        io.Writer
 	done     int64
 	total    int64
 	progress func(done, total int64)
@@ -196,11 +219,21 @@ type counter struct {
 
 func (c *counter) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
+	c.add(n)
+	return n, err
+}
+
+func (c *counter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.add(n)
+	return n, err
+}
+
+func (c *counter) add(n int) {
 	c.done += int64(n)
 	if n > 0 {
 		c.progress(c.done, c.total)
 	}
-	return n, err
 }
 
 // A layer's download, in downloadUnit: tests shorten the unit.

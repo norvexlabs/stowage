@@ -540,8 +540,9 @@ func imageNode(p *project.Project, name, projectVersion string) (Node, error) {
 var bundleRecipe, diskRecipe = kairos.BundleRecipe, kairos.DiskRecipe
 
 // diskLayer is how a disk's file is pushed, as its layer: compressed with zstd, the media type
-// suffix registry.ZstdFileBlob gives it. Another way makes every disk again; tests change it.
-var diskLayer = registry.ZstdSuffix
+// suffix registry.ZstdFileBlob gives it, and annotated with the file's size. Another way makes
+// every disk again; tests change it.
+var diskLayer = registry.ZstdSuffix + " " + registry.UncompressedSizeAnnotation
 
 // OSKey is the key the OS bundle is kept on: its node's inputs and the images it preloads, by
 // digest. An image is kept on its inputs, so one rebuilt with the same inputs is another image;

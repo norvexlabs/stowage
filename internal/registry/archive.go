@@ -512,33 +512,32 @@ func (v *verifying) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// archiveLayer is an archive's blob as go-containerregistry pushes it.
-type archiveLayer struct {
-	a *Archive
-	d v1.Descriptor
-}
-
-func (l archiveLayer) Digest() (v1.Hash, error) { return l.d.Digest, nil }
-func (l archiveLayer) DiffID() (v1.Hash, error) { return l.d.Digest, nil }
-func (l archiveLayer) Compressed() (io.ReadCloser, error) {
-	r, size, err := l.a.open(l.d.Digest)
+// blob is the blob d names, as a ship's is pushed (Client.pushBlob): one over the smallest chunk is
+// left in the archive, to go up in chunks; a smaller one is one request either way, and is read
+// here, checked against its digest.
+func (a *Archive) blob(d v1.Descriptor) (Blob, error) {
+	r, size, err := a.open(d.Digest)
 	if err != nil {
-		return nil, err
+		return Blob{}, err
 	}
-	if size != l.d.Size {
-		return nil, fmt.Errorf("blob %s: %d bytes in the archive, its manifest says %d", l.d.Digest, size, l.d.Size)
+	if size != d.Size {
+		return Blob{}, fmt.Errorf("blob %s: %d bytes in the archive, its manifest says %d", d.Digest, size, d.Size)
 	}
-	return io.NopCloser(r), nil
+	b := Blob{MediaType: d.MediaType, Annotations: d.Annotations}
+	if size > chunkMin {
+		b.section, b.digest, b.size = io.NewSectionReader(a.f, a.blobs[d.Digest.Hex].off, size), d.Digest, size
+		return b, nil
+	}
+	b.Data, err = io.ReadAll(r)
+	return b, err
 }
-func (l archiveLayer) Uncompressed() (io.ReadCloser, error) { return l.Compressed() }
-func (l archiveLayer) Size() (int64, error)                 { return l.d.Size, nil }
-func (l archiveLayer) MediaType() (types.MediaType, error)  { return l.d.MediaType, nil }
 
 // Import pushes every top-level manifest of a, with what it names, into its repository under
 // prefix, under its tag (untagged: by digest alone); a repository allow refuses stops it before
 // anything is pushed. Manifests are pushed as their bytes are, so
 // every digest, and every signature over one, is the same as where they were exported from. A blob
-// or manifest whose content is not its digest's is refused. logf, when set, tells each manifest
+// or manifest whose content is not its digest's is refused before any of it is sent. A blob over
+// the smallest chunk goes up in chunks, resumed after a failure (pushFile). logf, when set, tells each manifest
 // as it starts.
 func (c *Client) Import(ctx context.Context, a *Archive, prefix string, allow func(repo string) bool, logf func(string, ...any)) (ArchiveStats, error) {
 	im := &importer{c: c, ctx: ctx, a: a, manifests: map[string]bool{}, blobs: map[string]bool{}}
@@ -616,7 +615,11 @@ func (im *importer) manifest(repo name.Repository, d v1.Descriptor, ref name.Ref
 			if im.blobs[bk] {
 				continue
 			}
-			if err := remote.WriteLayer(repo, archiveLayer{im.a, b}, im.c.opts(im.ctx)...); err != nil {
+			blob, err := im.a.blob(b)
+			if err == nil {
+				err = im.c.pushBlob(im.ctx, repo, blob)
+			}
+			if err != nil {
 				return fmt.Errorf("push %s@%s: %w", repo, b.Digest, err)
 			}
 			im.blobs[bk] = true

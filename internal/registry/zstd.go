@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/types"
@@ -21,13 +22,18 @@ const ZstdSuffix = "+zstd"
 // checks the file it writes against. The signed manifest covers it, with the compressed digest.
 const UncompressedAnnotation = "dev.stowage.uncompressed.digest"
 
+// UncompressedSizeAnnotation is that file's size in bytes, decompressed: what Download judges a
+// file already of its name by before hashing it, bounds the file it writes with and counts its
+// progress to. A disk published before it carries none, and is judged by its digest alone.
+const UncompressedSizeAnnotation = "dev.stowage.uncompressed.size"
+
 // zstdMaxWindow bounds the memory a compressed layer's decoder may be asked for: zstd's own limit
 // without --long (128 MiB); ZstdFileBlob's frames ask for 8 MiB.
 const zstdMaxWindow = 1 << 27
 
 // ZstdFileBlob compresses the file at path into path+".zst" (zstd at its default level, 3) and
 // returns that file as a blob of media type mt+ZstdSuffix, titled with its name and annotated with
-// the file's own digest, both hashed as they are written. The compressed file must not change
+// the file's own digest and size, both files hashed as they are written. The compressed file must not change
 // until the blob is pushed.
 func ZstdFileBlob(mt types.MediaType, path string) (Blob, error) {
 	in, err := os.Open(path)
@@ -48,7 +54,8 @@ func ZstdFileBlob(mt types.MediaType, path string) (Blob, error) {
 		return Blob{}, err
 	}
 	h := sha256.New()
-	if _, err := io.Copy(enc, io.TeeReader(in, h)); err != nil {
+	n, err := io.Copy(enc, io.TeeReader(in, h))
+	if err != nil {
 		enc.Close()
 		return Blob{}, fmt.Errorf("compress %s: %w", path, err)
 	}
@@ -59,11 +66,15 @@ func ZstdFileBlob(mt types.MediaType, path string) (Blob, error) {
 		return Blob{}, fmt.Errorf("compress %s: %w", path, err)
 	}
 	return Blob{
-		MediaType:   mt + ZstdSuffix,
-		Annotations: map[string]string{TitleAnnotation: filepath.Base(zpath), UncompressedAnnotation: "sha256:" + hex.EncodeToString(h.Sum(nil))},
-		path:        zpath,
-		digest:      v1.Hash{Algorithm: "sha256", Hex: hex.EncodeToString(zh.Sum(nil))},
-		size:        zn.n,
+		MediaType: mt + ZstdSuffix,
+		Annotations: map[string]string{
+			TitleAnnotation:            filepath.Base(zpath),
+			UncompressedAnnotation:     "sha256:" + hex.EncodeToString(h.Sum(nil)),
+			UncompressedSizeAnnotation: strconv.FormatInt(n, 10),
+		},
+		path:   zpath,
+		digest: v1.Hash{Algorithm: "sha256", Hex: hex.EncodeToString(zh.Sum(nil))},
+		size:   zn.n,
 	}, nil
 }
 
@@ -87,4 +98,17 @@ func uncompressedDigest(l v1.Descriptor) (v1.Hash, error) {
 		return v1.Hash{}, fmt.Errorf("a compressed layer without its file's sha256 digest (%s)", UncompressedAnnotation)
 	}
 	return h, nil
+}
+
+// uncompressedSize is the size l's annotation gives its file, decompressed: -1 without one.
+func uncompressedSize(l v1.Descriptor) (int64, error) {
+	s, ok := l.Annotations[UncompressedSizeAnnotation]
+	if !ok {
+		return -1, nil
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("a compressed layer whose file's size is %q (%s)", s, UncompressedSizeAnnotation)
+	}
+	return n, nil
 }

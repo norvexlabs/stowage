@@ -2067,6 +2067,52 @@ func TestTheFallbackNeverMovesToAReleaseItCouldNotCheck(t *testing.T) {
 	eq(t, "pointer kept", e.digest("notes-release", "stable"), r.Digest.String())
 }
 
+// The fallback stops at a candidate's first missing signature, wherever it is, and never takes the
+// candidate; Verify still reports each one.
+func TestTheFallbackStopsAtACandidatesFirstMissingSignature(t *testing.T) {
+	t.Parallel()
+	for _, unsigned := range []string{"manifest", "installer"} {
+		t.Run(unsigned, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.sign()
+			e.mustShip("stable", 1)
+			e.bump("1.1.0")
+			mid := e.mustShip("stable", 1)
+			e.bump("1.2.0")
+			e.mustShip("stable", 1)
+			manifest := e.host + "/acme/notes/notes-release@" + mid.Digest.String()
+			installer := e.host + "/acme/notes/notes-installer@" + mid.Manifest.Artifacts.Installer
+			delete(e.signer.sigs, installer)
+			missing := 1
+			if unsigned == "manifest" {
+				delete(e.signer.sigs, manifest)
+				missing = 2
+			}
+			p, _ := e.publisher()
+			_, err := p.Verify(context.Background(), "stable", "1.1.0", 1)
+			if !incomplete(err) || strings.Count(err.Error(), ErrUnsigned.Error()) != missing {
+				t.Fatalf("verify names not each of %d missing signatures: %v", missing, err)
+			}
+			clear(e.signer.verifies)
+			if err := p.Yank(context.Background(), "stable", "1.2.0", 1, "bad"); err != nil {
+				t.Fatal(err)
+			}
+			eq(t, "pointer on 1.0.0", e.digest("notes-release", "stable"), e.digest("notes-release", "1.0.0"))
+			eq(t, "checks of the candidate's manifest", e.signer.verifies[manifest], 1)
+			// 1.0.0's installer and each of its images, and the candidate's when its manifest is signed:
+			// not its images, checked after it.
+			checks := 0
+			for d, n := range e.signer.verifies {
+				if strings.Contains(d, "/notes-installer@") {
+					checks += n
+				}
+			}
+			eq(t, "checks of the installers", checks, 1+len(installerbin.Platforms)+2-missing)
+		})
+	}
+}
+
 func TestAnOutageWhileShippingSignsNothing(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

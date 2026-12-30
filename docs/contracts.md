@@ -562,12 +562,14 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   `dev.stowage.disk.format`, holding one file compressed with zstd (level 3): media type
   `application/vnd.stowage.disk.<format>+zstd`, titled `<name>-<version>.<ext>.zst` (`oras pull`
   writes it under that name; `zstd -d <name>-<version>.<ext>.zst` gives the disk), annotated
-  `dev.stowage.uncompressed.digest` with the disk file's own `sha256:` digest. `vm create` and
-  `ship`'s cloud upload decompress it as they download it, into the disk file, and refuse it when
-  that file is not of that digest; a disk of the plain media type
+  `dev.stowage.uncompressed.digest` with the disk file's own `sha256:` digest and
+  `dev.stowage.uncompressed.size` with its size in bytes (a disk made before 0.77.0 has none).
+  `vm create` and `ship`'s cloud upload decompress it as they download it, into the disk file, and
+  refuse it when that file is not of that digest and size; a file already there of another size is
+  refused without being read; a disk of the plain media type
   `application/vnd.stowage.disk.<format>` (a release before 0.5.0) is read as it is. Each disk is
   kept on the bundle's digest, its format, the disk recipe and its compression, so adding a format
-  makes only that disk (and the first `ship` after 0.5.0 makes every disk again, compressed). A disk holds the EFI,
+  makes only that disk (and the first `ship` with 0.77.0 makes every disk again, its size recorded). A disk holds the EFI,
   OEM and recovery partitions; its first boot resets from recovery, creating the active system and
   the persistent partition.
 - **OpenTofu package** (`opentofu`): `ship` publishes `opentofu.dir` as `<prefix>/<name>-opentofu`,
@@ -680,7 +682,8 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   (`http-json`, an answer of at most 64 KiB). `command` runs `cmd` in its image, confined like the
   schema command, with the same environment (its `env`) (a `stowage-health` service, a container of its own per call, its compose file
   `.stowage-health-<id>_<boot id>.yaml` in the install directory, removed after the call; the
-  container is labelled `io.stowage.health-boot=<boot id>`; the health gate removes the files and
+  container is labelled `io.stowage.health-boot=<boot id>`, and `io.stowage.reader` as the `schema`
+  verb's, so a run that takes the stack down removes it (installer.md); the health gate removes the files and
   containers an earlier boot left (a reboot interrupted their calls), never one of its own boot,
   which a running call may own, and none when the boot's id does not read):
   `health.ready` → `{"ready": bool, "reason": "..."}`; no answer (exit 2) is not ready.
@@ -692,7 +695,7 @@ These are what `lint` checks; each finding names the key path or `file:line` to 
   means it does not); on Kubernetes it is read from that image's `linux/amd64` image (an index's
   entry for it, whose config must say so), and an image of another platform is refused. The queries run with `psql` in the database service as the migrate role.
   `command` runs `cmd` in its image, confined like the provision hook (a `stowage-schema`
-  service, a 64 KiB answer; its environment is what its `env` lists, as the hook's: those of the
+  service, under a name of its own when the `schema` verb runs it, a 64 KiB answer; its environment is what its `env` lists, as the hook's: those of the
   recorded inputs, secrets and safe defaults, a file input or a secret delivered as a file as its
   file read-only at `/run/stowage/inputs/<KEY>` with its path in `STOWAGE_INPUT_FILE_<KEY>` or
   `STOWAGE_SECRET_FILE_<KEY>` (written when absent), plus each route's URL, each L4 route's

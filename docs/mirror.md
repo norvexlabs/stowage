@@ -51,7 +51,9 @@ carries it:
   and its push, the second logging `waiting for another import into PREFIX` (an interrupt ends the
   wait: `waiting for another import into PREFIX: context canceled`); imports from several
   machines into one mirror are the operators' to order. The bytes are the
-  published ones, so every digest is the same and the signatures still verify there. Before
+  published ones, so every digest is the same and the signatures still verify there. A blob over
+  1 MiB is hashed in the archive, then pushed in chunks as `ship` pushes a disk: a cut one goes on
+  from the last byte the mirror acknowledged. Before
   anything is pushed, the import checks offline, with the importing `<short>-stow`'s trusted keys
   and the verifier an install uses, that the archive's release manifest and each yank it carries
   are signed by one of them, reading the signatures from the archive's referrers (the release
