@@ -13,17 +13,6 @@ Batched by the gate they share: a batch is one slice, one review, one gate run. 
 Must above Blocked (user, 2026-11-15): the clouds under Blocked ship in it as preview, Google
 Cloud alone proven.
 
-### Data at rest
-
-1. **The dumps an upgrade takes are plain and kept for ever**: every upgrade of a project with a
-   database (Docker, VM) writes `pg_dump | gzip` to `snapshots/` (0700, each file 0600) and nothing
-   deletes one, so they hold data the application's own retention has since expired, and fill the
-   disk. Asked: encrypt each to the backup recipients when the install has some, keep the last N, say
-   each one's size. A clean-up never deletes the dump `.stowage-prev/` names, nor runs before the new
-   dump is whole. The rollback's refusal names the dump to restore and no command that loads it: it
-   must give one that works, for an encrypted dump and a plain one. The design and N are the
-   maintainer's to approve first.
-
 ### Supply chain — stopgaps back to canonical
 
 1. **Check every stopgap at each release, and drop each one the upstream has caught up with**:
@@ -44,12 +33,12 @@ Cloud alone proven.
      and `libcrypto3>=3.5.10-r0` (OpenSSL, CVE-2026-107496, -88823, -95691, -95692, -107493,
      -107494, -121482, -124709, -84786), `busybox`, `busybox-binsh` and `ssl_client>=1.37.0-r35`
      (BusyBox, CVE-2026-140044, CVE-2026-38753, CVE-2026-38754, CVE-2026-38755, CVE-2026-124747,
-     CVE-2025-60876) in `internal/front/Dockerfile` and `internal/backup/Dockerfile`.
+     CVE-2025-60876) in `internal/front/Dockerfile`.
      These make the image depend on what Alpine's mirror serves at build time, so the recipe's
      digest no longer decides the image. The canonical form is a base image whose own build
      carries the fix: repin its digest and drop the raise. Checked 2026-12-17: the latest builds
      of alpine 3.24.4 and caddy 2.11.9-alpine still ship zlib 1.3.2-r1, OpenSSL 3.5.9 and BusyBox
-     1.37.0-r31; Alpine v3.24/main serves BusyBox 1.37.0-r35 on amd64 (checked 2026-12-19; r32 on arm64, which neither image is built for); python 3.13-alpine and postgres 18-alpine, on Alpine 3.25.0, carry the fixes (the
+     1.37.0-r31; Alpine v3.24/main serves BusyBox 1.37.0-r35 on amd64 (checked 2026-12-19; r32 on arm64, which the front is not built for); python 3.13-alpine and postgres 18-alpine, on Alpine 3.25.0, carry the fixes (the
      examples' raises over them are gone).
    - Base images pinned by digest (the root `Dockerfile`'s Go image, distroless and Dockerfile
      frontend among them): repin each to its upstream's latest patch build whenever one
@@ -286,20 +275,8 @@ Cloud alone proven.
   gate's host is not one to change). A disposable Docker host (a VM of the Docker shape) running
   e2e-full's `tune --apply --dir`, a reboot, `status`, then `tune --revert`, would prove them.
 
-- **A start-first start's engine calls**: each dependency of each start-first service costs four
-  sequential calls (`ps`, `inspect`, `compose config --hash`, `image inspect`), repeated across
-  services sharing one, and `startFirst` renders `compose config` a second time after `model`.
-  One `config --hash` of every service and one batched inspect per start would do. The example
-  api's drain still has a microsecond window (a connection completing between its last accept
-  and the listener's shutdown is reset; the front retries a `GET` alone).
-- **One engine snapshot per start**: each start-first service that reaches its overlap lists and
-  inspects every container of the engine (`ps --all`, a batch `inspect`) to find one joining its
-  old container; one snapshot per start would serve them all, and a batch that fails (a container
-  removed meanwhile) is read again one container at a time, which a retry without the missing
-  IDs would spare.
-- **The networks record per service**: `.stowage-networks` digests every network of the project, so
-  a change to a network a start-first service does not join replaces it stop-first all the same;
-  a digest of each service's own networks would keep it overlapping.
+- **The example api's drain window**: a connection completing between its last accept and the
+  listener's shutdown is reset (microseconds; the front retries a `GET` alone).
 - **Several NICs on a cloud**: `vm seed` and `vm create` refuse more than one `host.interfaces` NIC on AWS,
   Azure and Google Cloud, whose NICs' MACs are the cloud's (the seed cannot name them by MAC) and
   which need a subnet (AWS, Azure) or a VPC network (Google Cloud) for each. Naming them by their
@@ -487,44 +464,6 @@ Cloud alone proven.
 - **The re-pin and a NIC added for another role**: when the pinned NIC is removed and a NIC for
   another role added in the same power cycle, before `network attach` records it, the boot may
   pin that NIC as the role's; a re-pin that waits for the attach (or asks) would close it.
-- **The attached role's reboot hint after a boot**: `network set --role` on an attached role whose
-  NIC is there says `reboot`, even when a boot has run since the attach and did not name it; a
-  record of the boot that applied the attach would tell the two apart.
-
-- **The lifecycle lock read from a paged table**: the host daemon tells a held lifecycle lock (the
-  service watch, the upgrade before a first install) from `/proc/locks`, which the kernel serves a
-  page at a time; a held entry can fall between two pages while other locks come and go across
-  that boundary. Three reads make it rare, not impossible. A holder record the daemon can check
-  (or a lock type with a test-without-taking call that older installers' handed locks honour)
-  would close it.
-- **A reboot the daemon's own stop cut**: the host daemon counts a `systemctl reboot` ended by a
-  signal as the system going down; one its own context killed (`systemctl restart <name>-hostd`
-  while a scheduled reboot's `systemctl` runs, or Ctrl-C on the installer's switch) is counted
-  the same, so that reboot is journaled as coming and not given back. Telling the shutdown's
-  SIGTERM from the context's kill (a distinct cancel signal) would close it.
-- **Two app calls on one set at once**: under `flush_conntrack`, the host daemon lists a set before
-  and after each `POST /v1/nftables/<table>/sets/<set>` and ends the flows of the difference;
-  nothing serialises two calls on one set (or an element timing out between the listings), so
-  each may end flows of the other's elements and count them. A lock per set around the change
-  and its listings would close it.
-- **The VM's upgrade check between unreleased builds**: the host daemon judges an upgrade's values
-  only for a target published by its own Stowage version; two unreleased builds of one top
-  CHANGELOG entry share it, so one may judge by the other's rules (the boot judges again, and
-  falls back). Comparing the build's commit as well would close it.
-- **A command cut off while Docker is still creating its container**: a `command` provider's run
-  past its timeout is removed by name (`docker rm --force`); on a daemon slow enough that the
-  create is still in flight, the removal finds no container, the create then lands, and the
-  container stays (`Created`) — the next lifecycle run refuses it, naming `docker rm --force`
-  (seen once in smoke-install under load, a rollback's schema check). The timeout's message also
-  leaves out a removal that failed. Rare; a removal confirmed over a settle window, or the next
-  run removing a schema check's container that is not running, would close it.
-
-- **A file input swept while a command mounts it**: a `command` provider's run checks that a file
-  input's file exists and hands its path to Compose for a bind mount, with no lock against a
-  concurrent re-run's sweep of the inputs' files; the host daemon's health probe can race a
-  re-run that changes that input, and Docker then creates a root-owned directory at the missing
-  path. Rare (a re-run changing a file input during a probe); a lock the sweep and the command's
-  mount share, or a mount from a per-run copy, would close it.
 
 - **Cloud resume without a second transfer**: a run stopped once its snapshot was imported
   (Scaleway, AWS) downloads and uploads the disk again to make the image, which never reads that
@@ -538,11 +477,6 @@ Cloud alone proven.
   is an alias of the front (`routeAliases`), so a service dialing it reaches the front; an
   `l4.routes[].tls` domain is not, so a service of the stack dialing `<domain>:<port>` leaves
   through the host's public address (hairpin NAT) rather than straight to the front.
-
-- **A decline proven in e2e-full**: the overlap reads the new container itself (never Compose's
-  `--wait`), a decline under a restart policy included, unit-tested against the engine's calls; a
-  real decline in e2e-full (an environment flag on the example's api) would prove it against
-  Docker.
 
 - **Images from packages** (a project hand-writes the Dockerfile stage today, which works): a project that ships Debian packages — software its
   operators install on a host, whose stack runs the same packages one service per container —
@@ -631,9 +565,6 @@ Cloud alone proven.
   knows them from the compose model, but `tune` and the VM's boot read no model; recording the
   published host ports at each start (a `.env` key) would let them be reserved.
 
-- **One pass over the stack's networks before `up`**: the IPv6 check and the MTU check each list
-  the networks and may each stop the stack; one listing, judging both, would stop it once.
-
 - **A Docker host's interrupts (`network` profile) and CPU posture (`host.power: performance`)**:
   `tune --apply` sets them on the running host only, so the host's reboot loses them until the next apply (the VM's
   boot sets them each time). A unit ordered after the NICs' probe, written by `--apply`, would
@@ -646,15 +577,8 @@ Cloud alone proven.
   the installer (preflight, decide, renderStack, up, openPorts, reconfig, upgrade, vm create, the
   CLI's flags); one front mode with no ports, Caddyfile or image would keep a new path from
   forgetting its guard.
-- **A mirror import's blobs in chunks too**: `mirror import` pushes each blob in one stream, as
-  a ship pushed disks before; a disk set imported over a lossy link restarts from zero. Push the
-  archive's large blobs as a ship pushes a disk.
 - Not built for non-HTTP stacks: x509/key generators (product PKI; DR is covered by volume
   backup), a pre-start hook.
-
-- **A compressed disk's file size**: a disk's layer is annotated with its file's digest, not its
-  size, so a different file of that name in `vm create`'s `--out` is hashed whole before it is
-  refused, and the download's progress counts compressed bytes. Annotate the size too.
 
 - **IPv6 beyond the switch**: the VM suite against an IPv6-only TrueNAS or mirror (`test/vm.sh`
   reads IPv4 addresses and routes); `test/sweep.sh` sweeping `[::1]` registries; a lint warning on
@@ -671,9 +595,6 @@ Cloud alone proven.
   with the destination's own tools. `backup delete <name>` (the dump, or the manifest, with its
   volume archives) would do it through the daemon's rclone config.
 
-- **`health_gate.deadline_after_reset_s` read by nothing**: the key is validated and documented,
-  and no boot uses it: the boot that crosses a schema baseline (`reset-db --new-baseline`) is judged
-  with `deadline_s`. Apply it to that boot, or remove the key.
 - **Reset extras**: a `seed` provider (a project's dataset loaded after a reset, beyond what the
   provision hook creates); the spec's `keep_on_reset` on Kubernetes, where the chart's own
   `helm.sh/resource-policy: keep` keeps a claim today.
@@ -703,16 +624,8 @@ Cloud alone proven.
 - `ship` compresses each platform's installer layer on every run (in parallel) only to compare the
   installer's digest with the published one: keep the layers' sums between runs, keyed by what
   they are made of.
-- `ship` checks a digest it just pushed for a signature before signing it: skip that check for a
-  fresh digest.
-- The pointer fallback (a yank's, a ship's of a yanked release) verifies each candidate whole, one
-  at a time: stop at a candidate's first missing signature.
 - `upgrade --version` reads every release manifest of the repository (8 at a time) to find one
   version: the channel's tag template, carried in the payload, would bound the reads to V's tags.
-
-- **No suite runs a failing start-first successor**: the quoting of its last lines is unit-tested
-  against the engine's calls; an e2e case (a release whose new container exits) would prove it
-  against Docker's own `logs`.
 
 ## Won't — not in the first version
 

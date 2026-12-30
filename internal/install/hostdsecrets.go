@@ -253,6 +253,14 @@ type RestoreRequest struct {
 	Unrecorded bool `json:"unrecorded,omitempty"`
 }
 
+// RestoreInputRequest is the request line of POST /v1/restore/input.
+type RestoreInputRequest struct {
+	RestoreRequest
+	// Name is the base name of the file given, sent for a dump named as an upgrade names one
+	// (dumpName): it is told from the record of that name. Empty: not told.
+	Name string `json:"name,omitempty"`
+}
+
 // restoreBackup loads a backup into the install's database as a job: the services but the database
 // stop, the backup is downloaded, decrypted as it streams, and restored by pg_restore in one
 // transaction into a new database swapped in once it loaded whole, then the stack comes up
@@ -263,7 +271,7 @@ func (h *Hostd) restoreBackup(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, err)
 		return
 	}
-	in, pg, target, ids, err := h.restoreChecks(r, req)
+	in, pg, target, ids, err := h.restoreChecks(r, req, formArchive)
 	if err != nil {
 		replyErr(w, err)
 		return
@@ -295,12 +303,17 @@ func (h *Hostd) restoreBackup(w http.ResponseWriter, r *http.Request) {
 
 // restoreChecks refuses a restore before its job, whatever its backup: the install, the release
 // confirmed, the identity. It answers the install, the release's backup, the release and the
-// identity's keys.
-func (h *Hostd) restoreChecks(r *http.Request, req RestoreRequest) (*Installer, *providers.AgeRclone, Version, []age.Identity, error) {
+// identity's keys. form is what is restored: a dump needs a database, not a backup the release
+// declares, and a plain one no identity.
+func (h *Hostd) restoreChecks(r *http.Request, req RestoreRequest, form restoreForm) (*Installer, *providers.AgeRclone, Version, []age.Identity, error) {
 	if req.Confirm == nil {
 		return nil, nil, Version{}, nil, refuseAs(http.StatusBadRequest, "", "restore replaces the install's data: confirm the release it runs (\"confirm\": {\"version\", \"revision\"})")
 	}
-	pg, err := h.pgBackup()
+	takes := h.pgBackup
+	if form != formArchive {
+		takes = h.dumpBackup
+	}
+	pg, err := takes()
 	if err != nil {
 		return nil, nil, Version{}, nil, err
 	}
@@ -314,8 +327,16 @@ func (h *Hostd) restoreChecks(r *http.Request, req RestoreRequest) (*Installer, 
 	if err := h.osRelease(env, "restore"); err != nil {
 		return nil, nil, Version{}, nil, err
 	}
+	if form != formArchive {
+		if err := h.dumpAwaited(in, env); err != nil {
+			return nil, nil, Version{}, nil, err
+		}
+	}
 	if *req.Confirm != target {
 		return nil, nil, Version{}, nil, refuseAs(http.StatusConflict, "", "the install runs %s %s, not %s, which was confirmed: look again", m.Name, target, *req.Confirm)
+	}
+	if form == formDump && req.Identity == "" {
+		return in, pg, target, nil, nil
 	}
 	ids, err := age.ParseIdentities(strings.NewReader(req.Identity))
 	if err != nil {
@@ -441,7 +462,7 @@ func matchesOwnBackup(name, object string) bool {
 // ownBackupRest is a backup's name after its project's: a profile, a UTC time, the release.
 var ownBackupRest = regexp.MustCompile(`^[a-z0-9]+-\d{8}T\d{6}Z-[^/\\]+-r\d+\.(pgdump|manifest)\.age$`)
 
-// The restore's two scripts, run in the database's container as role $1 for database $2, through
+// The restore's scripts, run in the database's container as role $1 for database $2, through
 // the maintenance database $3 (postgres, or template1 for a database named postgres): a database
 // cannot be renamed by a session connected to it.
 //
@@ -454,7 +475,13 @@ var ownBackupRest = regexp.MustCompile(`^[a-z0-9]+-\d{8}T\d{6}Z-[^/\\]+-r\d+\.(p
 // swapScript's, which the job runs only once the load succeeded and while it still waits — so no
 // load the job stopped waiting for is ever swapped in under a running stack. A database named as
 // one of the two the restore keeps for itself, or a template, is refused.
-const loadScript = `u=$1 db=$2 maint=$3
+const loadScript = loadBegin + `pg_restore -U "$u" -d stowage_restore --single-transaction --exit-on-error` + loadEnd
+
+// loadSQLScript is loadScript of an upgrade's dump: pg_dump's SQL (stdin), run by psql in one
+// transaction (which psql takes with -f alone), its first error ending it.
+const loadSQLScript = loadBegin + `psql -X -q -o /dev/null -v ON_ERROR_STOP=1 -U "$u" -d stowage_restore --single-transaction -f -` + loadEnd
+
+const loadBegin = `u=$1 db=$2 maint=$3
 case $db in stowage_restore|stowage_replaced|template0|template1) echo "the database is named $db, which a restore cannot replace: nothing restored" >&2; exit 3 ;; esac
 sql() { psql -X -q -o /dev/null -v ON_ERROR_STOP=1 -U "$u" -d "$maint" -v db="$db"; }
 sql <<'SQL' || exit 3
@@ -471,7 +498,9 @@ DROP DATABASE IF EXISTS stowage_restore WITH (FORCE);
 DROP DATABASE IF EXISTS stowage_replaced WITH (FORCE);
 SELECT format('CREATE DATABASE stowage_restore OWNER %I TEMPLATE template0 ENCODING %L LC_COLLATE %L LC_CTYPE %L', pg_get_userbyid(datdba), pg_encoding_to_char(encoding), datcollate, datctype) FROM pg_database WHERE datname = :'db' \gexec
 SQL
-if ! pg_restore -U "$u" -d stowage_restore --single-transaction --exit-on-error; then
+if ! `
+
+const loadEnd = `; then
   echo 'DROP DATABASE IF EXISTS stowage_restore WITH (FORCE);' | sql
   echo "the backup was not loaded" >&2; exit 3
 fi
@@ -564,7 +593,16 @@ func (h *Hostd) runRestore(in *Installer, input, object string, ids []age.Identi
 	if err := h.osRelease(env, "restore"); err != nil {
 		return err
 	}
-	pg, err := h.pgBackup()
+	dump, takes := isDump(object), h.pgBackup
+	if dump {
+		takes = h.dumpBackup
+		// The database alone would end what an earlier restore left half done in the volumes, or
+		// the wait of an install for more than it.
+		if err := cmp.Or(in.volumesSplit(), h.dumpAwaited(in, env)); err != nil {
+			return err
+		}
+	}
+	pg, err := takes()
 	if err != nil {
 		return err
 	}
@@ -621,7 +659,7 @@ func (h *Hostd) runRestore(in *Installer, input, object string, ids []age.Identi
 	// backup's, and keeps them. A backup without them (taken in another TLS mode, or by a
 	// Stowage that took none) puts nothing back.
 	front, absent := "", "" // absent: the archive of it st does not hold
-	if in.frontWaits(env) {
+	if in.frontWaits(env) && !dump {
 		front = frontObject(object)
 		switch size, err := st.size(ctx, front); {
 		case errors.Is(err, errObjectAbsent):
@@ -637,7 +675,14 @@ func (h *Hostd) runRestore(in *Installer, input, object string, ids []age.Identi
 	}
 	// The digest of each object, recorded or sealed, before anything stops: one without either is
 	// refused unless unrecorded.
-	sums, err := h.checkDigests(ctx, st, stage, object, objects, absent, backupKey(env), ids, unrecorded, restoreTrust(pg, object, d.Roles.Migrate), logf)
+	var sums map[string]objectDigest
+	if dump {
+		var sum objectDigest
+		sum, err = h.checkDump(ctx, st, stage, object, ids, unrecorded, d.Roles.Migrate, logf)
+		sums = map[string]objectDigest{object: sum}
+	} else {
+		sums, err = h.checkDigests(ctx, st, stage, object, objects, absent, backupKey(env), ids, unrecorded, restoreTrust(pg, object, d.Roles.Migrate), logf)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: nothing restored", err)
 	}
@@ -733,7 +778,7 @@ func (h *Hostd) runRestore(in *Installer, input, object string, ids []age.Identi
 	// The database alone comes up when an earlier restore left the stack down: the load runs in
 	// its service.
 	if hadSplit && pg.Dump {
-		if _, err := in.Compose(ctx, env, in.O.Log, "up", "--detach", "--wait", "--no-deps", d.Service); err != nil {
+		if _, err := in.onNetworks(ctx, Cmd{Args: append(in.composeBase(), "up", "--detach", "--wait", "--no-deps", d.Service), Env: env.Environ(in.O.environ()), Stream: in.O.Log}); err != nil {
 			return fmt.Errorf("starting the database: %w (the volumes are still half restored: restore again)", err)
 		}
 	}
@@ -779,8 +824,13 @@ func (h *Hostd) runRestore(in *Installer, input, object string, ids []age.Identi
 	}
 	if pg.Dump {
 		logf("restoring %s into %s's database", st.shown(object), in.R.Spec.Name)
-		if err := h.fetchVerified(ctx, st, stage, object, sums[object], ids, func(plain io.Reader) error {
-			load := []string{"exec", "-T", d.Service, "sh", "-c", loadScript, "restore", d.Roles.Migrate, d.Name, maintenanceDB(d.Name)}
+		fetch, script := h.fetchVerified, loadScript
+		if dump {
+			fetch, script = h.fetchDump, loadSQLScript
+			logf("the dump holds the database alone: the volumes stay as they are")
+		}
+		if err := fetch(ctx, st, stage, object, sums[object], ids, func(plain io.Reader) error {
+			load := []string{"exec", "-T", d.Service, "sh", "-c", script, "restore", d.Roles.Migrate, d.Name, maintenanceDB(d.Name)}
 			if _, err := in.O.Docker.Run(ctx, Cmd{Args: append(in.composeBase(), load...), Env: env.Environ(in.O.environ()), Stdin: plain, Stream: in.O.Log}); err != nil {
 				return fmt.Errorf("loading %s: %w", object, err)
 			}

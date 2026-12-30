@@ -269,8 +269,8 @@ func (in *Installer) wipeVolumes(ctx context.Context, env *EnvFile, wipe []strin
 		mounted[strings.TrimSpace(m)] = true
 	}
 	o.logf("stopping %s", name)
-	if _, err := in.Compose(ctx, env, o.Log, "down", "--remove-orphans", "--timeout", "30"); err != nil {
-		return fmt.Errorf("stopping the stack: %w", err)
+	if err := in.down(ctx, env.Environ(o.environ()), nil, "--timeout", "30"); err != nil {
+		return fmt.Errorf("stopping the stack: %w (reset-db again finishes the reset)", err)
 	}
 	// One listing of the project's volumes, each with its compose key; a volume never created
 	// (its service never ran) has nothing to delete.

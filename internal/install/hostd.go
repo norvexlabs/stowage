@@ -146,10 +146,16 @@ type Hostd struct {
 	// Stowage is the Stowage release this daemon was built with (StowageVersion): an upgrade's
 	// values are judged here only for a release that Stowage published (valuesCheck).
 	Stowage string
+	// Exe is the installer this daemon runs from, its payload carried: its build tells two builds of
+	// one Stowage version apart (sameBuild). Empty is the process's own executable.
+	Exe string
 
 	// held is the install's lock a rollback keeps to its reboot: the daemon holds it so the
 	// collector never closes its file, which would release it, before the reboot.
-	held      func()
+	held func()
+	// setMus holds a lock (*sync.Mutex) per set of a service's table ("<table>/<set>"), which a
+	// change of its elements holds under flush_conntrack (setElements).
+	setMus    sync.Map
 	mu        sync.Mutex
 	job       *job
 	rebooting bool

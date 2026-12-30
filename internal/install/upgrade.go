@@ -2,7 +2,6 @@ package install
 
 import (
 	"cmp"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/norvexlabs/stowage/internal/providers"
 	"github.com/norvexlabs/stowage/internal/release"
@@ -29,13 +27,16 @@ const (
 	PrevDir = ".stowage-prev"
 	// FailedDir keeps the release a rollback left, for a look at what failed.
 	FailedDir = ".stowage-failed"
-	// SnapshotsDir holds the database dumps taken before each upgrade.
+	// SnapshotsDir holds the database dumps taken before each upgrade (dumps.go).
 	SnapshotsDir = "snapshots"
 	prevState    = "state.json"
 	// crossedFile records the releases a reset-db --new-baseline crossed from and to ("<from
 	// version> <revision> <to version> <revision>"): the install keeps no release to go back to;
 	// the next upgrade removes it.
 	crossedFile = ".stowage-crossed"
+	// crossingBootFile holds the id of the VM's boot that crosses a schema baseline (Boot), which
+	// the health gate gives deadline_after_reset_s (crossingBoot).
+	crossingBootFile = ".stowage-crossing-boot"
 )
 
 // stackFiles are the files an install's release writes (writeStack): the project's compose file,
@@ -297,7 +298,17 @@ func (in *Installer) Upgrade(ctx context.Context) (err error) {
 			fmt.Fprintf(o.Out, "%s=%s\n", c.key, c.now)
 		}
 		if in.R.Spec.HasDatabase() {
-			o.logf("a run would dump the database to %s, keep %s %s in %s, then start %s", in.path(SnapshotsDir), name, cur, in.path(PrevDir), m.ProjectVersion)
+			recips, err := in.dumpRecipients()
+			if err != nil {
+				return err
+			}
+			how := ""
+			if len(recips) > 0 {
+				how = fmt.Sprintf(", encrypted to %d recipient(s)", len(recips))
+			} else {
+				o.logf("warning: %s", in.plainDumpWarning())
+			}
+			o.logf("a run would dump the database to %s%s, keep %s %s in %s, then start %s", in.path(SnapshotsDir), how, name, cur, in.path(PrevDir), m.ProjectVersion)
 		} else {
 			o.logf("a run would keep %s %s in %s, then start %s", name, cur, in.path(PrevDir), m.ProjectVersion)
 		}
@@ -346,11 +357,14 @@ func (in *Installer) Upgrade(ctx context.Context) (err error) {
 			}
 		}
 	} else {
-		if st.Snapshot, err = in.snapshot(ctx, env); err != nil {
+		if st.Snapshot, err = in.snapshot(ctx, env, Version{st.ProjectVersion, st.Revision}); err != nil {
 			return err
 		}
 		if err := in.keepPrev(env, st, kept); err != nil {
 			return err
+		}
+		if st.Snapshot != "" {
+			in.pruneDumps()
 		}
 	}
 	// .env is the switch: before it the install still runs the release it ran (a re-run of its
@@ -446,6 +460,11 @@ func (in *Installer) upgradeRefusals(ctx context.Context, env *EnvFile, name, cu
 	} else if from, to, ok := baselines(o, kept, in); ok && from != to {
 		return "", publish{}, nil, nil, baselineRefused(in.fixOn(cmp.Or(o.Self, in.ctl())+" reset-db --new-baseline --dir "+o.Dir, ""), m, to, fmt.Sprintf("the install runs %s %s", name, cur), from,
 			fmt.Sprintf("`%s reset-db --new-baseline --dir %s` wipes it and installs %s", cmp.Or(o.Self, in.ctl()), o.Dir, m.ProjectVersion))
+	}
+	if in.crossing == nil { // a crossing dumps nothing
+		if _, err := in.dumpRecipients(); err != nil {
+			return "", publish{}, nil, nil, err
+		}
 	}
 	if o.Self == "" {
 		return "", publish{}, nil, nil, refusal("run the installer from its file", errors.New("an upgrade keeps the installer it runs as the install's: its path is not known"))
@@ -905,44 +924,6 @@ func (in *Installer) upgradeEnv(env *EnvFile, mode string, added []input, values
 	return next, secrets, next.Check()
 }
 
-// snapshot dumps the database of the running stack into SnapshotsDir, readable by the operator
-// only, and returns the file; "" when the release has no database. A dump that fails leaves no
-// file.
-func (in *Installer) snapshot(ctx context.Context, env *EnvFile) (string, error) {
-	d := in.R.Spec.DB()
-	if d.Service == "" {
-		return "", nil
-	}
-	dir := in.path(SnapshotsDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return "", err
-	}
-	final := filepath.Join(dir, time.Now().UTC().Format("2006-01-02T15-04-05Z")+".sql.gz")
-	in.O.logf("dumping the database to %s", final)
-	f, err := os.CreateTemp(dir, ".partial-")
-	if err != nil {
-		return "", err
-	}
-	defer os.Remove(f.Name())
-	gz := gzip.NewWriter(f)
-	_, err = in.O.Docker.Run(ctx, Cmd{
-		Args:   append(in.composeBase(), "exec", "-T", d.Service, "pg_dump", "-U", d.Roles.Migrate, d.Name),
-		Env:    env.Environ(in.O.environ()),
-		Stdout: gz,
-	})
-	err = errors.Join(err, gz.Close(), f.Sync(), f.Close())
-	if err == nil {
-		err = os.Rename(f.Name(), final)
-	}
-	if err != nil {
-		return "", fmt.Errorf("the database could not be dumped, so nothing was changed: %w", err)
-	}
-	return final, nil
-}
-
 // keepPrev keeps the running release — kept, the install's kept installer — in PrevDir, replacing
 // the one kept before. Its stack files are rendered from that release, not copied from the
 // install, whose files an interrupted upgrade may have left at another release; another
@@ -1047,7 +1028,11 @@ func releaseKey(k string) bool {
 // release the install runs, and refuses — before anything changes — when the database moved past
 // what the previous release reads: a rollback barrier since, or a previous release that does not
 // read a newer schema. A check that cannot run does not refuse.
-func (in *Installer) Rollback(ctx context.Context) (err error) {
+func (in *Installer) Rollback(ctx context.Context) error { return in.rollback(ctx, false) }
+
+// rollback is Rollback; olderOS: run at the boot of the VM's previous OS (BootRollback), which a
+// refusal's way to load the dump then leaves first (dumpHint).
+func (in *Installer) rollback(ctx context.Context, olderOS bool) (err error) {
 	var mutated bool
 	defer afterChange(&mutated, &err)
 	o := &in.O
@@ -1208,7 +1193,7 @@ func (in *Installer) Rollback(ctx context.Context) (err error) {
 			return err
 		}
 	}
-	if err := in.rollbackCheck(ctx, back, env, prevEnv, st); err != nil {
+	if err := in.rollbackCheck(ctx, back, env, prevEnv, st, olderOS); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -1349,8 +1334,8 @@ func (e rollbackRefused) Error() string { return string(e) }
 
 // rollbackCheck refuses to go back when the database moved past what the previous release reads.
 // The installed release's provider reads the database; whether the previous release reads a newer
-// schema is the previous release's own provider's answer (back).
-func (in *Installer) rollbackCheck(ctx context.Context, back *Installer, env, prevEnv *EnvFile, st state) error {
+// schema is the previous release's own provider's answer (back). olderOS is rollback's.
+func (in *Installer) rollbackCheck(ctx context.Context, back *Installer, env, prevEnv *EnvFile, st state, olderOS bool) error {
 	if !in.schemaOn() {
 		return nil
 	}
@@ -1376,7 +1361,7 @@ func (in *Installer) rollbackCheck(ctx context.Context, back *Installer, env, pr
 		var b strings.Builder
 		fmt.Fprintf(&b, "refusing: %s; going back would leave the install unable to start.", why)
 		if st.Snapshot != "" {
-			fmt.Fprintf(&b, "\nRestore from the snapshot taken before the upgrade instead: %s", st.Snapshot)
+			fmt.Fprintf(&b, "\n%s", in.dumpHint(env, st.Snapshot, st.ProjectVersion, olderOS))
 		}
 		return rollbackRefused(b.String())
 	}

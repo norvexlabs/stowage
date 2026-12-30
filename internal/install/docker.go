@@ -146,10 +146,16 @@ func (in *Installer) runNamedGrace(ctx context.Context, name string, c Cmd, grac
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeWait)
 	defer cancel()
 	if _, rerr := in.O.Docker.Run(rctx, Cmd{Args: []string{"rm", "--force", name}}); !containerGone(rerr) {
-		err = errors.Join(err, fmt.Errorf("the container may still be running: `docker rm --force %s` (%w)", name, rerr))
+		err = errors.Join(err, notRemoved{fmt.Errorf("the container may still be running: `docker rm --force %s` (%w)", name, rerr)})
 	}
 	return out, err
 }
+
+// notRemoved is the removal of a run's container that failed, joined to that run's error: a caller
+// that words the run's end itself still says it.
+type notRemoved struct{ error }
+
+func (e notRemoved) Unwrap() error { return e.error }
 
 // stopSeconds is grace in `docker stop --time`'s whole seconds, rounded up: at least 1.
 func stopSeconds(grace time.Duration) string {

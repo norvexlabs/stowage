@@ -36,12 +36,15 @@ type healthCheck struct {
 	ans  Health
 	at   time.Time
 	gen  uint64
+	// killed: its health command's container was killed under it, so it judged nothing: only the
+	// requests that waited for it are answered.
+	killed bool
 }
 
 // reusable reports whether c's verdict still answers at now: no state change since it began, and
 // it is running, or ended within healthReuseSecs (healthMu held).
 func (h *Hostd) reusable(c *healthCheck, now time.Time) bool {
-	return c != nil && c.gen == h.stateGen.Load() && (c.at.IsZero() || !c.at.Before(now.Add(-healthReuseSecs*h.unit())))
+	return c != nil && !c.killed && c.gen == h.stateGen.Load() && (c.at.IsZero() || !c.at.Before(now.Add(-healthReuseSecs*h.unit())))
 }
 
 // changed marks a change of what the install runs (a job's start or end, a service verb): a
@@ -144,11 +147,12 @@ func (h *Hostd) health(w http.ResponseWriter, r *http.Request) {
 			ctx, cancel := context.WithTimeout(h.ctx, time.Duration(healthWait(in.R))*h.unit())
 			defer cancel()
 			ans := Health{Ready: true}
-			if err := in.ready(ctx, env, h.Probe, nil); err != nil {
+			err := in.ready(ctx, env, h.Probe, nil)
+			if err != nil {
 				ans = Health{Reason: err.Error()}
 			}
 			h.healthMu.Lock()
-			c.ans, c.at = ans, time.Now()
+			c.ans, c.at, c.killed = ans, time.Now(), errors.Is(err, errReaderKilled)
 			h.healthMu.Unlock()
 			close(c.done)
 		}()

@@ -3,6 +3,63 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.77.0]
+
+### Added
+
+- `describe --json` and `vm seed --json` name two more `capabilities`: `backup-open` (`backup config --open`)
+  and `upgrade-metered` (the VM's `upgrade --metered`), so a program tells an installer that has them
+  before it runs anything.
+- `restore --input` also loads the dump an upgrade took, the database alone, and a refused rollback prints
+  the command that does. On Docker, `restore` no longer needs a declared backup. A
+  dump whose file differs from its record is refused, `--unrecorded` or not.
+
+### Changed
+
+- The dump an upgrade takes of the database is encrypted to the backup recipients when the install has
+  some; without, it stays plain and the upgrade warns. Recipients that do not read stop the upgrade before
+  anything changes.
+- An upgrade keeps the last 3 dumps, and always the one `rollback` names, removes the older ones, plain and
+  unfinished ones of an earlier Stowage included, and says what they take.
+- `health_gate.deadline_after_reset_s` now applies: the boot that crosses a schema baseline (`reset-db
+  --new-baseline`) has that long to be healthy.
+- The VM's backup runner is built on Alpine 3.25.1, which carries the fixed zlib, OpenSSL and BusyBox by
+  itself: its packages no longer depend on the day it is built.
+- `mirror import` pushes a blob over 1 MiB in chunks, as `ship` pushes a disk: after a cut it goes on from
+  the last byte the registry acknowledged, instead of from zero.
+- A published disk records its file's size: `vm create` refuses another file of that name at once, and its
+  download's progress counts to the disk's real size. The first `ship` makes every disk again.
+- A start-first service still overlaps when a network changes that neither it nor a service it depends on
+  joins. The first start after this upgrade replaces the start-first services it changes stop-first, once.
+- A start with several start-first services asks Docker far less, and a change of IPv6 and of MTU stops the
+  stack once, after the images are pulled.
+- A yank's fallback stops checking a release at its first missing signature, so it reaches the next one
+  sooner.
+
+### Fixed
+
+- `schema` and a lifecycle run at once no longer share one container, where each could end the other's check.
+- Two changes of one nftables set at once under `flush_conntrack` each end, and count, their own elements'
+  flows.
+- A reboot cut short by a restart of the host daemon is no longer taken for one under way.
+- The host daemon no longer misses a running install or upgrade on a host where many locks come and go.
+- A container an interrupted run created and never started no longer blocks the next run; a command stopped
+  at its timeout also names the container it could not remove.
+- A re-run that changes a file input no longer removes the old file under a check still mounting it: it
+  waits up to 5 s for the check, then warns that the old file stays until the next start.
+- `network set --role` no longer advises another reboot for an attached NIC a boot already failed to name;
+  it says what holds it back.
+- On a VM that follows no channel, the hints that write the installed release's OS again name `--channel`.
+- A change of `--ipv6` or of the host's MTU is no longer skipped without a word when a container is still on
+  the old network: Stowage's own reading containers are removed first, and another one is named. `uninstall`
+  names one too, instead of leaving the network behind.
+- `uninstall --data` deletes the volumes only once the stack's networks are gone, and names a volume still in
+  use instead of leaving it behind.
+- `secrets export` fails when another run cuts it, instead of leaving out the front's CA.
+- A run through `sudo` no longer leaves a lock file the install's own user cannot open.
+- A VM's upgrade check leaves a release published by another build of the same Stowage version to the boot,
+  as it does another version's.
+
 ## [0.76.1] - 2026-12-26
 
 ### Changed

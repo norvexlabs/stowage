@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/norvexlabs/stowage/internal/spec"
@@ -707,6 +708,11 @@ func (h *Hostd) setElements(w http.ResponseWriter, r *http.Request) {
 	var before map[string]nftSet
 	var beforeErr error
 	if flushes {
+		// One call at a time on a set, from its first listing to its last: each ends the flows of
+		// its own elements alone.
+		mu, _ := h.setMus.LoadOrStore(table+"/"+set, new(sync.Mutex))
+		mu.(*sync.Mutex).Lock()
+		defer mu.(*sync.Mutex).Unlock()
 		before, beforeErr = listSets(r.Context(), in.O.host(), table, []string{set})
 	}
 	// The additions, then the deletions, each nft command of its own: a deletion nft refuses (an

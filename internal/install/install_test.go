@@ -64,7 +64,11 @@ type fakeDocker struct {
 	kitEnv   []string
 	kitFile  string // the step's compose file, read when it ran
 	leftover string // the service whose container is there before the run
-	rmErr    error
+	// leftoverState is that container's state (empty: running); startsNow: it starts between its
+	// inspection and its removal.
+	leftoverState string
+	startsNow     bool
+	rmErr         error
 	// dump is what pg_dump writes, then fails with dumpErr.
 	dump    string
 	dumpErr error
@@ -172,9 +176,15 @@ func (f *fakeDocker) Run(_ context.Context, c Cmd) ([]byte, error) {
 			f.inspected()
 		}
 		if f.leftover != "" && strings.HasSuffix(a, "-"+f.leftover) {
-			return []byte("running\n"), nil
+			return []byte(cmp.Or(f.leftoverState, "running") + "\n"), nil
 		}
 		return nil, errors.New("no such container")
+	case strings.HasPrefix(a, "rm ") && !strings.HasPrefix(a, "rm --force"):
+		if f.startsNow || cmp.Or(f.leftoverState, "running") == "running" {
+			return nil, errors.New("container is running: stop the container before removing or force remove")
+		}
+		f.leftover = ""
+		return nil, nil
 	case strings.HasPrefix(a, "rm --force"):
 		return nil, f.rmErr
 	case strings.HasPrefix(a, "compose") && strings.Contains(a, " up --detach "):
@@ -196,7 +206,7 @@ func (f *fakeDocker) Run(_ context.Context, c Cmd) ([]byte, error) {
 			return nil, errors.New("signal: broken pipe")
 		}
 		return nil, f.dumpErr
-	case strings.Contains(a, " exec -T postgres sh -c ") && strings.Contains(a, "pg_restore"):
+	case strings.Contains(a, " exec -T postgres sh -c ") && (strings.Contains(a, "pg_restore") || strings.Contains(a, loadSQLScript)):
 		b, err := io.ReadAll(c.Stdin)
 		f.mu.Lock()
 		f.restored = string(b)
@@ -233,7 +243,7 @@ func (f *fakeDocker) Run(_ context.Context, c Cmd) ([]byte, error) {
 		if f.schema == nil {
 			return nil, exitCode(1)
 		}
-		raw, err := os.ReadFile(filepath.Join(c.Args[2], SchemaCompose))
+		raw, err := os.ReadFile(c.Args[slices.Index(c.Args, "run")-1]) // the last -f
 		if err != nil {
 			return nil, err
 		}
@@ -766,8 +776,8 @@ func TestIPv6OnTheStacksNetwork(t *testing.T) {
 	// The network's label: the choice it was made with ("" before the label).
 	made := ""
 	e.docker.answer = func(a string) ([]byte, bool, error) {
-		if strings.HasPrefix(a, "network ls --filter label=com.docker.compose.project=") && strings.HasSuffix(a, `--format {{.ID}} {{.Label "io.stowage.ipv6"}}`) {
-			return []byte("n1 " + made + "\n"), true, nil
+		if strings.HasPrefix(a, "network ls --filter label=com.docker.compose.project=") && strings.HasSuffix(a, `|{{.Label "io.stowage.ipv6"}}`) {
+			return []byte("n1|notes_default|default|" + made + "\n"), true, nil
 		}
 		return nil, false, nil
 	}

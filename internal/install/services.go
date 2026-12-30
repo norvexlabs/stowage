@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -149,7 +150,8 @@ type SchemaReport struct {
 
 // Schema reports the database's schema as the rollback check reads it, on the running stack.
 // after, when set, is the migration whose later barriers it reports; else the one the kept
-// release recorded, when there is one.
+// release recorded, when there is one. It takes no lock: its command's containers and files are its own
+// (schema.own), so it neither waits for a lifecycle run nor stops one.
 func (in *Installer) Schema(ctx context.Context, after string, asJSON bool) error {
 	if !in.schemaOn() {
 		return fmt.Errorf("%s checks no schema: database.schema_compat is not set", in.R.Spec.Name)
@@ -161,7 +163,8 @@ func (in *Installer) Schema(ctx context.Context, after string, asJSON bool) erro
 	if err != nil {
 		return err
 	}
-	s := schema{in: in, stack: env}
+	in.sweepReaders(ctx, env)
+	s := schema{in: in, stack: env, own: true}
 	var rep SchemaReport
 	if rep.Migration, err = s.current(ctx, env); err != nil {
 		return fmt.Errorf("the database's migration: %w", err)
@@ -283,13 +286,37 @@ func (in *Installer) Uninstall(ctx context.Context, data bool) (err error) {
 	if gateway && in.O.euid() != 0 {
 		return refuse("sudo "+in.ctl()+" uninstall --dir "+dir, "the stack's network declarations are applied on this host (tune --apply), and removing them takes root: run `sudo %s uninstall --dir %s`", in.ctl(), dir)
 	}
-	mutated = true // compose down, then the timers, the directory
-	args := []string{"down", "--remove-orphans"}
-	if data {
-		args = append(args, "--volumes")
-	}
-	if _, err := in.Compose(ctx, env, in.O.Log, args...); err != nil {
+	environ := env.Environ(in.O.environ())
+	m, err := in.model(ctx, environ)
+	if err != nil {
 		return err
+	}
+	run, err := in.runStack(m)
+	if err != nil {
+		return err
+	}
+	// Every network the stack makes must go: nothing of the install is left to remove one later. An
+	// earlier release's, which Compose does not remove, does not hold it back.
+	var must []string
+	for _, n := range sortedKeys(run.networks) {
+		if !m.Networks[n].External {
+			must = append(must, cmp.Or(m.Networks[n].Name, project+"_"+n))
+		}
+	}
+	var anonymous []string
+	if data {
+		if anonymous, err = in.anonymousVolumes(ctx, project); err != nil {
+			return err
+		}
+	}
+	mutated = true // compose down, then the volumes, the timers, the directory
+	if err := in.down(ctx, environ, must); err != nil {
+		return err
+	}
+	if data {
+		if err := in.deleteVolumes(ctx, environ, m, anonymous); err != nil {
+			return fmt.Errorf("the stack is down, but not all its data deleted (uninstall --data again finishes): %w", err)
+		}
 	}
 	for _, kind := range []string{"backup", "disk"} {
 		if err := h.dockerUnits(ctx, kind, "", ""); err != nil {
@@ -318,6 +345,65 @@ func (in *Installer) Uninstall(ctx context.Context, data bool) (err error) {
 	}
 	fmt.Fprintf(in.O.Out, "%s in %s is uninstalled\nkept: its volumes and %s (its secrets): `%s --dir %s` installs it again on them, `%s uninstall --data --dir %s` deletes them\n",
 		name, dir, dir, in.ctl(), dir, in.ctl(), dir)
+	return nil
+}
+
+// anonymousFile lists, in the install's directory, the anonymous volumes `uninstall --data` is to
+// delete, one per line: once their containers are gone, nothing else tells them.
+const anonymousFile = ".stowage-uninstall-volumes"
+
+var anonymousVolume = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// anonymousVolumes are the anonymous volumes (an image's VOLUME) the containers of the Compose
+// project mount, with those an uninstall cut off recorded (anonymousFile), where they are recorded
+// before the containers go.
+func (in *Installer) anonymousVolumes(ctx context.Context, project string) ([]string, error) {
+	raw, err := os.ReadFile(in.path(anonymousFile))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		in.O.logf("warning: the volumes an uninstall cut off recorded do not read: %v", err)
+	}
+	found := strings.Fields(string(raw))
+	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"ps", "--all", "--quiet", "--no-trunc", "--filter", "label=com.docker.compose.project=" + project}})
+	if err != nil {
+		return nil, fmt.Errorf("listing the stack's containers: %w", err)
+	}
+	if out, err = in.inspectHeld(ctx, `{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}`, strings.Fields(string(out))); err != nil {
+		return nil, fmt.Errorf("reading the stack's containers: %w", err)
+	}
+	found = slices.DeleteFunc(append(found, strings.Fields(string(out))...), func(v string) bool { return !anonymousVolume.MatchString(v) })
+	slices.Sort(found)
+	if found = slices.Compact(found); len(found) == 0 {
+		return nil, nil
+	}
+	// The record serves a run cut off alone: a full disk, which this run is to free, does not stop it.
+	if err := writePrivate(in.path(anonymousFile), []byte(strings.Join(found, "\n")+"\n")); err != nil {
+		in.O.logf("warning: the volumes no compose file names are not recorded, so a run cut off would leave them (%s): %v", strings.Join(found, ", "), err)
+	}
+	return found, nil
+}
+
+// deleteVolumes deletes the volumes of the stack m, down already: those its compose files name but
+// the external ones, as `docker compose down --volumes` does, and anonymous. Compose leaves a volume
+// a container still uses, and exits 0: one still there is an error naming it.
+func (in *Installer) deleteVolumes(ctx context.Context, environ []string, m *composeModel, anonymous []string) error {
+	if _, err := in.O.Docker.Run(ctx, Cmd{Args: append(in.composeBase(), "down", "--remove-orphans", "--volumes"), Env: environ, Stream: in.O.Log}); err != nil {
+		return err
+	}
+	for _, v := range anonymous {
+		if _, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"volume", "rm", v}}); err != nil && !noSuchVolume(err) {
+			return fmt.Errorf("volume %s: %w", v, err)
+		}
+	}
+	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"volume", "ls", "--format", "{{.Name}}"}})
+	if err != nil {
+		return fmt.Errorf("listing the volumes: %w", err)
+	}
+	there := strings.Fields(string(out))
+	for _, k := range sortedKeys(m.Volumes) {
+		if v := m.Volumes[k]; !v.External && slices.Contains(there, v.Name) {
+			return fmt.Errorf("the volume %s is still there: a container uses it (`docker ps --all --filter volume=%s`): remove that container", v.Name, v.Name)
+		}
+	}
 	return nil
 }
 

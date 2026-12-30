@@ -319,6 +319,32 @@ func TestAStoppedRunRemovesItsContainer(t *testing.T) {
 	}
 }
 
+// A container Docker was still creating as its run was cut off never ran: the next run removes it,
+// never by force, and goes on; one that starts meanwhile stays, and refuses the run.
+func TestAContainerCreatedAndNeverStartedIsRemoved(t *testing.T) {
+	for _, starts := range []bool{false, true} {
+		e := newEnv(t)
+		if err := e.install(nil); err != nil {
+			t.Fatal(err)
+		}
+		e.docker.leftover, e.docker.leftoverState, e.docker.startsNow, e.docker.calls = ProvisionService, "created", starts, nil
+		err := e.installer(nil).Provision(context.Background())
+		name := get(e.readEnv(), "COMPOSE_PROJECT_NAME") + "-" + ProvisionService
+		if starts {
+			if err == nil || !strings.Contains(err.Error(), "is still there") || len(e.hookCalls()) != 0 {
+				t.Errorf("one that started: %v", err)
+			}
+			continue
+		}
+		if err != nil || len(e.hookCalls()) != 1 || !strings.Contains(e.log.String(), "removed the container "+name+", which an earlier run created and never started") {
+			t.Errorf("%v\n%s", err, e.log)
+		}
+		if rm := e.docker.ran("rm"); len(rm) != 1 || strings.Join(rm[0].Args, " ") != "rm "+name {
+			t.Errorf("rm calls: %v", rm)
+		}
+	}
+}
+
 func TestAContainerLeftBehindIsNamedNeverRunAlongside(t *testing.T) {
 	e := newEnv(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -907,6 +933,9 @@ func TestACommandProviderNeedsTheSaltOfASecretFile(t *testing.T) {
 	e := newEnv(t)
 	asFileSession(e.r.Spec)
 	e.r.Spec.Health = spec.Provider{Name: "command", Config: map[string]any{"image": "api", "cmd": []any{"notes-api", "ready"}, "env": []any{"SESSION_SECRET"}}}
+	if err := os.MkdirAll(e.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	f := NewEnvFile()
 	f.Set("SESSION_SECRET", "sess")
 	f.Set(ImageVar("api"), "api@sha256:1")
@@ -1109,5 +1138,27 @@ func TestAHookIsNeverRoot(t *testing.T) {
 	out, err := provisionCompose(&providers.ProvisionHook{Image: "api", Cmd: []string{"true"}}, "", nil, nil, nil, spec.FileVar)
 	if err != nil || strings.Contains(string(out), "user:") {
 		t.Errorf("the image's own user is no key: %v\n%s", err, out)
+	}
+}
+
+// A command stopped whose container could not be removed says both: why it stopped, and the
+// container that may still run with the command that removes it.
+func TestAStoppedCommandNamesTheContainerItLeft(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	if err := os.MkdirAll(e.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e.r.Spec.Health = spec.Provider{Name: "command", Config: map[string]any{"image": "api", "cmd": []any{"notes-api", "ready"}, "env": []any{}}}
+	f := NewEnvFile()
+	f.Set(ImageVar("api"), "api@sha256:1")
+	f.Set("COMPOSE_PROJECT_NAME", "notes")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.docker.health = func(map[string]any) (string, error) { cancel(); return "", errors.New("signal: killed") }
+	e.docker.rmErr = errors.New("daemon busy")
+	err := e.installer(nil).probeCommand(ctx, f)
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "the container may still be running: `docker rm --force notes-") || !strings.Contains(err.Error(), "daemon busy") {
+		t.Errorf("%v", err)
 	}
 }

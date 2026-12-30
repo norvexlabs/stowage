@@ -240,6 +240,10 @@ func (g *Gate) Run(ctx context.Context) error {
 	cfg := in.R.Spec.Shapes.Kairos.Gate()
 	unit := cmp.Or(g.Unit, time.Second)
 	limit := time.Duration(cfg.DeadlineS) * unit
+	if in.crossingBoot() {
+		limit = time.Duration(cfg.DeadlineAfterResetS) * unit
+		o.logf("this boot crosses a schema baseline (reset-db --new-baseline): its database is made afresh, and it has %s to be healthy", limit)
+	}
 	this := fmt.Sprintf("%s %s (revision %d)", m.Name, m.ProjectVersion, m.Revision)
 	if onTrial {
 		o.logf("this boot runs %s on trial after an upgrade: the install must be healthy within %s", this, limit)
@@ -252,9 +256,17 @@ func (g *Gate) Run(ctx context.Context) error {
 	}
 	deadline := time.Now().Add(limit)
 	var why error
-	for {
-		if why = g.check(ctx); why == nil || errors.Is(why, errBootFailed) || !time.Now().Before(deadline) {
+	for last := false; ; {
+		if why = g.check(ctx); why == nil || errors.Is(why, errBootFailed) {
 			break
+		}
+		if !time.Now().Before(deadline) {
+			// A health command killed under the last poll judged nothing: once more, and no more, as
+			// one that is killed each time (for want of memory) is not ready.
+			if last || !errors.Is(why, errReaderKilled) {
+				break
+			}
+			last = true
 		}
 		o.logf("not healthy yet: %v", why)
 		select {
@@ -329,15 +341,33 @@ func (g *Gate) Run(ctx context.Context) error {
 
 // powerHost runs `systemctl action` (reboot, poweroff) through host: the one way the health gate,
 // the host daemon and the first boot's switch reboot. down reports a systemctl that ran and was
-// ended by a signal — the shutdown's, or ctx cancelled as the caller stops with it —: the action
-// comes all the same, so a caller never counts it as one that failed (no second verdict, no reboot
-// cancelled, the boot assessment's marks left for it). A systemctl that never started (ctx ended
-// first) or that ctx's deadline killed is a failure: no action was asked.
+// ended by a signal as the system goes down: the action comes all the same, so a caller never
+// counts it as one that failed (no second verdict, no reboot cancelled, the boot assessment's marks
+// left for it). A signal alone does not tell it: a restart of the daemon, or its context ended, cuts
+// systemctl as a shutdown does, so systemd says which (goingDown). A systemctl that never started
+// (ctx ended first) or that ctx's deadline killed is a failure: no action was asked.
 func powerHost(ctx context.Context, host Tool, action string) (down bool, err error) {
 	if _, err = host.Run(ctx, Cmd{Args: []string{"systemctl", action}}); err == nil {
 		return false, nil
 	}
-	return killedBySignal(err) && !errors.Is(ctx.Err(), context.DeadlineExceeded), err
+	return killedBySignal(err) && !errors.Is(ctx.Err(), context.DeadlineExceeded) && goingDown(ctx, host), err
+}
+
+// powerAskWait bounds goingDown's question.
+const powerAskWait = 5 * time.Second
+
+// goingDown reports whether the system is shutting down, as systemd answers it: "stopping" from
+// the moment its shutdown is queued. A systemd that does not answer (its bus going with the
+// system) counts as going down. Asked past ctx's end, which may be what cut the caller.
+func goingDown(ctx context.Context, host Tool) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), powerAskWait)
+	defer cancel()
+	out, _ := host.Run(ctx, Cmd{Args: []string{"systemctl", "is-system-running"}}) // exits non-zero but for "running"
+	switch strings.TrimSpace(string(out)) {
+	case "initializing", "starting", "running", "degraded", "maintenance":
+		return false
+	}
+	return true
 }
 
 // killedBySignal reports whether err is a program's that the shutdown's signal ended (SIGTERM or
@@ -766,7 +796,7 @@ func (in *Installer) probeCommand(ctx context.Context, env *EnvFile) error {
 	}
 	boot := in.O.bootID()
 	err = in.runCommand(ctx, commandRun{what: "the health command", service: HealthService, file: healthFilePrefix + id + "_" + boot + ".yaml",
-		name: containerName(env, HealthService) + "-" + id, labels: map[string]string{HealthBootLabel: boot}}, c, env, env, map[string]any{"op": "health.ready"}, &out)
+		name: containerName(env, HealthService) + "-" + id, labels: map[string]string{HealthBootLabel: boot}, reader: true}, c, env, env, map[string]any{"op": "health.ready"}, &out)
 	switch {
 	case errors.Is(err, command.ErrNoAnswer):
 		return errors.New("the health command has no answer")

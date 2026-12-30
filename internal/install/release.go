@@ -211,6 +211,8 @@ type keptRelease struct {
 	compose  []byte
 	outputs  string                 // its provision hook's outputs file, read as reset is
 	volumes  map[string]spec.Volume // its data.volumes' keep_on_reset, read as reset is
+	// build is its installer's build (payload.BuildDigest), empty when it was not read.
+	build string
 }
 
 // keptOf reads a kept release from its installer's payload files: Release nil, and unread why,

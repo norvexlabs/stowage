@@ -491,6 +491,32 @@ func TestAnAttachedRolesHintFollowsItsLink(t *testing.T) {
 	if got := hint(); got != reboot {
 		t.Errorf("matched: %q", got)
 	}
+	// A boot since wrote its link, and did not name it: another reboot changes nothing.
+	booted := filepath.Join(networkdDir, attachedLink("notes", "lan"))
+	if err := os.WriteFile(booted, []byte(attachedLinkOf(t, oemDir, "lan")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	did := "its NIC (02:00:00:00:00:03) is recorded and there, and a boot since the attach did not name it so"
+	if got, want := hint(), did+" (its link: "+booted+"): `udevadm test-builtin net_setup_link /sys/class/net/<its name now>` tells the .link file that names it instead: remove that file, then `sudo notes-stow reboot`"; got != want {
+		t.Errorf("booted, not named:\n%q\nwant %q", got, want)
+	}
+	sysNIC(t, "lan", "02:00:00:00:00:0b") // another device holds the name
+	if got := hint(); !strings.HasPrefix(got, did+", but another device holds the name lan") {
+		t.Errorf("booted, the name held: %q", got)
+	}
+	if err := os.RemoveAll(filepath.Join(sysNetDir, "lan")); err != nil {
+		t.Fatal(err)
+	}
+	// The link of an earlier attach, of another NIC: no boot ran since this one.
+	if err := os.WriteFile(booted, []byte(strings.Replace(attachedLinkOf(t, oemDir, "lan"), "00:03", "00:09", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := hint(); got != reboot {
+		t.Errorf("attached again, not booted since: %q", got)
+	}
+	if err := os.Remove(booted); err != nil {
+		t.Fatal(err)
+	}
 	// The NIC's model changed on the platform, its MAC kept: the link names mlx5_core still.
 	sysDriver(t, "enp3s0", "virtio_net")
 	want := "its NIC (02:00:00:00:00:03) is recorded and there, but its link matches Driver=mlx5_core (the driver recorded: mlx5_core), not the NIC's (virtio_net): " +

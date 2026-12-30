@@ -7,7 +7,9 @@ package payload
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -96,6 +98,48 @@ func Write(w io.Writer, exe io.Reader, files Files) error {
 // ErrNone is returned by Read for an executable that carries no payload.
 var ErrNone = errors.New("this installer carries no release: download it from the project's installer image")
 
+// split is where the payload of the executable f begins, and its length, by its trailer.
+func split(f *os.File) (at, n int64, err error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, 0, err
+	}
+	if fi.Size() < trailer {
+		return 0, 0, ErrNone
+	}
+	var tail [trailer]byte
+	if _, err := f.ReadAt(tail[:], fi.Size()-trailer); err != nil {
+		return 0, 0, err
+	}
+	if string(tail[8:]) != Magic {
+		return 0, 0, ErrNone
+	}
+	size := binary.BigEndian.Uint64(tail[:8])
+	if size > MaxSize || int64(size) > fi.Size()-trailer {
+		return 0, 0, fmt.Errorf("payload: corrupt length %d", size)
+	}
+	return fi.Size() - trailer - int64(size), int64(size), nil
+}
+
+// BuildDigest is the SHA-256 (hex) of the executable at p without its payload: the build of the
+// installer, one for every release a stowage publishes for one platform.
+func BuildDigest(p string) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	at, _, err := split(f)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.New()
+	if _, err := io.Copy(sum, io.NewSectionReader(f, 0, at)); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
 // Read reads the payload at the end of the file at p.
 func Read(p string) (Files, error) {
 	f, err := os.Open(p)
@@ -103,25 +147,11 @@ func Read(p string) (Files, error) {
 		return nil, err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
+	at, n, err := split(f)
 	if err != nil {
 		return nil, err
 	}
-	if fi.Size() < trailer {
-		return nil, ErrNone
-	}
-	var tail [trailer]byte
-	if _, err := f.ReadAt(tail[:], fi.Size()-trailer); err != nil {
-		return nil, err
-	}
-	if string(tail[8:]) != Magic {
-		return nil, ErrNone
-	}
-	n := binary.BigEndian.Uint64(tail[:8])
-	if n > MaxSize || int64(n) > fi.Size()-trailer {
-		return nil, fmt.Errorf("payload: corrupt length %d", n)
-	}
-	tr := tar.NewReader(io.NewSectionReader(f, fi.Size()-trailer-int64(n), int64(n)))
+	tr := tar.NewReader(io.NewSectionReader(f, at, n))
 	files := Files{}
 	for {
 		h, err := tr.Next()

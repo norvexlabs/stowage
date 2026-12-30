@@ -1255,10 +1255,23 @@ func TestKilledBySignal(t *testing.T) {
 
 // sleeper runs a sleep as the host runs systemctl, exec.CommandContext's way: not started under
 // a context already ended, killed when its context ends.
-type sleeper struct{}
+type sleeper struct{ system string } // what `systemctl is-system-running` answers
 
-func (sleeper) Run(ctx context.Context, _ Cmd) ([]byte, error) {
+func (s sleeper) Run(ctx context.Context, c Cmd) ([]byte, error) {
+	if c.Args[1] == "is-system-running" {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return []byte(s.system + "\n"), exitCode(1)
+	}
 	return nil, exec.CommandContext(ctx, "sh", "-c", "sleep 5").Run()
+}
+
+// cutSoon is a context cancelled while the command given it runs.
+func cutSoon() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	return ctx
 }
 
 // A reboot is coming only when systemctl ran and a signal or the caller's stop ended it: one that
@@ -1273,8 +1286,18 @@ func TestPowerHostTellsARebootComingFromOneNeverAsked(t *testing.T) {
 	}
 	stopping, stop := context.WithCancel(context.Background())
 	time.AfterFunc(20*time.Millisecond, stop)
-	if down, err := powerHost(stopping, sleeper{}, "reboot"); !down || err == nil {
-		t.Errorf("stopped while it ran: down %v, %v", down, err)
+	if down, err := powerHost(stopping, sleeper{system: "stopping"}, "reboot"); !down || err == nil {
+		t.Errorf("stopped while it ran, the system going down: down %v, %v", down, err)
+	}
+	// systemd gone with the system answers nothing: the reboot comes.
+	if down, err := powerHost(cutSoon(), sleeper{}, "reboot"); !down || err == nil {
+		t.Errorf("stopped while it ran, systemd gone: down %v, %v", down, err)
+	}
+	// The daemon's own stop cut systemctl, on a system that stays up: no reboot is coming.
+	for _, up := range []string{"running", "degraded", "starting"} {
+		if down, err := powerHost(cutSoon(), sleeper{system: up}, "reboot"); down || err == nil {
+			t.Errorf("stopped while it ran, the system %s: down %v, %v", up, down, err)
+		}
 	}
 	late, done := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer done()

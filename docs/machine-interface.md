@@ -215,7 +215,10 @@ real `describe --json`, of [examples/full](../examples/full), is
     `ssh-allow`: a VM of this release keeps the SSH sources `ssh-allow set` gave over its seed's
     at every boot. The name is given from 0.58.0; the behaviour it names came with the
     `ssh-allow` verb in 0.50.0, so an OS from 0.50.0 to 0.57.x behaves so without naming it: on a
-    running VM, the verb answering is the test. `vsphere-power` (from 0.61.0): this installer
+    running VM, the verb answering is the test. `backup-open` (from 0.77.0; the flags are 0.74.0's): this
+    installer's `backup config` takes `--open` and `--close`, and its `--json` says `open`.
+    `upgrade-metered` (from 0.77.0; the flag is 0.74.0's): a VM of this release upgrades over a
+    metered uplink with `upgrade --metered`. `vsphere-power` (from 0.61.0): this installer
     runs `vm vsphere power` — given by the operator's installer of a release with a `kairos`
     shape (the one a seed's `ctl_path` names), never by one without it, nor by a VM's own.
     `stack-ipv6` (from 0.67.0): this installer's `vm create` and `vm seed` take `--stack-ipv6`,
@@ -510,7 +513,9 @@ backup's manifest) last. Under `--json`, standard error ends with one JSON line 
 `sha256` and `bytes` are the archive's, as written; `release` is the one the backup was taken
 from, which `restore --input` requires the install to run. A run that exits `0` wrote the archive
 whole; one cut short exits `1`. `restore --input FILE|- --identity FILE` takes it back, refused
-(`3`) unless it is exactly one whole backup of the release the install runs.
+(`3`) unless it is exactly one whole backup of the release the install runs. It takes a dump an
+upgrade took (`snapshots/`) too, the database alone, a plain one without `--identity`
+([installer](installer.md)).
 
 ## A secrets file's export mark
 
@@ -689,7 +694,8 @@ never the text; the text it may still read (a script's `grep`) is the plain text
   recipient given or set, `backup export` of a backup the host does not keep; `backup run` while the install awaits its data (made again by `--secrets`, not restored); `restore` of a backup not of the project,
   not taken from the release installed or of a profile leaving rows out, a release confirmed that
   is not the one installed, an identity that is not one, and `restore --input` of an archive
-  that is not exactly one whole backup of the release installed; a required input missing, or a value its
+  that is not exactly one whole backup of the release installed, or of a dump recorded from a later
+  release or another schema baseline; an `upgrade` whose backup recipients do not read; a required input missing, or a value its
   input refuses; ports in use, a front port that is an L4 route's, an L4 route bound to an
   address the host does not have, an existing `tls/`, and `--ports`/`--address` or
   `--http-port`/`--https-port` in the wrong TLS mode; an operator's "no" at a prompt (`aborted`);

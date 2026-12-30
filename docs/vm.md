@@ -35,6 +35,7 @@ sudo <short>-stow install [--channel C] [--set KEY=VALUE]… [--set-file KEY=PAT
           [--new-baseline [--channel C] [--version V [--unordered]] [--set KEY=VALUE] [--set-file KEY=PATH] [--answers FILE]]   # instead: a later release at another schema baseline, its OS written and booted, that boot wiping the data and given the inputs that release adds
 <short>-stow restore OBJECT [--identity FILE|-] [--yes] [--accessible] [--unrecorded]   # load a backup into the database and its volumes (the volumes alone without one)
 <short>-stow restore --input FILE|- --identity FILE [--yes] [--unrecorded]   # the same, of an archive `backup export` or `backup run --output` streamed out (- : standard input, then --yes)
+<short>-stow restore --input FILE [--identity FILE] [--yes] [--unrecorded]   # the database alone, from a dump an upgrade took (snapshots/)
 <short>-stow secrets export --recipient age1…… [-o FILE|-]   # the install's secrets, encrypted
 <short>-stow secrets rotate KEY [--stage | --finish]   # a secret with rotation: true
 <short>-stow secrets rotate KEY [--yes] [--no-input] [--accessible]   # a secret with replace: true, in one pass, confirmed first
@@ -117,7 +118,7 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   OS's release stays as it is, brought up again (no upgrade loop: upgrade to a later release, or
   remove `.stowage-failed/` to try that one again); any other install is upgraded to the
   OS's release as `upgrade` does (its own `<short>-stow` brings its stack up first, then the database
-  is dumped to `snapshots/`, the replaced release is kept in `.stowage-prev/`, and the install
+  is dumped to `snapshots/` ("The dumps an upgrade takes", [installer](installer.md)), the replaced release is kept in `.stowage-prev/`, and the install
   keeps the OS's `<short>-stow`). The install's own `<short>-stow` is run only when it carries the
   release the install runs; otherwise the boot fails, naming it. It waits up to 30 minutes.
   `boot` and `boot-rollback` (the install's own `<short>-stow` going back, or finishing a stopped
@@ -256,6 +257,10 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   volumes half restored, a rollback barrier since or a newer schema the previous release does
   not read) exits 1; with no database service, or when it finishes an upgrade or a rollback a
   reboot stopped (it starts nothing first), the rollback's refusals exit 3 as `rollback`'s.
+  Refused for the schema, it names how to load the upgrade's dump from there: this older OS
+  restores nothing into the newer release, so `sudo <short>-stow upgrade [--channel CHANNEL]
+  --version <v>` first writes the installed release's OS again and reboots into it, then `sudo
+  <short>-stow restore --input …` loads the dump.
   `boot` exits 1 on any refusal it raises, a boot changing the install from its first step (an
   install whose kept `<short>-stow` is not the installer of the release it runs says so, naming
   no way out), and
@@ -273,7 +278,9 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   `/run/initramfs/cos-state/boot_assessment`), and a boot that finds the attempt marked boots the
   fallback entry — the passive system — with `upgrade_failure` on its command line
   (`/run/cos/upgrade_failure`). A boot of the active system with both set is on trial. The gate
-  polls every `poll_s` until `deadline_s` (`shapes.kairos.health_gate`): the boot is healthy when
+  polls every `poll_s` until `deadline_s` (`shapes.kairos.health_gate`), or until
+  `deadline_after_reset_s` in the boot that crosses a schema baseline (`reset-db --new-baseline`),
+  whose database is made afresh: the boot is healthy when
   `<name>.service` did not fail, the install runs the release this OS carries, and it is ready (as
   `health` judges). Healthy, a boot on trial is marked good (both cleared, the partition
   remounted read-write meanwhile); a failure to mark it fails the gate, as the next boot would
@@ -438,12 +445,13 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   still the boot's to check) (409: `<why>\nthe boot into <tag> would refuse this upgrade (it is
   given no input), so its OS is not written`, or `(it is given only the inputs this upgrade
   gives)` when it gives some), rather than by a boot that would fall back. A
-  release another Stowage published, or whose spec this daemon's Stowage does not read, is left to
+  release another Stowage published (another version, or another build of the same one), or whose spec this daemon's Stowage does not read, is left to
   the boot into it, which judges with its own rules and falls back on a refusal; the daemon logs
   why and answers it — the dry run's `unchecked` (printed `not checked here: …`), the job's log
   (`<tag> was published by Stowage <s>, and the host daemon is Stowage <s'>'s: the boot into it
   judges whether it takes the install's values, with its own rules, and on a refusal falls back to
-  the release the install runs`; or `the installer of <tag> carries a spec this Stowage does not
+  the release the install runs`; or `<tag> was published by another build of Stowage <s> than the
+  host daemon's: …`; or `the installer of <tag> carries a spec this Stowage does not
   read (…): …`), its baseline checked all the same. When this Stowage reads that spec, what its own
   rules would refuse follows (`; the host daemon's rules would refuse it: <why>`), so a dry run
   names, say, an added input the upgrade does not give; the boot's rules decide. An installer that cannot be fetched is a 502
@@ -670,7 +678,8 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   refuses (400) a key that is not settable and a value Docker's refuses, then records it in a job
   (`secret`) once the health gate judged the boot, followed the same way. `secrets export` is
   the Docker shape's, the daemon writing the encrypted file it answers (and what the export said,
-  a front CA it could not read, which `<short>-stow` prints on standard error). `secrets export` and
+  a front CA it could not read, which `<short>-stow` prints on standard error); a read of that CA a
+  lifecycle run cut fails the export, as on Docker. `secrets export` and
   `secrets set` refuse (409) an install running another release than the OS's, whose spec
   names the secrets.
 - `exec [--stdin] SERVICE -- COMMAND [ARG…]` runs a command in the service's running container through
@@ -857,7 +866,8 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   wiped: its boot, finding `.stowage-crossed` naming a crossing from its OS's release to the
   install's, refuses (`the install runs <name> <v> (revision <r>), after this OS's <v'>
   (revision <r'>), and keeps no release to go back to (a reset-db --new-baseline crossed to it):
-  `<short>-stow upgrade --version <v>` writes its OS again`), and that `upgrade` checks no
+  `<short>-stow upgrade --version <v>` writes its OS again`; with `--channel CHANNEL`, to fill in,
+  when the install follows no channel, as in the `upgrade` below), and that `upgrade` checks no
   baseline when it writes the release the install runs; to another release it checks the
   baseline of the release the install runs (its own installer's), not the OS's, and across one
   names `sudo <short>-stow upgrade --version <v>` (the install's release back first: `reset-db` resets the OS's
@@ -1127,7 +1137,12 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   .link file <path> names no NIC (neither a MACAddress= nor an OriginalName=): restore <path> as
   the VM's cloud-config writes it: `sudo <short>-stow reboot` writes it again``; `network attach` recorded it and its NIC is there, its link matching the NIC's driver
   as written (`Driver=` as above, matched as udev matches it), ``its NIC (<mac>) is recorded and
-  there, and is named so from the next boot: `sudo <short>-stow reboot```; there, its link not
+  there, and is named so from the next boot: `sudo <short>-stow reboot```, or, a boot since the attach
+  having written that link and not named the NIC, ``its NIC (<mac>) is recorded and there, and a
+  boot since the attach did not name it so (its link: <path>): `udevadm test-builtin net_setup_link
+  /sys/class/net/<its name now>` tells the .link file that names it instead: remove that file, then
+  `sudo <short>-stow reboot```, or `…, but another device holds the name <role>` with its fix as
+  above; there, its link not
   matching it (a physical NIC of a virtual function's driver attached before it was there),
   ``its NIC (<mac>) is recorded and there, but its link matches Driver=<value> (the driver
   recorded: <driver, or none>), not the NIC's (<its drivers, or none udev records>): `sudo
@@ -1649,7 +1664,7 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
 - `upgrade` takes a backup first, in its job, when settings exist (`--skip-backup`: none) with the
   settings' profile — kept on the host with `keep_local` settings, where it stays until pulled;
   a backup that fails is logged and the upgrade goes on (the boot still dumps
-  the database to `snapshots/` before it migrates).
+  the database to `snapshots/` before it migrates, encrypted to the same recipients).
 - Backups kept on the host, and pulled over SSH: a tool that reaches the VM over SSH pulls each
   backup into a store of its own (through its own credentials) and gives one back to restore,
   while the VM holds no credential to any storage.
@@ -1709,12 +1724,17 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
     the dump (or the manifest) last; each 0600, owned by 0:0, timed as its name says, so the same backup always exports the
     same bytes. `tar -t` lists it, and each object extracts and decrypts with `age -d` as a
     destination's does: each object is binary age, not armored (the secrets export is armored).
+  - `restore --input FILE` also loads a dump an upgrade took (`/usr/local/<name>/snapshots/`), the
+    database alone: "The dumps an upgrade takes" in [installer](installer.md). `--input -` reads one
+    as it reads an archive.
   - `restore --input FILE|- --identity FILE` restores such an archive, confirmed as `restore
     OBJECT` is (`--input -`: standard input is the archive, so an identity file and `--yes` are
     required, refused before anything is sent; `restore OBJECT` and `--input` together, or
     neither, or an empty `--input`, are refused). The daemon (`POST /v1/restore/input`, the operator's socket alone:
     the request's JSON on one line, without `object`, which is the archive's — given, refused, 400,
-    `object is the archive's: give none` —, then the archive) checks the request as for `restore
+    `object is the archive's: give none` —, and, for a dump, an optional `name`, its file's base
+    name when it is one an upgrade gives (another is refused, 400), told from the record of the dump
+    of that name, never used as a path; then the archive) checks the request as for `restore
     OBJECT`, refuses it while a job runs before it reads the archive,
     then reads the archive into `/usr/local/<name>/.stowage-restore-input/` (root's alone; one
     such restore at a time, 409 `another restore of an archive given is running`; removed as the

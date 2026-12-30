@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -144,10 +145,38 @@ func takeHanded(path string) (*os.File, func()) {
 	}
 }
 
-// Create opens a lock file read-write, made 0600 when absent: the opener of a lock this process's
-// user alone takes.
+// Create opens a lock file read-write, made 0600 when absent: the opener of a lock the owner of its
+// directory takes, and root. Root gives that owner the file (giveToOwner), so a run through sudo
+// never leaves a lock its next run cannot open. A symbolic link at path is refused.
 func Create(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if geteuid() == 0 {
+		giveToOwner(f, filepath.Dir(path))
+	}
+	return f, nil
+}
+
+// geteuid and fchown are the system's; the tests, which are not root, replace them.
+var (
+	geteuid = os.Geteuid
+	fchown  = unix.Fchown
+)
+
+// giveToOwner gives the lock file f, root's, to the owner of its directory dir, which may be a
+// user's to write in: only an empty regular file of one name, as a lock is, so no other file of
+// root's put in its place is given away. A failure (a filesystem or a namespace that refuses it)
+// costs only that owner's next take, which names the file.
+func giveToOwner(f *os.File, dir string) {
+	var st, d unix.Stat_t
+	if unix.Fstat(int(f.Fd()), &st) != nil || unix.Stat(dir, &d) != nil {
+		return
+	}
+	if d.Uid != st.Uid && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Size == 0 && st.Nlink == 1 {
+		_ = fchown(int(f.Fd()), int(d.Uid), int(d.Gid))
+	}
 }
 
 // Same reports whether f is still the file at path: a lock on a file removed (or replaced) since

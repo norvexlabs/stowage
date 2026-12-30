@@ -21,6 +21,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"filippo.io/age"
 	"time"
 
 	"github.com/norvexlabs/stowage/internal/spec"
@@ -155,7 +157,7 @@ func frontCAEnv(t *testing.T, root []byte) *env {
 	e.docker.answer = func(a string) ([]byte, bool, error) {
 		switch {
 		// The read as root with the read-search capability alone, the write as the front's user.
-		case strings.Contains(a, " run --rm --no-deps -T --user 0 --cap-add DAC_READ_SEARCH --entrypoint sh "+FrontService+" -c "+frontCAReadShell):
+		case strings.Contains(a, " run --rm --no-deps -T --user 0 --cap-add DAC_READ_SEARCH --label "+ReaderLabel+"=") && strings.Contains(a, " --entrypoint sh "+FrontService+" -c "+frontCAReadShell):
 			return root, true, nil
 		case strings.Contains(a, " run --rm --no-deps -T --entrypoint sh "+FrontService+" -c set -e; umask 077; d="+localCADir+";"):
 			return nil, true, nil
@@ -331,6 +333,55 @@ func TestAnExportOfAFrontWithoutACA(t *testing.T) {
 		if err != nil || f.FrontCA != nil || f.Secrets["SESSION_SECRET"] == "" || !strings.Contains(e.log.String(), said) {
 			t.Errorf("%s: %v %+v\n%s", what, err, f, e.log)
 		}
+	}
+}
+
+// An export whose read of the front's CA a lifecycle run cut (its container killed, or the read
+// failing while such a run is under way) fails, on Docker and on the VM, and leaves no file: one
+// without the CA would pass for whole. A read that fails otherwise is a warning.
+func TestAnExportCutByALifecycleRunFails(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		err    error
+		locked bool
+		says   string
+	}{
+		"killed":        {exitCode(137), false, "its container was killed (exit 137)"},
+		"beside a run":  {errors.New("network notes_default not found"), true, "network notes_default not found"},
+		"another error": {errors.New("no such image"), false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := frontCAEnv(t, nil)
+			if err := e.install(func(o *Options) { o.TLS = "internal" }); err != nil {
+				t.Fatal(err)
+			}
+			e.docker.answer = func(a string) ([]byte, bool, error) {
+				return nil, strings.HasSuffix(a, frontCAReadShell), c.err
+			}
+			if c.locked {
+				unlock, err := lockFile(filepath.Join(e.dir, lifecycleLock))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer unlock()
+			}
+			key, _ := age.GenerateX25519Identity()
+			raw, err := e.installer(nil).ExportSecrets([]string{key.Recipient().String()})
+			if c.says == "" {
+				if err != nil || len(raw) == 0 || !strings.Contains(e.log.String(), "warning: the front's local CA: no such image") {
+					t.Fatalf("%v\n%s", err, e.log)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.says) || !strings.Contains(err.Error(), "run this again") || raw != nil {
+				t.Fatalf("%v, %d bytes", err, len(raw))
+			}
+			var answer errOf
+			if code := call(t, daemon(e, &fakeHost{}).Handler(), "POST", "/v1/secrets/export", SecretsExportRequest{Recipients: []string{key.Recipient().String()}}, &answer); code == 200 || !strings.Contains(answer.Error, c.says) {
+				t.Errorf("the VM: %d %+v", code, answer)
+			}
+		})
 	}
 }
 

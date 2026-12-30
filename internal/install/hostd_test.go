@@ -228,7 +228,7 @@ func (f *fakeHost) calls() [][]string {
 func daemon(e *env, host *fakeHost) *Hostd {
 	o := e.installer(vm).O
 	o.OEM = e.t.TempDir()
-	return &Hostd{R: e.r, O: o, Host: host, Unit: time.Millisecond, Run: e.t.TempDir(), State: e.t.TempDir(), Networkd: e.t.TempDir(), RunNetworkd: e.t.TempDir(), Issue: e.t.TempDir(), InstallNet: filepath.Join(e.t.TempDir(), "install-network.yaml"), Systemd: e.t.TempDir(), Stowage: testStowage,
+	return &Hostd{R: e.r, O: o, Host: host, Unit: time.Millisecond, Run: e.t.TempDir(), State: e.t.TempDir(), Networkd: e.t.TempDir(), RunNetworkd: e.t.TempDir(), Issue: e.t.TempDir(), InstallNet: filepath.Join(e.t.TempDir(), "install-network.yaml"), Systemd: e.t.TempDir(), Stowage: testStowage, Exe: e.self,
 		Statfs: roomyDisk}
 }
 

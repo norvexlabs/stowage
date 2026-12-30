@@ -189,9 +189,17 @@ func (in *Installer) frontCA(ctx context.Context, env *EnvFile) (*FrontCA, error
 	}
 	// As root reading alone, whoever holds the volume's files yet (a start not yet past
 	// prepareFront): a file it cannot read is never taken for no CA.
-	out, err := in.O.Docker.Run(ctx, Cmd{Args: append(in.composeBase(), "run", "--rm", "--no-deps", "-T", "--user", "0", "--cap-add", "DAC_READ_SEARCH",
+	out, err := in.O.Docker.Run(ctx, Cmd{Args: append(in.composeBase(), "run", "--rm", "--no-deps", "-T", "--user", "0", "--cap-add", "DAC_READ_SEARCH", "--label", ReaderLabel+"="+readerUntil(time.Hour),
 		"--entrypoint", "sh", FrontService, "-c", frontCAReadShell),
 		Env: env.Environ(in.O.environ())})
+	switch {
+	case err == nil:
+	case readerKilled(err):
+		return nil, fmt.Errorf("the front's local CA: %w", errReaderKilled)
+	case lockHeld(in.path(lifecycleLock)):
+		// A run that takes the stack down fails a read it cuts before the container runs otherwise.
+		return nil, fmt.Errorf("the front's local CA: %w: %w", errReaderCut, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("the front's local CA: %w", err)
 	}
@@ -264,7 +272,7 @@ func (in *Installer) loadFrontCA(ctx context.Context, env *EnvFile) error {
 		}
 		// As the front's user, in its volume once the start's prepareFront gave it to that user: no
 		// link there leads the write elsewhere.
-		if _, err := in.O.Docker.Run(ctx, Cmd{Args: append(in.composeBase(), "run", "--rm", "--no-deps", "-T", "--entrypoint", "sh", FrontService, "-c", frontCAWriteShell(signsWithRoot(raw), false)),
+		if _, err := in.onNetworks(ctx, Cmd{Args: append(in.composeBase(), "run", "--rm", "--no-deps", "-T", "--entrypoint", "sh", FrontService, "-c", frontCAWriteShell(signsWithRoot(raw), false)),
 			Env: env.Environ(in.O.environ()), Stdin: bytes.NewReader(raw)}); err != nil {
 			return fmt.Errorf("the front's local CA, into its volume: %w", err)
 		}
@@ -281,7 +289,7 @@ func (in *Installer) loadFrontCA(ctx context.Context, env *EnvFile) error {
 		return err
 	}
 	if mode, _ := env.Get("STOWAGE_TLS_MODE"); mode == "internal" && in.R.Spec.Front.Declared() {
-		out, err := in.O.Docker.Run(ctx, Cmd{Args: append(in.composeBase(), "run", "--rm", "--no-deps", "-T", "--entrypoint", "sh", FrontService, "-c", frontCAWriteShell(true, true)),
+		out, err := in.onNetworks(ctx, Cmd{Args: append(in.composeBase(), "run", "--rm", "--no-deps", "-T", "--entrypoint", "sh", FrontService, "-c", frontCAWriteShell(true, true)),
 			Env: env.Environ(in.O.environ()), Stdin: bytes.NewReader(raw)})
 		if err != nil {
 			return fmt.Errorf("the front's local CA, into its volume: %w", err)

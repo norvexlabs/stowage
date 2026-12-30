@@ -369,7 +369,7 @@ docker image rm "$REG/notes/notes-os:beta-2.0.0" >/dev/null
 for tar in "$WORK"/preload2/*.tar; do docker load --input "$tar" >/dev/null || fail "docker load of $tar"; done
 "${OPERATOR[@]}" "$WORK/os-2.0.0-ctl" boot --dir "$D" >"$WORK/vm-boot2.log" 2>&1 || { cat "$WORK/vm-boot2.log"; fail "boot on 2.0.0"; }
 running 2.0.0 2
-ls "$D"/snapshots/*.sql.gz >/dev/null 2>&1 || fail "the upgrade took no snapshot"
+ls "$D"/snapshots/*.sql.gz.age >/dev/null 2>&1 || fail "the upgrade took no dump encrypted to the backup recipient"
 cmp -s "$D/notes-stow" "$WORK/os-2.0.0-ctl" || fail "the install does not keep 2.0.0's notes-stow"
 
 step "booting 1.0.0 again (the A/B fallback) goes back to it"

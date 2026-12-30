@@ -93,3 +93,25 @@ func TestMaxAppendedBoundsWhatWriteAppends(t *testing.T) {
 		t.Fatal("a payload past MaxSize was written")
 	}
 }
+
+// The build is the executable's bytes alone: one for two payloads, another for another executable.
+func TestBuildDigestIsTheExecutablesAlone(t *testing.T) {
+	digest := func(exe, content string) string {
+		t.Helper()
+		d, err := BuildDigest(write(t, []byte(exe), Files{content: []byte(content)})) // the payloads differ from their first byte
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	if a := digest("one", "x"); a != digest("one", "yy") || a == digest("two", "x") {
+		t.Error("the payload changes the build, or the executable does not")
+	}
+	bare := filepath.Join(t.TempDir(), "bare")
+	if err := os.WriteFile(bare, []byte("an executable without a payload, long enough"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildDigest(bare); !errors.Is(err, ErrNone) {
+		t.Errorf("no payload: %v", err)
+	}
+}

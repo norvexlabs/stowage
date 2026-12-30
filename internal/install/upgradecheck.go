@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/norvexlabs/stowage/internal/kairos"
+	"github.com/norvexlabs/stowage/internal/payload"
 	"github.com/norvexlabs/stowage/internal/release"
 	"github.com/norvexlabs/stowage/internal/spec"
 	"github.com/norvexlabs/stowage/internal/version"
@@ -141,17 +142,22 @@ func (h *Hostd) checkUpgrade(ctx context.Context, in *Installer, env *EnvFile, m
 		reset := fmt.Sprintf("`%s reset-db --new-baseline%s --version %s%s` wipes it and installs %s", in.vmCtl(), ch, m.ProjectVersion, unorderedFlag(needsUnordered(m, h.runsVersion(env))), m.ProjectVersion)
 		way := reset
 		if running != baselined(in) { // reset-db resets the OS's release: the install's comes back first
-			way = fmt.Sprintf("`%s upgrade --version %s` writes the OS of the release the install runs, then %s", in.vmCtl(), v, reset)
+			args, on := osAgain(env, v)
+			way = fmt.Sprintf("`%s %s`%s writes the OS of the release the install runs, then %s", in.vmCtl(), args, on, reset)
 		}
 		return "", failAs(http.StatusConflict, baselineRefused("stay on this release, or cross to it with its data wiped (reset-db --new-baseline)", m, to, fmt.Sprintf("the install runs %s %s", m.Name, v), from, way+"; its OS is not written"))
+	}
+	// The boot's upgrade refuses backup recipients its dump cannot be encrypted to.
+	if _, err := (&Installer{R: cmp.Or(k.Release, in.R), O: in.O}).dumpRecipients(); err != nil {
+		return "", failAs(http.StatusConflict, err)
 	}
 	return h.valuesCheck(ctx, in, env, m, k, "this upgrade", &vmGiving{run: "the upgrade", cmd: "upgrade" + args, since: stagedInputsSince}, given)
 }
 
 // valuesCheck judges the install's values against target release m, as its installer carries it
 // (k), the way the boot into m takes them (upgradeCheck), given the inputs the run stages for that
-// boot (given) — only when m was published by the Stowage that built this daemon, whose rules are
-// then the boot's. Otherwise, or when this Stowage does not read m's spec, it refuses nothing and
+// boot (given) — only when m was published by the Stowage that built this daemon (its version, and
+// its very build: sameBuild), whose rules are then the boot's. Otherwise, or when this Stowage does not read m's spec, it refuses nothing and
 // answers why, logged: the boot into m judges, with its own rules, and falls back to the release
 // the install runs on a refusal; where it reads m's spec, what this Stowage's rules would refuse is
 // answered with it, so a dry run names it. what names the run a refusal stops ("this upgrade",
@@ -173,6 +179,8 @@ func (h *Hostd) valuesCheck(ctx context.Context, in *Installer, env *EnvFile, m 
 		note = fmt.Sprintf("the installer of %s carries a spec this Stowage does not read (%v)", m.Tag, k.unread)
 	case !sameStowage(m.StowageVersion, h.Stowage):
 		note = fmt.Sprintf("%s was published by Stowage %s, and the host daemon is Stowage %s's", m.Tag, cmp.Or(m.StowageVersion, "of no recorded version"), cmp.Or(h.Stowage, "of no recorded version"))
+	case !h.sameBuild(k):
+		note = fmt.Sprintf("%s was published by another build of Stowage %s than the host daemon's", m.Tag, m.StowageVersion)
 	}
 	if note != "" {
 		note += ": the boot into it judges whether it takes the install's values, with its own rules, and on a refusal falls back to the release the install runs"
@@ -202,6 +210,21 @@ func sameStowage(a, b string) bool {
 	return err == nil && c == 0
 }
 
+// sameBuild reports whether k's installer is the build of the one this daemon runs from: two
+// builds of one version (unreleased ones of one CHANGELOG entry) may judge by other rules. One
+// that cannot be read is not the same: the boot then judges.
+func (h *Hostd) sameBuild(k *keptRelease) bool {
+	exe := h.Exe
+	if exe == "" {
+		var err error
+		if exe, err = os.Executable(); err != nil {
+			return false
+		}
+	}
+	own, err := payload.BuildDigest(exe)
+	return err == nil && k.build == own
+}
+
 // targetRelease is release m as its installer carries it, fetched as `upgrade --version` fetches
 // it — by the digest of m, whose signature target checked, and carrying m — and read from its
 // payload, never run: Release nil when this Stowage does not read its spec, whose schema baseline
@@ -220,6 +243,9 @@ func (h *Hostd) targetRelease(ctx context.Context, in *Installer, env *EnvFile, 
 	defer os.RemoveAll(filepath.Dir(exe))
 	k, err := keptOf(files)
 	if err != nil {
+		return nil, fail(http.StatusBadGateway, "the installer of %s: %v", m.Tag, err)
+	}
+	if k.build, err = payload.BuildDigest(exe); err != nil {
 		return nil, fail(http.StatusBadGateway, "the installer of %s: %v", m.Tag, err)
 	}
 	return k, nil

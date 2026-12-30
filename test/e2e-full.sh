@@ -16,12 +16,14 @@
 # naming `--set`, `provision --set ADMIN_API_KEY=` mints and registers another, the next run keeps
 # it → its record lost, `provision --set ADMIN_API_KEY=<key>` gives the key the hook never returned
 # (the spec declares it in hooks.provision.returns) and no other is minted → re-runs turn the api route's forward auth on and off, narrow the ingest route's allowlist,
-# set an advanced input and give it back to its default → `secrets rotate` takes the internal
+# set an advanced input and give it back to its default → an api that declines its overlap while
+# the old one serves is replaced stop-first → `secrets rotate` takes the internal
 # secret through its three passes, each value accepted while it must be → `secrets rotate` replaces
 # the session secret (replace: true) in one pass, once --yes confirms it (the database's password refused) → `secrets set` records a
 # chosen login password, its hash made again → ship .2 (a migration) → upgrade --version → the data kept → rollback is allowed (the
-# previous api reads the newer schema, by its label) → ship .3 (a migration that is a rollback
-# barrier) → upgrade → rollback is refused, naming the barrier and the snapshot.
+# previous api reads the newer schema, by its label) → ship .3, whose api ends as it starts: the
+# upgrade fails quoting its last lines, the old api serves on, and rollback goes back → ship .4 (a
+# migration that is a rollback barrier) → upgrade → rollback is refused, naming the barrier and the snapshot.
 set -euo pipefail
 
 # The amd64 image of the example's postgres: the one e2e-docker mirrors.
@@ -58,7 +60,29 @@ start_zot
 
 step "project, ship this month's first release"
 new_full
-V1=$CALVER.1 V2=$CALVER.2 V3=$CALVER.3
+V1=$CALVER.1 V2=$CALVER.2 V3=$CALVER.3 V4=$CALVER.4
+# This run's api declines an overlap (update_decline_status) at LOG_LEVEL=e2e-decline while another
+# api answers by the service's name: the old container beside it, none once it was replaced
+# stop-first. The input is the suite's switch: no release is shipped for it.
+python3 - "$P/server/atlas-server" <<'PY' || fail "the api that declines"
+import sys
+path = sys.argv[1]
+s = open(path).read()
+old = '    if role == "api":\n'
+assert s.count(old) == 1, old
+s = s.replace(old, old + '''        if os.environ.get("LOG_LEVEL") == "e2e-decline":
+            own = {a[4][0] for a in socket.getaddrinfo(socket.gethostname(), None)}
+            for a in socket.getaddrinfo("api", 9090, socket.AF_INET, socket.SOCK_STREAM):
+                if a[4][0] not in own:
+                    try:
+                        socket.create_connection(a[4], 2).close()
+                    except OSError:
+                        continue
+                    log("e2e: another api serves: declining")
+                    sys.exit(75)
+''')
+open(path, "w").write(s)
+PY
 "${S[@]}" ship --channel stable 2>"$WORK/ship-$V1.log" || { cat "$WORK/ship-$V1.log"; fail "ship $V1"; }
 grep -q 'not in the current month' "$WORK/ship-$V1.log" && fail "this month's release is out of its month"
 
@@ -309,6 +333,23 @@ rerun --set LOG_LEVEL=
 [[ $(log_level) == info ]] && ! grep -q '^LOG_LEVEL=' "$D/.env" || fail "the advanced input did not go back to its default"
 atlas_running "$V1" 1
 
+step "an api that declines the overlap (exit 75, under its restart policy) is removed and replaced stop-first; the next change overlaps"
+# api_ids: the api's containers, running or not.
+api_ids() { docker ps -aq --no-trunc --filter "label=com.docker.compose.project=$(project)" --filter label=com.docker.compose.service=api; }
+before=$(api_ids)
+rerun --set LOG_LEVEL=e2e-decline
+grep -qF "services.api.update: its new container declined the overlap (exit status 75, update_decline_status), so this start replaces it stop-first" "$WORK/rerun.log" ||
+	{ cat "$WORK/rerun.log"; fail "the start does not say the api declined the overlap"; }
+! grep -qF "SIGUSR2 sent to the old one" "$WORK/rerun.log" || { cat "$WORK/rerun.log"; fail "the old api was told to go though the new one declined"; }
+after=$(api_ids)
+[[ -n $before && $after =~ ^[0-9a-f]{64}$ && $after != "$before" && $(log_level) == e2e-decline ]] ||
+	fail "after the decline the api's containers are '$after' (before: '$before'), its LOG_LEVEL $(log_level): want one new container"
+atlas_running "$V1" 1
+rerun --set LOG_LEVEL=
+grep -qF 'services.api: the new container is healthy, the old one stopped' "$WORK/rerun.log" || { cat "$WORK/rerun.log"; fail "the change after a decline did not overlap"; }
+[[ $(api_ids) =~ ^[0-9a-f]{64}$ && $(log_level) == info ]] || fail "the api did not go back to its default LOG_LEVEL in one container"
+atlas_running "$V1" 1
+
 step "secrets rotate INTERNAL_SERVICE_SECRET: --stage, the swap, --finish"
 secret() { sed -n "s/^$1='\(.*\)'\$/\1/p" "$D/.env"; }
 event() { expect_code 201 --max-time 10 -X POST -H 'Content-Type: application/json' -d '{"kind": "rotation"}' "$@"; }
@@ -397,20 +438,58 @@ grep -q "the database is at 2; $V1 reads past the newer migrations" "$WORK/back1
 atlas_running "$V1" 2
 kept "$V1"
 
-step "ship $V3 (a rollback barrier), upgrade, rollback is refused"
-full_release 3 003_events_partitioned.sql "-- rollback barrier: events moved to a partitioned table
+step "ship $V3, whose api ends as it starts: the upgrade fails quoting its last lines from Docker's log, the old api serves on; rollback"
+cp "$P/server/atlas-server" "$WORK/atlas-server.good" && cp "$P/deploy/compose.yaml" "$WORK/compose.good" || fail "keep the example's files"
+# It prints a secret of the install too, which the quoted lines must not show; without a restart
+# policy its end is the container's.
+python3 - "$P/server/atlas-server" "$P/deploy/compose.yaml" <<'PY' || fail "the api that ends"
+import sys
+server, compose = sys.argv[1:]
+s = open(server).read()
+old = '    if role == "api":\n'
+assert s.count(old) == 1, old
+s = s.replace(old, old + '''        log("e2e: the session secret is " + os.environ["SESSION_SECRET"])
+        log("e2e: this release never serves")
+        sys.exit(3)
+''')
+open(server, "w").write(s)
+c = open(compose).read()
+head, api = c.split("\n  api:\n")
+api, rest = api.split("\n  ingest:\n")
+assert api.count("    restart: unless-stopped\n") == 1, api
+api = api.replace("    restart: unless-stopped\n", '    restart: "no"\n')
+open(compose, "w").write(head + "\n  api:\n" + api + "\n  ingest:\n" + rest)
+PY
+full_release 3 003_never_run.sql "-- 003: this release's api never migrates
+SELECT 1;"
+before=$(api_ids)
+if "${CTL[@]}" upgrade --version "$V3" --dir "$D" --no-input >"$WORK/up3-fail.log" 2>&1; then cat "$WORK/up3-fail.log"; fail "an upgrade whose api ends as it starts passed"; fi
+grep -qE "services\.api: its new container did not become healthy beside the old one, which serves on: its new container /$(project)-api-[0-9]+ is exited \(exit code 3\); its last lines \(docker logs --tail 20\), the container removed:" "$WORK/up3-fail.log" &&
+	grep -qxF '  | e2e: the session secret is <redacted>' "$WORK/up3-fail.log" && grep -qxF '  | e2e: this release never serves' "$WORK/up3-fail.log" ||
+	{ cat "$WORK/up3-fail.log"; fail "the failure does not quote the new api's last lines, its secret hidden"; }
+! grep -qF -- "$(secret SESSION_SECRET)" "$WORK/up3-fail.log" || fail "the failure shows the session secret"
+[[ -n $before && $(api_ids) == "$before" ]] || fail "after the failed overlap the api's containers are '$(api_ids)', not the old one alone ('$before')"
+atlas_running "$V1" 2
+"${CTL[@]}" rollback --dir "$D" >"$WORK/back2.log" 2>&1 || { cat "$WORK/back2.log"; fail "rollback of the failed upgrade"; }
+atlas_running "$V1" 2
+kept "$V1"
+[[ $(status events) == "$EV" ]] || fail "the failed upgrade lost data"
+cp "$WORK/atlas-server.good" "$P/server/atlas-server" && cp "$WORK/compose.good" "$P/deploy/compose.yaml" && rm "$P/migrations/003_never_run.sql" || fail "the example's files back"
+
+step "ship $V4 (a rollback barrier), upgrade, rollback is refused"
+full_release 4 003_events_partitioned.sql "-- rollback barrier: events moved to a partitioned table
 ALTER TABLE events RENAME TO events_legacy;
 CREATE TABLE events (id bigserial, received timestamptz NOT NULL DEFAULT now(), body jsonb NOT NULL, source text) PARTITION BY RANGE (received);
 CREATE TABLE events_all PARTITION OF events DEFAULT;
 INSERT INTO events (received, body, source) SELECT received, body, source FROM events_legacy;
 DROP TABLE events_legacy;"
-"${CTL[@]}" upgrade --version "$V3" --dir "$D" --no-input >"$WORK/up3.log" 2>&1 || { cat "$WORK/up3.log"; fail "upgrade to $V3"; }
-atlas_running "$V3" 3
+"${CTL[@]}" upgrade --version "$V4" --dir "$D" --no-input >"$WORK/up4.log" 2>&1 || { cat "$WORK/up4.log"; fail "upgrade to $V4"; }
+atlas_running "$V4" 3
 [[ $(status events) == "$EV" ]] || fail "the barrier migration lost the events"
-if "${CTL[@]}" rollback --dir "$D" >"$WORK/back3.log" 2>&1; then fail "rollback crossed a barrier"; fi
-grep -q 'rollback barrier: events moved to a partitioned table' "$WORK/back3.log" && grep -q 'snapshots/' "$WORK/back3.log" ||
-	{ cat "$WORK/back3.log"; fail "the refusal does not name the barrier and the snapshot"; }
-atlas_running "$V3" 3
-kept "$V3"
+if "${CTL[@]}" rollback --dir "$D" >"$WORK/back4.log" 2>&1; then fail "rollback crossed a barrier"; fi
+grep -q 'rollback barrier: events moved to a partitioned table' "$WORK/back4.log" && grep -q 'snapshots/' "$WORK/back4.log" ||
+	{ cat "$WORK/back4.log"; fail "the refusal does not name the barrier and the snapshot"; }
+atlas_running "$V4" 3
+kept "$V4"
 
 printf '\nPASS\n'

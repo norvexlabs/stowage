@@ -321,17 +321,25 @@ makes or changes a service it depends on (`depends_on`, theirs included) or find
 (running, healthy when it has a healthcheck, or, for one every service of the service's
 `depends_on` chain that depends on it waits for with `condition: service_completed_successfully`,
 exited 0): the new container would
-otherwise start against it, and when the stack's networks differ from those the last start that
-came up ran, or no such start recorded them (their digest, `.stowage-networks` in the install's
-directory: read and removed as each start begins — one that cannot be removed, a non-empty
+otherwise start against it, and when a network the service joins, or one a service it depends on
+joins (`depends_on`, theirs included), differs from the one the last start that came up ran
+(`this start makes or changes the network <network>, which it or a service it depends on joins`; a
+change to any other network leaves the overlap), or no such start recorded them (the digest of each
+of the stack's networks, `.stowage-networks` in the install's directory: read and removed as each start begins — one that cannot be removed, a non-empty
 directory in its place say, fails the start there, before it changes anything, naming it to
 remove — put back when the start fails before it moved a network (before the stack's own start, or a
 teardown for a changed MTU or IPv6), and
-written again only by a start that comes up with a start-first service, so a start that fails
-after that leaves none; a record that cannot be read counts as none):
-Compose makes a changed network again under every container on it. The start fails when the engine's containers cannot be listed or read (`listing the engine's
-containers: …`, `reading the engine's container <id>: …`, or `reading the engine's containers:
-"<line>"` for one that does not parse; one removed meanwhile is skipped). A
+written again only by a start that comes up, so a start that fails
+after that leaves none; a start that finds a change, or none recorded, also removes the containers
+reading the stack, see "The stack taken down" in [installer](installer.md); a record that cannot be read, or that an earlier Stowage wrote as one
+digest of them all, counts as none, so the first start after that upgrade replaces its changed
+start-first services stop-first):
+Compose makes a changed network again under every container on it. The containers are read once for
+all the start-first services, and again after each overlap. The start fails when they cannot be
+listed or read (`listing the engine's containers: …`, `reading the stack's containers: …`,
+`reading the engine's containers: …`, with the engine's error or the line that does not parse; one
+removed meanwhile is skipped), or when Compose gives no digest of a service's configuration
+(`its configuration's digest: docker compose config --hash gives none`). A
 service the start leaves as it is logs nothing. Start-first services are replaced the ones they depend on first. On
 Kubernetes the chart's Deployment strategy is the equivalent: a `RollingUpdate` with
 `maxUnavailable: 0` (one replica's default rounds to it) starts the new pod before the old one

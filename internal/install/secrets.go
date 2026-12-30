@@ -100,8 +100,14 @@ func (in *Installer) exportSecrets(ctx context.Context, env *EnvFile) (*SecretsF
 			f.Provision[k], _ = p.Get(k)
 		}
 	}
-	// The secrets go out whatever the front's state: a recovery needs them most.
-	if f.FrontCA, err = in.frontCA(ctx, env); err != nil {
+	// The secrets go out whatever the front's state: a recovery needs them most. But not when a
+	// lifecycle run cut the read: the same export, run again, carries the CA, and one without it
+	// would take the place of a whole one.
+	f.FrontCA, err = in.frontCA(ctx, env)
+	if errors.Is(err, errReaderKilled) || errors.Is(err, errReaderCut) {
+		return nil, fmt.Errorf("nothing exported: %w", err)
+	}
+	if err != nil {
 		in.O.logf("warning: %v: the export carries no front CA, and a machine made again from it issues from a new root", err)
 	}
 	return f, nil

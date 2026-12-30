@@ -102,7 +102,7 @@ over SSH from your machine takes its host key with `--known-hosts-line`.
     "format": 2,
     "platform": "truenas",
     "stowage_version": "0.61.0",
-    "capabilities": ["ssh-allow", "stack-ipv6", "vsphere-power"],
+    "capabilities": ["backup-open", "ssh-allow", "stack-ipv6", "upgrade-metered", "vsphere-power"],
     "user_data": "#cloud-config\n…",
     "host_keys": [{ "type": "ecdsa-sha2-nistp384", "public_key": "ecdsa-sha2-nistp384 AAAA…", "known_hosts_line": "vm-seed-host-key ecdsa-sha2-nistp384 AAAA…", "fingerprint": "SHA256:…" }],
     "host_key_private": "-----BEGIN OPENSSH PRIVATE KEY-----\n…",

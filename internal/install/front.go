@@ -641,7 +641,7 @@ func frontCompose(f spec.Front, l4 []spec.L4Route, get func(string) string, mode
 	// IPv6 on the default network, which the front is on: Docker forwards the published ports
 	// over IPv6 to the front itself (its own unique local subnet, NAT), rather than through its
 	// userland proxy, which shows every IPv6 client as the bridge's IPv4 gateway.
-	// The label records the choice (ipv6Network): without it, IPv6 is off, and the project's own
+	// The label records the choice (remakeNetworks): without it, IPv6 is off, and the project's own
 	// definition of its default network (an external one included) is left alone.
 	if ipv6 {
 		doc["networks"] = map[string]any{"default": map[string]any{"enable_ipv6": true, "labels": map[string]string{IPv6Label: "true"}}}

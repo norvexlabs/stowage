@@ -32,8 +32,9 @@ type engineState struct {
 	hash       map[string]string
 	upErr      error
 	answer     func(a string) ([]byte, bool, error) // answers a call first, when it does
-	// joins are the engine's running containers as the join check reads them
-	// (id|name|network|pid|ipc|volumes_from).
+	// joins are the engine's other containers as the join check reads them
+	// (id|name|network|pid|ipc|volumes_from|links); one of id gone was removed since it was listed,
+	// one of id busy does not read.
 	joins []string
 	// news are new1's states as an `up` without --wait leaves it, one more each time it is read
 	// (the last stays).
@@ -67,30 +68,51 @@ func (e *engineState) docker(cfg string) *fakeDocker {
 				ids = append(ids, id)
 			}
 			return []byte(strings.Join(ids, "\n")), true, nil
-		case strings.Contains(a, " config --hash "):
-			return []byte(last + " " + e.hash[last] + "\n"), true, nil
-		case strings.HasPrefix(a, "image inspect --format {{.Id}} "):
-			return []byte("sha256:img\n"), true, nil
-		case a == "ps --all --quiet --no-trunc":
-			var ids []string
-			for _, j := range e.joins {
-				id, _, _ := strings.Cut(j, "|")
-				ids = append(ids, id)
+		case strings.HasSuffix(a, " config --hash *"):
+			var out string
+			for _, name := range slices.Sorted(maps.Keys(e.hash)) {
+				out += name + " " + e.hash[name] + "\n"
 			}
-			return []byte(strings.Join(ids, "\n")), true, nil
+			return []byte(out), true, nil
+		case strings.HasPrefix(a, "image inspect --format {{.Id}} "):
+			return []byte(strings.Repeat("sha256:img\n", len(args)-4)), true, nil
+		case strings.HasPrefix(a, "ps --all --no-trunc --format {{.ID}}|"):
+			var out string
+			listed := map[string]bool{}
+			for _, name := range slices.Sorted(maps.Keys(e.containers)) {
+				for _, c := range e.containers[name] {
+					id, _, _ := strings.Cut(c, "|")
+					listed[id] = true
+					out += id + "|" + name + "\n"
+				}
+			}
+			for _, j := range e.joins {
+				if id, _, _ := strings.Cut(j, "|"); !listed[id] {
+					out += id + "|\n"
+				}
+			}
+			return []byte(out), true, nil
 		case strings.HasPrefix(a, "inspect --type container --format ") && strings.Contains(a, "HostConfig.NetworkMode"):
-			var out []string
+			var out, failed []string
 			for _, j := range e.joins {
 				id, _, _ := strings.Cut(j, "|")
-				if slices.Contains(args, id) {
-					if strings.HasPrefix(j, "gone|") {
-						return nil, true, errors.New("Error: No such object: gone")
-					}
-					if strings.HasPrefix(j, "busy|") {
-						return nil, true, errors.New("Cannot connect to the Docker daemon")
-					}
+				switch {
+				case !slices.Contains(args, id):
+				case id == "gone":
+					failed = append(failed, "Error: No such object: gone")
+				case id == "busy":
+					failed = append(failed, "Cannot connect to the Docker daemon")
+				default:
 					out = append(out, j)
 				}
+			}
+			for _, id := range args {
+				if c, ok := byID[id]; ok && !slices.ContainsFunc(e.joins, func(j string) bool { return strings.HasPrefix(j, id+"|") }) {
+					out = append(out, strings.Join(strings.SplitN(c, "|", 3)[:2], "|")+"|p_default||||")
+				}
+			}
+			if len(failed) > 0 { // what it found, and an error a line, as docker inspect does
+				return []byte(strings.Join(out, "\n") + "\n"), true, errors.New(strings.Join(failed, "\n"))
 			}
 			return []byte(strings.Join(out, "\n") + "\n"), true, nil
 		case strings.HasPrefix(a, "inspect --type container --format "):
@@ -123,6 +145,67 @@ func (e *engineState) docker(cfg string) *fakeDocker {
 	return f
 }
 
+// modelOf is the stack `docker compose config` renders: project p, base with over's keys laid over
+// it, every service on the default network unless it says otherwise.
+func modelOf(t *testing.T, base, over string) *composeModel {
+	t.Helper()
+	read := func(s string) map[string]any {
+		var v map[string]any
+		if err := json.Unmarshal([]byte(s), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	var lay func(a, b map[string]any)
+	lay = func(a, b map[string]any) {
+		for k, v := range b {
+			av, aok := a[k].(map[string]any)
+			if bv, ok := v.(map[string]any); ok && aok {
+				lay(av, bv)
+			} else {
+				a[k] = v
+			}
+		}
+	}
+	doc := map[string]any{"name": "p", "services": map[string]any{}, "networks": map[string]any{"default": map[string]any{"name": "p_default"}}}
+	lay(doc, read(base))
+	lay(doc, read(over))
+	for _, v := range doc["services"].(map[string]any) {
+		svc := v.(map[string]any)
+		if svc["network_mode"] == nil && svc["networks"] == nil {
+			svc["networks"] = map[string]any{"default": nil}
+		}
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m composeModel
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return &m
+}
+
+// cameUpWith records the networks of m as a start of in that came up did, and takes the record.
+func (in *Installer) cameUpWith(t *testing.T, m *composeModel) {
+	t.Helper()
+	run, err := in.runStack(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(run.networks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(in.path(NetworksFile), append(raw, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.takeNetworks(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // engine is the calls an overlap made of the engine, but its reads.
 func (f *fakeDocker) engine() []string {
 	var out []string
@@ -148,18 +231,12 @@ func TestAStartFirstServiceOverlaps(t *testing.T) {
 	t.Parallel()
 	const model = `{"services": {"api": {"image": "reg/api:2", "depends_on": {"db": {}}, "volumes": [{"type": "volume", "source": "data"}]},
 		"db": {"image": "reg/db:1", "depends_on": {"init": {"condition": "service_completed_successfully"}}}, "init": {"image": "reg/init:1"}}, "volumes": {"data": {"name": "p_data"}}}`
-	var m composeModel
-	if err := json.Unmarshal([]byte(model), &m); err != nil {
-		t.Fatal(err)
-	}
 	const cfg = `{"services": {"api": {}}}`
 	const oldAPI = "old1|/p-old1|running|0|healthy|h1|sha256:img|p_data,"
 	deps := func() map[string][]string {
 		return map[string][]string{"api": {oldAPI}, "db": {"db1|/p-db1|running|0||d1|sha256:img|"}, "init": {"init1|/p-init1|exited|0||i1|sha256:img|"}}
 	}
 	hashes := map[string]string{"api": "h2", "db": "d1", "init": "i1"}
-	// The last start ran the networks of a configuration without any.
-	none := sha256.Sum256([]byte("null"))
 	var environ []string
 	unjudged := false
 	run := func(e *engineState, cfg string, fresh ...string) (*fakeDocker, string, error) {
@@ -170,13 +247,8 @@ func TestAStartFirstServiceOverlaps(t *testing.T) {
 		var log bytes.Buffer
 		f := e.docker(cfg)
 		in := &Installer{R: r, O: Options{Dir: t.TempDir(), Docker: f, Log: &log}, unjudged: unjudged}
-		if err := os.WriteFile(in.path(NetworksFile), []byte(hex.EncodeToString(none[:])+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := in.takeNetworks(); err != nil {
-			t.Fatal(err)
-		}
-		err := in.startFirst(context.Background(), environ, &m, fresh)
+		in.cameUpWith(t, modelOf(t, model, "{}"))
+		err := in.startFirst(context.Background(), environ, modelOf(t, model, cfg), fresh)
 		return f, log.String(), err
 	}
 	up := "up --detach --no-deps --no-recreate --pull never --scale api=2 api"
@@ -291,7 +363,7 @@ func TestAStartFirstServiceOverlaps(t *testing.T) {
 		{cfg, "", with("init", "init1|/p-init1|running|0||i1|sha256:img|"), "this start makes or changes its dependency init, or finds it not serving"},
 		{cfg, "", with("db", "db1|/p-db1|exited|0||d1|sha256:img|"), "this start makes or changes its dependency db, or finds it not serving"},
 		{cfg, "", with("db", "db1|/p-db1|running|0|starting|d1|sha256:img|"), "this start makes or changes its dependency db, or finds it not serving"},
-		{`{"services": {"api": {}}, "networks": {"default": {"driver_opts": {"com.docker.network.driver.mtu": "1400"}}}}`, "", deps(), "this start changes the stack's networks"},
+		{`{"services": {"api": {}}, "networks": {"default": {"driver_opts": {"com.docker.network.driver.mtu": "1400"}}}}`, "", deps(), "this start makes or changes the network default, which it or a service it depends on joins"},
 	} {
 		f, log, err := run(&engineState{containers: c.containers, hash: hashes}, c.cfg, c.fresh)
 		if err != nil || len(f.engine()) != 0 || !strings.Contains(log, "services.api.update: "+c.why+", so this start replaces it stop-first") {
@@ -330,7 +402,7 @@ func TestAStartFirstServiceOverlaps(t *testing.T) {
 	short := func(a string) ([]byte, bool, error) {
 		return []byte("old1|running\n"), strings.HasPrefix(a, "inspect "), nil
 	}
-	if _, _, err := run(&engineState{containers: deps(), hash: hashes, answer: short}, cfg); err == nil || !strings.Contains(err.Error(), `services.api: reading its containers: "old1|running\n"`) {
+	if _, _, err := run(&engineState{containers: deps(), hash: hashes, answer: short}, cfg); err == nil || !strings.Contains(err.Error(), `reading its containers: "old1|running\n"`) {
 		t.Errorf("a container it cannot read: %v", err)
 	}
 	// Start-first services are overlapped dependencies first: auth, which api depends on, then api.
@@ -360,11 +432,6 @@ func TestAnUpdateSignalTellsTheOldContainerToGo(t *testing.T) {
 	overlapPoll = time.Millisecond
 	t.Cleanup(func() { overlapPoll = 500 * time.Millisecond })
 	const model = `{"services": {"api": {"image": "reg/api:2"}}}`
-	var m composeModel
-	if err := json.Unmarshal([]byte(model), &m); err != nil {
-		t.Fatal(err)
-	}
-	none := sha256.Sum256([]byte("null"))
 	run := func(news ...string) (*fakeDocker, string, error) {
 		r := testRelease(t, "1.0.0")
 		r.Spec.Services = map[string]spec.Service{"api": {Update: spec.UpdateStartFirst, UpdateSignal: "SIGUSR2"}}
@@ -372,13 +439,9 @@ func TestAnUpdateSignalTellsTheOldContainerToGo(t *testing.T) {
 		e := &engineState{containers: map[string][]string{"api": {"old1|/p-old1|running|0|healthy|h1|sha256:img|"}}, hash: map[string]string{"api": "h2"}, news: news}
 		f := e.docker(`{"services": {"api": {}}}`)
 		in := &Installer{R: r, O: Options{Dir: t.TempDir(), Docker: f, Log: &log}}
-		if err := os.WriteFile(in.path(NetworksFile), []byte(hex.EncodeToString(none[:])+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := in.takeNetworks(); err != nil {
-			t.Fatal(err)
-		}
-		err := in.startFirst(context.Background(), nil, &m, nil)
+		m := modelOf(t, model, "{}")
+		in.cameUpWith(t, m)
+		err := in.startFirst(context.Background(), nil, m, nil)
 		return f, log.String(), err
 	}
 	const (
@@ -411,11 +474,7 @@ func TestAnUpdateSignalTellsTheOldContainerToGo(t *testing.T) {
 // running healthy and new1 taking the states news; answer answers a call first, when it does.
 func overlapRun(t *testing.T, svc spec.Service, answer func(a string) ([]byte, bool, error), news ...string) (*fakeDocker, string, error) {
 	t.Helper()
-	var m composeModel
-	if err := json.Unmarshal([]byte(`{"name": "p", "services": {"api": {"image": "reg/api:2"}}}`), &m); err != nil {
-		t.Fatal(err)
-	}
-	none := sha256.Sum256([]byte("null"))
+	m := modelOf(t, `{"services": {"api": {"image": "reg/api:2"}}}`, "{}")
 	r := testRelease(t, "1.0.0")
 	svc.Update = spec.UpdateStartFirst
 	r.Spec.Services = map[string]spec.Service{"api": svc}
@@ -423,16 +482,11 @@ func overlapRun(t *testing.T, svc spec.Service, answer func(a string) ([]byte, b
 	e := &engineState{containers: map[string][]string{"api": {"old1|/p-old1|running|0|healthy|h1|sha256:img|"}}, hash: map[string]string{"api": "h2"}, news: news, answer: answer}
 	f := e.docker(`{"services": {"api": {}}}`)
 	in := &Installer{R: r, O: Options{Dir: t.TempDir(), Docker: f, Log: &log}}
-	if err := os.WriteFile(in.path(NetworksFile), []byte(hex.EncodeToString(none[:])+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := in.takeNetworks(); err != nil {
-		t.Fatal(err)
-	}
+	in.cameUpWith(t, m)
 	// A wait the change under test leaves unbounded ends the test, not the suite.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err := in.startFirst(ctx, nil, &m, nil)
+	err := in.startFirst(ctx, nil, m, nil)
 	return f, log.String(), err
 }
 
@@ -739,10 +793,6 @@ func TestTheUpdateSocketIsAVolume(t *testing.T) {
 // the start.
 func TestTheNetworksRecord(t *testing.T) {
 	t.Parallel()
-	var m composeModel
-	if err := json.Unmarshal([]byte(`{"services": {"api": {"image": "reg/api:2"}}}`), &m); err != nil {
-		t.Fatal(err)
-	}
 	r := testRelease(t, "1.0.0")
 	r.Spec.Services = map[string]spec.Service{"api": {Update: spec.UpdateStartFirst}}
 	dir := t.TempDir()
@@ -758,19 +808,21 @@ func TestTheNetworksRecord(t *testing.T) {
 		if _, err := os.Stat(record); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("takeNetworks left the record: %v", err)
 		}
-		if err := in.startFirst(context.Background(), nil, &m, nil); err != nil {
+		if err := in.startFirst(context.Background(), nil, modelOf(t, `{"services": {"api": {"image": "reg/api:2"}}}`, cfg), nil); err != nil {
 			in.keepNetworks()
 			return f, log.String(), err
 		}
 		return f, log.String(), in.recordNetworks()
 	}
-	const cfg = `{"services": {"api": {}}, "networks": {"default": {}}}`
+	const cfg = `{"services": {"api": {}}, "networks": {"default": {"driver": "bridge", "internal": true}}}`
 	for _, c := range []struct {
 		name, seed, why string
 		dir             bool
 	}{
 		{"none", "", "no start that came up recorded the stack's networks", false},
-		{"another start's", "other\n", "this start changes the stack's networks", false},
+		{"another start's", `{"default": "other"}` + "\n", "this start makes or changes the network default, which it or a service it depends on joins", false},
+		{"one without it", "{}\n", "this start makes or changes the network default, which it or a service it depends on joins", false},
+		{"an earlier Stowage's, one digest", strings.Repeat("12", 32) + "\n", "the record of the stack's networks is not in this release's form", false},
 		{"unreadable", "", "the record of the stack's networks cannot be read", true},
 	} {
 		if c.seed != "" {
@@ -794,7 +846,7 @@ func TestTheNetworksRecord(t *testing.T) {
 	if _, _, err := start(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if f, _, err := start(`{"networks":{"default":{}},"services":{"api":{}}}`); err != nil || !slices.Equal(f.engine(), []string{"up --detach --no-deps --no-recreate --pull never --scale api=2 api", "stop old1", "rm old1"}) {
+	if f, _, err := start(`{"networks":{"default":{"internal":true,"driver":"bridge"}},"services":{"api":{}}}`); err != nil || !slices.Equal(f.engine(), []string{"up --detach --no-deps --no-recreate --pull never --scale api=2 api", "stop old1", "rm old1"}) {
 		t.Fatalf("its own record: %v, ran %q", err, f.engine())
 	}
 	// A record it cannot remove fails the start, naming it.
@@ -809,13 +861,13 @@ func TestTheNetworksRecord(t *testing.T) {
 	}
 }
 
-// up records the networks once the stack came up, and not when it did not; a start without a
-// start-first service removes the record.
+// up records the networks once the stack came up, and not when it did not, a start
+// without a start-first service too.
 func TestUpRecordsTheNetworksOnceUp(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.r.Spec.Services = map[string]spec.Service{"web": {Update: spec.UpdateStartFirst}}
-	e.docker.model = `{"services": {"web": {"image": "reg/web:1"}}, "networks": {"default": {}}}`
+	e.docker.model = `{"name": "notes", "services": {"web": {"image": "reg/web:1"}}, "networks": {"default": {}}}`
 	e.docker.upErr = errors.New("unhealthy")
 	if err := e.install(nil); err == nil {
 		t.Fatal("the start came up")
@@ -828,8 +880,9 @@ func TestUpRecordsTheNetworksOnceUp(t *testing.T) {
 	if err := e.install(nil); err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256([]byte(`{"default":{}}`))
-	if b, err := os.ReadFile(record); err != nil || string(b) != hex.EncodeToString(sum[:])+"\n" {
+	sum := sha256.Sum256([]byte(`{"name":"notes_default"}`)) // its definition as Compose runs it
+	kept := `{"default":"` + hex.EncodeToString(sum[:]) + `"}` + "\n"
+	if b, err := os.ReadFile(record); err != nil || string(b) != kept {
 		t.Fatalf("record %q %v", b, err)
 	}
 	// Through up: the record read as the start begins lets the overlap run; an overlap that fails
@@ -850,7 +903,7 @@ func TestUpRecordsTheNetworksOnceUp(t *testing.T) {
 	if ran, err := overlapped(errors.New("unhealthy")); !ran || err == nil {
 		t.Fatalf("an overlap that fails: ran %v, %v", ran, err)
 	}
-	if b, err := os.ReadFile(record); err != nil || string(b) != hex.EncodeToString(sum[:])+"\n" {
+	if b, err := os.ReadFile(record); err != nil || string(b) != kept {
 		t.Fatalf("an overlap that failed dropped the record: %q %v", b, err)
 	}
 	if ran, err := overlapped(nil); !ran || err != nil {
@@ -864,7 +917,7 @@ func TestUpRecordsTheNetworksOnceUp(t *testing.T) {
 		t.Fatal("the start came up without its model")
 	}
 	e.docker.answer = nil
-	if b, err := os.ReadFile(record); err != nil || string(b) != hex.EncodeToString(sum[:])+"\n" {
+	if b, err := os.ReadFile(record); err != nil || string(b) != kept {
 		t.Fatalf("an early failure dropped the record: %q %v", b, err)
 	}
 	// A start whose stack does not come up leaves none: takeNetworks removed it.
@@ -883,8 +936,11 @@ func TestUpRecordsTheNetworksOnceUp(t *testing.T) {
 	if err := e.install(nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(record); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a start without a start-first service kept the record: %v", err)
+	if b, err := os.ReadFile(record); err != nil || string(b) != kept {
+		t.Fatalf("a start without a start-first service: record %q %v", b, err)
+	}
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(record, "x"), 0o755); err != nil {
 		t.Fatal(err)
@@ -894,58 +950,58 @@ func TestUpRecordsTheNetworksOnceUp(t *testing.T) {
 	}
 }
 
-// A teardown that makes the stack's networks again (a changed MTU, IPv6 turned on or off) marks
-// the start as having moved them: a failure after it leaves no record.
-func TestTeardownsMoveTheNetworks(t *testing.T) {
+// One listing of the stack's networks judges their IPv6 and their MTU: either stops the stack once,
+// and marks the start as having moved them (a failure after it leaves no record), a teardown that
+// fails too; a network the stack does not make, or an MTU that does not read, is no reason to.
+func TestTheStacksNetworksAreJudgedOnce(t *testing.T) {
 	t.Parallel()
-	f := &fakeDocker{answer: func(a string) ([]byte, bool, error) {
-		switch {
-		case strings.HasPrefix(a, "network ls --quiet "):
-			return []byte("n1\n"), true, nil
-		case strings.HasPrefix(a, "network inspect "):
-			return []byte("default 1500\n"), true, nil
-		case strings.HasPrefix(a, "network ls --filter "):
-			return []byte("n1 \n"), true, nil
+	const all = "n1|p_default|default|\nn2|p_outside|outside|\nn3|p_back|back|true\n"
+	for _, c := range []struct {
+		name, listed, options string
+		ipv6                  bool
+		mtu                   int
+		calls                 []string // the first words of each, in order
+		log                   string
+		down                  error
+	}{
+		{"none made", "", "", true, 1450, []string{"network ls"}, "", nil},
+		{"both hold", all, "default 1450\nback 1450\n", false, 1450, []string{"network ls", "network inspect"}, "", nil},
+		{"no option is 1500", all, "default \nback 1500\n", false, 1500, []string{"network ls", "network inspect"}, "", nil},
+		{"another MTU", all, "default 1450\nback 1500\n", false, 1450, []string{"network ls", "network inspect", "down"}, "the host's MTU is 1450, network back was made with 1500: the stack stops, and its networks are made again", nil},
+		{"IPv6 on", all, "default 1450\n", true, 1450, []string{"network ls", "network inspect", "down"}, "IPv6 turned on: the stack stops, and its network is made again", nil},
+		{"IPv6 on and another MTU", all, "default 9000\n", true, 1450, []string{"network ls", "network inspect", "down"}, "IPv6 turned on", nil},
+		{"IPv6 off", "n1|p_default|default|true\n", "", false, 0, []string{"network ls", "down"}, "IPv6 turned off", nil},
+		{"an MTU that does not read", all, "default 9000\n", false, 0, []string{"network ls"}, "", nil},
+		{"renamed since, the old one stays", "n1|p_old|default|true\nn3|p_was|back|\n", "", false, 1450, []string{"network ls"}, "", nil},
+		{"another network alone", "n2|p_outside|outside|\nn3|p_gone|gone|\n", "", true, 1450, []string{"network ls"}, "", nil},
+		{"a teardown that fails", all, "default 9000\nback 1450\n", false, 1450, []string{"network ls", "network inspect", "down"}, "", errors.New("down refused")},
+		{"an IPv6 teardown that fails", all, "", true, 0, []string{"network ls", "down"}, "", errors.New("down refused")},
+	} {
+		var calls []string
+		f := &fakeDocker{answer: func(a string) ([]byte, bool, error) {
+			switch {
+			case strings.HasPrefix(a, "network ls --filter label=com.docker.compose.project=p --format "):
+				calls = append(calls, "network ls")
+				return []byte(c.listed), true, nil
+			case strings.HasPrefix(a, "network inspect "):
+				calls = append(calls, "network inspect")
+				if strings.Contains(a, " n2") {
+					t.Errorf("%s: a network the stack does not make is inspected", c.name)
+				}
+				return []byte(c.options), true, nil
+			case strings.HasSuffix(a, " down --remove-orphans"):
+				calls = append(calls, "down")
+				return nil, true, c.down
+			}
+			return nil, false, nil
+		}}
+		var log bytes.Buffer
+		in := &Installer{R: testRelease(t, "1.0.0"), O: Options{Dir: t.TempDir(), Docker: f, Log: &log}}
+		m := &composeModel{Networks: map[string]composeNetwork{"default": {Name: "p_default"}, "back": {Name: "p_back"}, "outside": {Name: "p_outside", External: true}}}
+		err := in.remakeNetworks(context.Background(), []string{"COMPOSE_PROJECT_NAME=p"}, m, c.ipv6, c.mtu)
+		if !errors.Is(err, c.down) || !slices.Equal(calls, c.calls) || in.networksMoved != slices.Contains(c.calls, "down") || !strings.Contains(log.String(), c.log) || c.log == "" && c.down == nil && log.Len() > 0 {
+			t.Errorf("%s: %v, ran %q, moved %v, logged %s", c.name, err, calls, in.networksMoved, &log)
 		}
-		return nil, false, nil
-	}}
-	in := &Installer{R: testRelease(t, "1.0.0"), O: Options{Dir: t.TempDir(), Docker: f, Log: &bytes.Buffer{}}}
-	m := &composeModel{Networks: map[string]composeNetwork{"default": {}}}
-	if err := in.networkMTU(context.Background(), []string{"COMPOSE_PROJECT_NAME=p"}, m, 1450); err != nil || !in.networksMoved {
-		t.Fatalf("an MTU teardown: %v, moved %v", err, in.networksMoved)
-	}
-	// No teardown when the MTU holds, and a teardown that fails has moved them all the same.
-	in.networksMoved = false
-	if err := in.networkMTU(context.Background(), []string{"COMPOSE_PROJECT_NAME=p"}, m, 1500); err != nil || in.networksMoved {
-		t.Fatalf("an MTU that holds: %v, moved %v", err, in.networksMoved)
-	}
-	answer := f.answer
-	f.answer = func(a string) ([]byte, bool, error) {
-		if strings.HasSuffix(a, " down --remove-orphans") {
-			return nil, true, errors.New("down refused")
-		}
-		return answer(a)
-	}
-	if err := in.networkMTU(context.Background(), []string{"COMPOSE_PROJECT_NAME=p"}, m, 1450); err == nil || !in.networksMoved {
-		t.Fatalf("a teardown that fails: %v, moved %v", err, in.networksMoved)
-	}
-	f.answer = answer
-	in.networksMoved = false
-	env := NewEnvFile()
-	env.Set("COMPOSE_PROJECT_NAME", "p")
-	env.Set(IPv6Var, "true")
-	if err := in.ipv6Network(context.Background(), env); err != nil || !in.networksMoved {
-		t.Fatalf("an IPv6 teardown: %v, moved %v", err, in.networksMoved)
-	}
-	in.networksMoved = false
-	f.answer = func(a string) ([]byte, bool, error) {
-		if strings.HasSuffix(a, " down --remove-orphans") {
-			return nil, true, errors.New("down refused")
-		}
-		return answer(a)
-	}
-	if err := in.ipv6Network(context.Background(), env); err == nil || !in.networksMoved {
-		t.Fatalf("an IPv6 teardown that fails: %v, moved %v", err, in.networksMoved)
 	}
 }
 
@@ -1014,20 +1070,20 @@ func TestAContainerJoiningTheOldOneIsTheEngines(t *testing.T) {
 	} {
 		e := &engineState{joins: c.joins}
 		in := &Installer{R: testRelease(t, "1.0.0"), O: Options{Dir: t.TempDir(), Docker: e.docker("{}")}}
-		if got, err := in.joinedContainer(context.Background(), old); err != nil || got != c.want {
+		if got, err := (&engineRead{in: in, m: &composeModel{Name: "p"}}).joinedContainer(context.Background(), old); err != nil || got != c.want {
 			t.Errorf("%q: %q %v, want %q", c.joins, got, err, c.want)
 		}
 	}
 	// One the engine cannot read for another reason fails the start, as does a line that does not
 	// read: the check is never skipped.
-	busy := &engineState{joins: []string{"busy|/b||||||", "s1|/side|bridge||||"}}
+	busy := &engineState{joins: []string{"gone|/g|||||", "busy|/b||||||", "s1|/side|bridge||||"}}
 	in0 := &Installer{R: testRelease(t, "1.0.0"), O: Options{Dir: t.TempDir(), Docker: busy.docker("{}")}}
-	if _, err := in0.joinedContainer(context.Background(), old); err == nil || !strings.Contains(err.Error(), "reading the engine's container busy") {
+	if _, err := (&engineRead{in: in0, m: &composeModel{Name: "p"}}).joinedContainer(context.Background(), old); err == nil || !strings.Contains(err.Error(), "reading the engine's containers: Cannot connect to the Docker daemon") {
 		t.Errorf("an engine error: %v", err)
 	}
 	e := &engineState{joins: []string{"s1|/side"}}
 	in := &Installer{R: testRelease(t, "1.0.0"), O: Options{Dir: t.TempDir(), Docker: e.docker("{}")}}
-	if _, err := in.joinedContainer(context.Background(), old); err == nil || !strings.Contains(err.Error(), "reading the engine's containers") {
+	if _, err := (&engineRead{in: in, m: &composeModel{Name: "p"}}).joinedContainer(context.Background(), old); err == nil || !strings.Contains(err.Error(), "reading the engine's containers") {
 		t.Errorf("a container that does not read: %v", err)
 	}
 }

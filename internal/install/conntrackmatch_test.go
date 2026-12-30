@@ -15,7 +15,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/norvexlabs/stowage/internal/spec"
 )
@@ -536,6 +538,66 @@ func TestAMergedRangeCountsOnlyForWhatChanged(t *testing.T) {
 	for port, want := range map[uint16]bool{1200: false, 1501: true, 1800: false, 2000: true, 2001: false} {
 		if got := m(entry("192.0.2.1", "198.51.100.1", 40000, port)); got != want {
 			t.Errorf("port %d: %v, want %v", port, got, want)
+		}
+	}
+}
+
+// Two calls on one set at once: each ends the flows of its own elements, and answers their number,
+// never the other's; the second lists the set once the first ended its flows.
+func TestTwoCallsOnASetEndTheirOwnFlows(t *testing.T) {
+	t.Parallel()
+	flows := []ctEntry{entry("192.0.2.1", "198.51.100.1", 40000, 443), entry("192.0.2.2", "198.51.100.1", 40001, 443)}
+	r := testRelease(t, "1.0.0")
+	r.Nftables = map[string][]byte{"ingest": []byte(ingestTable)}
+	r.Spec.Services = map[string]spec.Service{"ingest": {FlushConntrack: true}}
+	host := &setHost{types: map[string][]string{"probes": {"ipv4_addr"}}, elems: map[string]map[string]bool{"probes": {}}}
+	first, second := make(chan struct{}), make(chan struct{})
+	var begun atomic.Bool
+	h := &Hostd{R: r, O: Options{Dir: t.TempDir(), Host: host, Log: io.Discard,
+		DeleteConntrack: func(match func(ctEntry) bool) (int, error) {
+			n := 0
+			for _, f := range flows {
+				if match(f) {
+					n++
+				}
+			}
+			return n, nil
+		}}}
+	api := asCaller(h, "")
+	post := func(addr string) SetElementsDone {
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/nftables/ingest/sets/probes", strings.NewReader(`{"add": ["`+addr+`"]}`)))
+		var done SetElementsDone
+		if err := json.Unmarshal(w.Body.Bytes(), &done); err != nil || w.Code != http.StatusOK {
+			t.Errorf("%d %s", w.Code, w.Body)
+		}
+		return done
+	}
+	// The first call, its element added, waits for the second to have had its chance to add its own.
+	host.changed = func() {
+		if begun.Swap(true) {
+			return
+		}
+		close(first)
+		host.mu.Unlock()
+		select {
+		case <-second:
+		case <-time.After(50 * time.Millisecond):
+		}
+		host.mu.Lock()
+	}
+	var other SetElementsDone
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		<-first
+		other = post("192.0.2.2")
+		close(second)
+	})
+	mine := post("192.0.2.1")
+	wg.Wait()
+	for _, d := range []SetElementsDone{mine, other} {
+		if d.FlowsEnded == nil || *d.FlowsEnded != 1 {
+			t.Errorf("%+v", d)
 		}
 	}
 }

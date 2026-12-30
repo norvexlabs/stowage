@@ -449,7 +449,7 @@ pushed artifact.
   (`<repo>:sha256-<hex>`), so a promotion re-tags it and its disks instead of rebuilding a
   multi-gigabyte image. It is kept on its node's inputs **and** the digests of the images it
   preloads (an image rebuilt with the same inputs is another image); each disk is kept on the
-  bundle's digest, its format, the disk recipe and its layer's compression, so a format added
+  bundle's digest, its format, the disk recipe and its layer's form (its compression, the annotations it carries), so a format added
   makes that disk alone. A disk's layer is its file compressed with zstd, every format alike (a
   raw or fixed VHD disk is mostly unallocated space: −66 %; the others −1 to −3 %), annotated
   with the file's own digest: a reader decompresses it as a stream into the file and checks that
@@ -1116,9 +1116,19 @@ versions; each row's probe was run on 2026-12-03.
    payload's release manifest alone, never its spec: the installer of a release a newer Stowage
    built carries a spec this installer's strict decode would refuse, and only it reads its spec.
    Every check (order by the recorded scheme, same routes and TLS mode, added inputs only) and
-   every pull come first; then `pg_dump` into `snapshots/`, the schema version read, the running
+   every pull come first; then `pg_dump` into `snapshots/` (encrypted to the backup recipients when
+   the install has some, recorded by digest), the schema version read, the running
    release (compose files, `.env`, `<short>-stow`, a state record) kept in `.stowage-prev/`, `.env`
-   extended and rewritten, `up --wait`, provision. `rollback` is run by the installer the install
+   extended and rewritten, `up --wait`, provision. The older dumps are pruned once `.stowage-prev/`
+   names the new one, never before: an upgrade stopped at any step leaves the dump the kept
+   release's state names. An upgrade is not blocked for want of recipients — a plain dump on the
+   data's own host is better than none — but recipients set and unreadable refuse it: a plain dump
+   in their place would be silent. `restore --input` loads a dump under the trust of a backup's
+   archive: the digest the install recorded, else the operator's word (`--unrecorded`). Unlike an
+   archive it may come from an earlier release than the installed one — an upgrade's dump always
+   does —, as it carries no volume and the start migrates it. It ends no wait for more than it
+   holds: an install made again by `--secrets` whose backup has volumes, or a front with ACME
+   certificates, refuses it until that backup is restored, or `provision` ends the wait without one. `rollback` is run by the installer the install
    keeps: the schema-compat provider decides on proof only (a barrier since the recorded version,
    or a previous release that does not read a newer schema; `schema.reads_newer` runs in the
    previous release's image), then the previous files come back, only the release's own
@@ -1463,13 +1473,13 @@ Stowage calls a project's programs: the two never share a reader.
 | 13 | Network / SSH | owner: host | owner: cluster | `<short>-stow network` set / confirm / revert / reset, an addressing change undone unless confirmed in its window (also at a daemon restart or a reboot inside it) **C**; SSH key-only, the admin group **C** |
 | 14 | TLS | Caddy acme / dns / byo / internal / none, auto-renew, certs survive reset-db **C** | owner: ingress + cert-manager **C** | same front as Docker **C** |
 | 15 | Backup | pre-upgrade snapshot **C**; scheduled backup (systemd timer), `backup config/run/list/status/verify` **C** | owner: managed PG / CNPG **C** | timer, pg_dump → age → rclone, retention, `backup config/run/list/status/verify` **C** |
-| 16 | Restore | `restore OBJECT`, `restore --input`, as the VM's **C** | owner: managed PG PITR | `restore OBJECT`: a host daemon job, the backup streamed from the destination (or the host), decrypted with the key given on stdin, `pg_restore` in one transaction, the services but the database stopped; `restore --input`: an archive streamed out, given back over SSH **C** |
+| 16 | Restore | `restore OBJECT`, `restore --input` (an archive, or an upgrade's dump: the database alone), as the VM's **C** | owner: managed PG PITR | `restore OBJECT`: a host daemon job, the backup streamed from the destination (or the host), decrypted with the key given on stdin, `pg_restore` in one transaction, the services but the database stopped; `restore --input`: an archive streamed out, given back over SSH **C** |
 | 17 | Check for update | `updates` from manifests **C** | same **C** | `<short>-stow updates` from manifests **C** |
 | 18 | Read changelog | project + Platform sections current → target **C** | same | same, from the manifest |
 | 19 | Upgrade pre-flight | mandatory snapshot **C**; yanked / `min_upgrade_from` / barrier warning **C** | same checks **C** | pre-upgrade backup **C**; same checks **C** |
 | 20 | Upgrade | compose file moves with images, new `.env` keys merged, `up --wait` **C** | `--atomic`, gated by readiness **C** | kairos-agent stages passive slot while serving; reboot now or later; the inputs the release adds, given to `upgrade`, judged by the daemon and staged root-only for the boot's upgrade, the only run that can take them before it changes the install, which removes them **C** |
 | 21 | Health gate / auto-rollback | failure → prints the rollback command **C** | helm `--atomic` reverts **C** | health gate: deadline, all-healthy, diagnostics, grub fallback, loop guard; kept at a rollback barrier **C** |
-| 22 | Manual rollback | barrier + reads-newer check, else points to the snapshot **C** | `helm rollback` after the barrier + reads-newer check in a pod (`shapes.kubernetes.schema`) **C** | `<short>-stow rollback`, rollback-check refuses only on proof **C** |
+| 22 | Manual rollback | barrier + reads-newer check, else prints the command that loads the upgrade's dump **C** | `helm rollback` after the barrier + reads-newer check in a pod (`shapes.kubernetes.schema`) **C** | `<short>-stow rollback`, rollback-check refuses only on proof **C** |
 | 23 | Reset data | `reset-db`: stack down, the `data.reset` volumes deleted (`keep_on_reset` kept), provisioned as first installed **C** | `k8s reset-db`: uninstall, the release's claims deleted, installed again with its values and Secrets **C** | `reset-db`, a host daemon job, the Docker shape's, no reboot **C** |
 | 24 | Rotate secrets | `secrets rotate KEY` for `rotation: true`, three passes (`--stage` → `KEY_NEXT` accepted; swap → `KEY_PREVIOUS` accepted; `--finish`), the stack up again at each; `replace: true` in one pass, confirmed first (nothing of the old value kept: the publisher's word that nothing the data keeps is made with it; lint refuses it on what the database's service reads) **C** | `k8s secrets rotate`: the same three passes on the Secret, each workload's rollout restarted and awaited **C**; the one pass not yet **X** | the Docker shape's verb, a host daemon job on the operator's socket alone **C** |
 | 24b | Set a secret | `secrets set KEY` for `settable: true` (opt-in: a database password or an encryption key changed in `.env` alone breaks the data made with it), the value on standard input, the stack up again **C** | not yet **X** | the Docker shape's verb, a host daemon job on the operator's socket alone **C** |
@@ -3078,8 +3088,12 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   new container against the old world. The front tries an unreachable upstream again for 5 s on
   every route, not only a start-first one's: a restart of any service then costs a wait, and a
   down upstream answers 502 after 5 s instead of at once. Compose makes a network whose
-  configuration changed again under every container on it, so an overlap runs only on the networks
-  the last start that came up ran: their digest is recorded (`.stowage-networks`), read and
+  configuration changed again under every container on it, so an overlap runs only on networks
+  the last start that came up ran: the digest of each is recorded (`.stowage-networks`), and the
+  overlap compares the ones its service joins and the ones the services it depends on join, theirs
+  included, as `up --no-deps` starts none of these yet still makes their networks again. Each is
+  taken of the model with the installer's own compose file merged in, not of a second rendering.
+  The record is read and
   removed as a start begins, before it changes anything (one it cannot remove fails it there),
   put back only when the start fails before it may have moved a network (the overlaps make none;
   the stack's own start and a teardown for a changed MTU or IPv6 can), so a start that fails later
@@ -3087,7 +3101,12 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   for availability alone: a stale one (the engine's networks moved by a run that never reached the
   start, a power loss between writing the stack and starting it) lets an overlap's `up` make the
   diverged network again, stopping what is on it until the stack's start brings it back or the
-  start fails, never losing data, so the engine's networks are not compared with it. Kubernetes has it as a
+  start fails, never losing data, so the engine's networks are not compared with it. What the
+  overlaps read of the engine is read once for them all: the digests and the images, which no
+  overlap changes, then one listing of the containers. An overlap ends that listing, as it replaces
+  a container and waits as long as its app takes to be healthy, while a dependency may fail or a
+  container may join another's: the next service takes a new one. A container gone since the listing
+  is left out and the rest read again; any other error fails the start. Kubernetes has it as a
   Deployment's strategy, which the chart sets.
 - **A service down is told, not recovered** — Stowage sets no restart policy of its own: the
   compose file's `restart` is the project's choice, as a restart alone does not recover every
@@ -3161,7 +3180,18 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
 - **Docker's verbs reach the stack through the install's own compose files**: `ps`, `logs`,
   `restart`/`stop`/`start`, `exec` and `uninstall` run `docker compose` with the files a start
   uses, so an operator never needs the project name or labels. The verbs that change the stack
-  take the lifecycle lock. `uninstall` keeps the data unless asked — the volumes and the
+  take the lifecycle lock. `schema`, a health check and `secrets export` only read, hold no lock and
+  never make a lifecycle run wait: their containers carry a label with the time their run is over
+  by, so what a killed one leaves is found by the engine alone, with no file or lock to agree with,
+  and a run that takes the stack down (`uninstall`, `reset-db`, networks made again) removes them
+  all, then checks that the networks are gone, as Compose leaves a network in use and exits 0
+  (one that has to go is an error, any other a warning: `reset-db` needs no new network, a start
+  only the ones it makes again, and an operator's proxy on one is common; `uninstall` needs all
+  the stack makes gone, as nothing of the install is left to remove one later). Volumes are deleted
+  only after that check, never in the same `down`, which would delete them and then fail. So
+  does a start whose networks' record differs or is absent, before Compose makes one again: it
+  would stop the stack, then fail on the reader. The record is thus every start's, start-first or not.
+  `uninstall` keeps the data unless asked — the volumes and the
   directory together, as a database's volume is useless without the secrets `.env` holds — and
   prints how to bring it back or delete it, as `k8s uninstall` does.
 - **`KEY_ACCEPTED` is derived, never chosen**: written from `KEY_NEXT` and `KEY_PREVIOUS` by

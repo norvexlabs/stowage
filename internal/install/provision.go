@@ -403,11 +403,21 @@ func goneRefusal(dir string, err error) error {
 var lockedRefusal error = Refused{Reason: "a provision, upgrade, rollback or reset-db is already running for this install: wait for it to finish", Fix: "wait for the run under way to finish, then run again", cause: errLocked}
 
 // leftovers refuses a run while a provision or schema container an earlier run left is there:
-// its fixed name would fail the run's own.
+// its fixed name would fail the run's own. One created and never started (a run cut off while
+// Docker was still creating it) is removed: the lifecycle lock, held here, says no run is about to
+// start it, and `docker rm` without --force removes none that runs. A reader, which takes no lock,
+// runs under a name of its own: what a killed one left goes (sweepReaders).
 func (in *Installer) leftovers(ctx context.Context, env *EnvFile) error {
+	in.sweepReaders(ctx, env)
 	for _, svc := range []string{ProvisionService, SchemaService, KitService} {
 		name := containerName(env, svc)
-		if _, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"container", "inspect", "--format", "{{.State.Status}}", name}}); err == nil {
+		if out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"container", "inspect", "--format", "{{.State.Status}}", name}}); err == nil {
+			if strings.TrimSpace(string(out)) == "created" {
+				if _, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"rm", name}}); containerGone(err) {
+					in.O.logf("removed the container %s, which an earlier run created and never started", name)
+					continue
+				}
+			}
 			return refuse("docker rm --force "+name+", then run again", "the container %s of an earlier run is still there: once it is not running anything you need, `docker rm --force %s`, then run again", name, name)
 		}
 	}

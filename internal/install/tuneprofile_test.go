@@ -139,9 +139,9 @@ func TestTheStacksNetworksTakeTheHostsMTU(t *testing.T) {
 	answer := e.docker.answer
 	e.docker.answer = func(a string) ([]byte, bool, error) {
 		switch {
-		case strings.HasPrefix(a, "network ls --quiet --filter label=com.docker.compose.project="):
-			return []byte(map[bool]string{true: "", false: "n1\nn2\n"}[made == ""]), true, nil
-		case strings.HasPrefix(a, "network inspect --format") && strings.HasSuffix(a, " n1 n2"):
+		case strings.HasPrefix(a, "network ls --filter label=com.docker.compose.project=") && strings.Contains(a, "com.docker.compose.network"):
+			return []byte(map[bool]string{true: "", false: "n1|notes_default|default|\nn2|outside|outside|\n"}[made == ""]), true, nil
+		case strings.HasPrefix(a, "network inspect --format") && strings.HasSuffix(a, " n1"): // n2 is not the installer's
 			return []byte(made), true, nil
 		}
 		return answer(a)
@@ -173,10 +173,9 @@ func TestTheStacksNetworksTakeTheHostsMTU(t *testing.T) {
 		made string
 		down int
 	}{
-		{"default 1450\noutside \n", 0}, // made by the daemon's own default MTU: the same
+		{"default 1450\n", 0}, // made by the daemon's own default MTU: the same
 		{"default \n", 1},
 		{"default 9001\n", 2},
-		{"outside 9001\n", 2}, // not the installer's
 	} {
 		made = c.made
 		start()

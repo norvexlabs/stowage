@@ -277,7 +277,7 @@ type Installer struct {
 	// setsWarned is the release this run warned of the sets only the VM's app socket feeds
 	// (warnSocketFed).
 	setsWarned *Release
-	// networks is the digest of the stack's networks this start runs (NetworksFile), once read;
+	// networks is the digests of the stack's networks this start runs (NetworksFile), once read;
 	// prevNetworks the last start's that came up, as takeNetworks read it (prevNetworksErr when it
 	// could not); networksMoved is set once this start may have changed the engine's networks.
 	networks, prevNetworks string
@@ -1827,9 +1827,6 @@ func (in *Installer) up(ctx context.Context, env *EnvFile) (err error) {
 	if err := in.heldNetworks(ctx, m, env); err != nil {
 		return err
 	}
-	if err := in.ipv6Network(ctx, env); err != nil {
-		return err
-	}
 	off, err := in.profilesOff(ctx, env)
 	if err != nil {
 		return err
@@ -1951,7 +1948,7 @@ func (in *Installer) up(ctx context.Context, env *EnvFile) (err error) {
 		made := volumeServices(m, names, missing)
 		if !early && len(made) > 0 {
 			args := append(append(in.composeBase(), "up", "--no-start", "--pull", "never"), made...)
-			if _, err := in.O.Docker.Run(ctx, Cmd{Args: args, Env: environ, Stream: in.O.Log}); err != nil {
+			if _, err := in.onNetworks(ctx, Cmd{Args: args, Env: environ, Stream: in.O.Log}); err != nil {
 				return err
 			}
 		}
@@ -1988,7 +1985,7 @@ func (in *Installer) up(ctx context.Context, env *EnvFile) (err error) {
 		if held {
 			upArgs = append(upArgs, "--scale", FrontService+"=0")
 		}
-		if _, err := in.O.Docker.Run(ctx, Cmd{Args: upArgs, Env: environ, Stream: w}); err != nil {
+		if _, err := in.onNetworks(ctx, Cmd{Args: upArgs, Env: environ, Stream: w}); err != nil {
 			if !judged {
 				return err // no wait refused it: settle judges only a wait's refusal
 			}
@@ -2160,31 +2157,6 @@ func settled(list []Service) (starting []string, why string) {
 		}
 	}
 	return starting, ""
-}
-
-// ipv6Network stops the stack when IPv6 was turned on or off (--ipv6) since its default network
-// was made, as its label records: a Compose that does not make a changed network again would
-// keep it, so `up` makes it again. Volumes are kept.
-func (in *Installer) ipv6Network(ctx context.Context, env *EnvFile) error {
-	get := func(k string) string { v, _ := env.Get(k); return v }
-	want := get(IPv6Var) == "true"
-	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"network", "ls", "--filter", "label=com.docker.compose.project=" + get("COMPOSE_PROJECT_NAME"), "--filter", "label=com.docker.compose.network=default", "--format", "{{.ID}} {{.Label \"" + IPv6Label + "\"}}"}})
-	if err != nil {
-		return fmt.Errorf("listing the stack's network: %w", err)
-	}
-	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
-	id, made, _ := strings.Cut(line, " ")
-	// No label is IPv6 off: a network the project or the daemon gave IPv6 by itself keeps it.
-	if id == "" || (strings.TrimSpace(made) == "true") == want {
-		return nil
-	}
-	in.O.logf("IPv6 turned %s: the stack stops, and its network is made again", map[bool]string{true: "on", false: "off"}[want])
-	// Orphans too: a container left on the network would keep it.
-	in.networksMoved = true
-	if _, err := in.Compose(ctx, env, in.O.Log, "down", "--remove-orphans"); err != nil {
-		return fmt.Errorf("stopping the stack to make its network again: %w", err)
-	}
-	return nil
 }
 
 // ProfilesVar is compose's own variable naming the profiles it starts.

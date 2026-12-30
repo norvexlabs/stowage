@@ -1,6 +1,7 @@
 package install
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -814,11 +816,12 @@ func restoreCommand(c *hostClient, name string, noInstall func() error, stderr i
 			case f.Changed("input") == (len(args) == 1):
 				return Refused{Reason: "restore OBJECT, or restore --input FILE|-: one of them"}
 			case input == "-" && (!f.Changed("identity") || identity == "-"):
-				return Refused{Reason: "--input - reads the archive from standard input: give the identity as a file, --identity FILE"}
+				return Refused{Reason: "--input - reads the archive from standard input: give the identity as a file, --identity FILE (a plain dump, which needs none, is given as a file: --input FILE)"}
 			case input == "-" && !yes:
 				return Refused{Reason: "--input - reads the archive from standard input, which leaves nothing to confirm on: --yes restores without asking"}
 			}
 			var archive io.Reader
+			form := formArchive
 			if input != "" {
 				if input == "-" {
 					archive = cmd.InOrStdin()
@@ -828,7 +831,8 @@ func restoreCommand(c *hostClient, name string, noInstall func() error, stderr i
 						return fmt.Errorf("--input: %w", err)
 					}
 					defer a.Close()
-					archive = a
+					br := bufio.NewReader(a)
+					form, archive = formOf(br), br
 				}
 			}
 			var st Status
@@ -838,9 +842,12 @@ func restoreCommand(c *hostClient, name string, noInstall func() error, stderr i
 			if st.Installed == nil {
 				return noInstall()
 			}
-			key, err := readFileOrStdin(identity, cmd.InOrStdin())
-			if err != nil {
-				return fmt.Errorf("--identity: %w", err)
+			var key []byte
+			if form != formDump || f.Changed("identity") { // a plain dump needs none
+				var err error
+				if key, err = readFileOrStdin(identity, cmd.InOrStdin()); err != nil {
+					return fmt.Errorf("--identity: %w", err)
+				}
 			}
 			if !yes {
 				t := terminal(accessible)
@@ -855,6 +862,9 @@ func restoreCommand(c *hostClient, name string, noInstall func() error, stderr i
 					what += ", taken " + at.Format("2006-01-02 15:04") + " UTC"
 				}
 				title := fmt.Sprintf("Replace %s %s's data with %s?", name, st.Installed, what)
+				if form != formArchive {
+					title = fmt.Sprintf("Replace %s %s's database with the dump %s? It holds the database alone: the volumes stay as they are.", name, st.Installed, what)
+				}
 				if unrecorded {
 					title += " " + unrecordedConfirm
 				}
@@ -879,7 +889,11 @@ func restoreCommand(c *hostClient, name string, noInstall func() error, stderr i
 				return c.follow(ctx, stderr, started)
 			}
 			// The request on one line, then the archive as it is read.
-			line, err := json.Marshal(req)
+			inReq := RestoreInputRequest{RestoreRequest: req}
+			if base := filepath.Base(input); form != formArchive && dumpName(base) {
+				inReq.Name = base
+			}
+			line, err := json.Marshal(inReq)
 			if err != nil {
 				return err
 			}
@@ -894,18 +908,18 @@ func restoreCommand(c *hostClient, name string, noInstall func() error, stderr i
 			return c.follow(ctx, stderr, started)
 		},
 	}
-	restore.Flags().StringVar(&input, "input", "", "restore the backup of this archive (backup export, backup run --output), a file or - for standard input (then --identity FILE and --yes)")
-	restore.Flags().StringVar(&identity, "identity", "-", "the age identity file that decrypts the backup; - for standard input")
+	restore.Flags().StringVar(&input, "input", "", "restore the backup of this archive (backup export, backup run --output), or the database alone from a dump an upgrade took (snapshots/), a file or - for standard input (then --identity FILE and --yes)")
+	restore.Flags().StringVar(&identity, "identity", "-", "the age identity file that decrypts the backup; - for standard input (a plain dump needs none)")
 	restore.Flags().BoolVarP(&yes, "yes", "y", false, "restore without asking")
 	restore.Flags().BoolVar(&accessible, "accessible", false, "confirm with a plain line prompt")
-	restore.Flags().BoolVar(&unrecorded, "unrecorded", false, "load a backup nothing proves, unchecked: this install recorded no digest of it, and it has no seal made under this install's backup key (one taken by an install whose `secrets export` this one was not made from). A dump's statements run with the rights of the database's migrate role, and a volume's archive replaces the volume's files as they are, owners and modes included. Give it only for a backup you made. A backup that differs from its record or its seal is refused whatever this says.")
+	restore.Flags().BoolVar(&unrecorded, "unrecorded", false, "load a backup nothing proves, unchecked: this install recorded no digest of it, and it has no seal made under this install's backup key (one taken by an install whose `secrets export` this one was not made from). A dump's statements run with the rights of the database's migrate role (an upgrade's dump may run psql's own commands too, in the database's container), and a volume's archive replaces the volume's files as they are, owners and modes included. Give it only for a backup you made. A backup that differs from its record or its seal is refused whatever this says, and so is a dump under the name an upgrade recorded it by; one altered and renamed cannot be told from one never recorded.")
 	return restore
 }
 
 // unrecordedConfirm is what the confirmation of restore --unrecorded adds: what a backup without a
 // digest is trusted with, by kind of object, true whatever the backup holds and whichever release
 // the daemon runs.
-const unrecordedConfirm = "With --unrecorded, nothing checks what loads: a database dump's statements run with the database's migrate role's rights, a volume's archive replaces the volume's files, owners and modes included, as they are; give it only for a backup you made."
+const unrecordedConfirm = "With --unrecorded, nothing checks what loads: a database dump's statements run with the database's migrate role's rights (an upgrade's dump may run psql's own commands too, in the database's container), a volume's archive replaces the volume's files, owners and modes included, as they are; give it only for a backup you made."
 
 // socketClient is an HTTP client that dials the unix socket *path.
 func socketClient(path *string) *http.Client {

@@ -36,12 +36,15 @@ func flockWait(ctx context.Context, path string, exclusive bool) (func(), error)
 	return flock.Take(ctx, path, flock.Create, exclusive, 100*time.Millisecond, nil)
 }
 
-// lockHeld reports whether a process holds a flock on path, read from the kernel's table
-// (/proc/locks) and never by taking the lock, which a run taking it at that instant would find
-// held. False where the table does not read, or path does not exist; and where the file's device
-// is not the one the table names (a btrfs subvolume, an overlay), or the holder is in another PID
-// namespace: the host daemon reads it on the VM, whose install is on ext4, run in the host's.
-func lockHeld(path string) bool {
+// lockHeld reports whether a process holds a flock on path, read from the kernel (procDir) and
+// never by taking the lock, which a run taking it at that instant would find held: from its table
+// of locks, then from the processes' own descriptors (heldByDescriptor), which miss no lock held
+// all along where this process may read them (the host daemon's root). False where path does not
+// exist, or the holder is in another PID namespace.
+func lockHeld(path string) bool { return lockHeldIn("/proc", path) }
+
+// lockHeldIn is lockHeld, procDir being the kernel's /proc.
+func lockHeldIn(procDir, path string) bool {
 	var st unix.Stat_t
 	if err := unix.Stat(path, &st); err != nil {
 		return false
@@ -51,16 +54,48 @@ func lockHeld(path string) bool {
 	want := fmt.Sprintf("%02x:%02x:%d", unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev)), st.Ino)
 	// The table reads a page at a time, each from the entry at its offset then: a lock released
 	// between two reads shifts the later ones down, and one held all along can fall between the
-	// pages. Each read misses it only while other locks come and go across that boundary, so a
-	// held lock found in none of lockTableReads reads is taken as free.
+	// pages. Each read misses it only while other locks come and go across that boundary.
 	for range lockTableReads {
-		raw, err := os.ReadFile("/proc/locks")
+		raw, err := os.ReadFile(filepath.Join(procDir, "locks"))
 		if err != nil {
-			return false
+			break
 		}
 		for _, line := range strings.Split(string(raw), "\n") {
 			f := strings.Fields(line)
 			if len(f) >= 6 && f[1] == "FLOCK" && strings.EqualFold(f[5], want) {
+				return true
+			}
+		}
+	}
+	return heldByDescriptor(procDir, path, st)
+}
+
+// heldByDescriptor reports whether a process whose descriptors read holds a flock on the file st at
+// path: a descriptor on that file whose fdinfo has a "lock:" line of a FLOCK, which the kernel
+// writes for the open file that holds it, in every process that has it (a lock a parent handed its
+// child: flock.Hand). A process's descriptors are looked at only by the name path has.
+func heldByDescriptor(procDir, path string, st unix.Stat_t) bool {
+	base := filepath.Base(path)
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		base = filepath.Base(real)
+	}
+	fds, _ := filepath.Glob(filepath.Join(procDir, "[0-9]*", "fd", "[0-9]*"))
+	for _, fd := range fds {
+		// The name first: following a descriptor may block on a filesystem that hangs.
+		if to, err := os.Readlink(fd); err != nil || filepath.Base(to) != base {
+			continue
+		}
+		var on unix.Stat_t
+		if unix.Stat(fd, &on) != nil || on.Dev != st.Dev || on.Ino != st.Ino {
+			continue
+		}
+		info, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(fd)), "fdinfo", filepath.Base(fd)))
+		if err != nil {
+			continue
+		}
+		for line := range strings.SplitSeq(string(info), "\n") {
+			// "lock:	1: FLOCK  ADVISORY  WRITE 1234 fd:01:5678 0 EOF"
+			if f := strings.Fields(line); len(f) > 2 && f[0] == "lock:" && f[2] == "FLOCK" {
 				return true
 			}
 		}
@@ -132,6 +167,7 @@ func resolveFDPath(path string) string {
 	return p
 }
 
-// lockTableReads is how many times lockHeld reads the kernel's lock table before it judges a
-// lock free (each read can skip a held entry while other locks change).
+// lockTableReads is how many times lockHeld reads the kernel's lock table before it asks the
+// processes' descriptors (each read can skip a held entry while other locks change): a holder
+// whose descriptors this process may not read is found by the table alone.
 const lockTableReads = 3

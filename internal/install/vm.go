@@ -230,6 +230,12 @@ func (in *Installer) fellBackFromCrossing(version, revision string) bool {
 	return err == nil && strings.TrimSpace(string(raw)) == fmt.Sprintf("%s %d %s %s", m.ProjectVersion, m.Revision, version, revision)
 }
 
+// crossingBoot reports whether the boot that runs now is the one a crossing was made in.
+func (in *Installer) crossingBoot() bool {
+	raw, err := os.ReadFile(in.path(crossingBootFile))
+	return err == nil && sameBoot(strings.TrimSpace(string(raw)), in.O.bootID())
+}
+
 // crossed removes the mark of a crossing made.
 func (in *Installer) crossed() error {
 	if err := os.Remove(newBaselineFile(in.O.Dir)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -624,6 +630,13 @@ func (in *Installer) Boot(ctx context.Context) (err error) {
 		return err
 	}
 	touched = touched || removed
+	if asked {
+		// This boot makes the crossing, or finishes one a reboot stopped: the health gate, after it,
+		// judges it by its own deadline.
+		if err := writeAtomic(in.path(crossingBootFile), strings.NewReader(o.bootID()+"\n"), 0o600, nil); err != nil {
+			o.logf("warning: %v: the health gate judges this boot, which crosses a schema baseline, by deadline_s", err)
+		}
+	}
 	env, err := in.open()
 	if err != nil {
 		return err
@@ -688,8 +701,9 @@ func (in *Installer) Boot(ctx context.Context) (err error) {
 	// An install of a later release with none kept to go back to: a crossing's (reset-db
 	// --new-baseline), whose boot fell back to this OS. Only that release's OS runs it.
 	if in.fellBackFromCrossing(cur, rev) {
-		return fmt.Errorf("the install runs %s %s (revision %s), after this OS's %s (revision %d), and keeps no release to go back to (a reset-db --new-baseline crossed to it): `%s upgrade --version %s` writes its OS again",
-			name, cur, rev, m.ProjectVersion, m.Revision, in.R.Ctl(), cur)
+		args, channel := osAgain(env, cur)
+		return fmt.Errorf("the install runs %s %s (revision %s), after this OS's %s (revision %d), and keeps no release to go back to (a reset-db --new-baseline crossed to it): `%s %s`%s writes its OS again",
+			name, cur, rev, m.ProjectVersion, m.Revision, in.R.Ctl(), args, channel)
 	}
 	o.logf("the install runs %s %s (revision %s); this OS carries %s (revision %d): upgrading", name, cur, rev, m.ProjectVersion, m.Revision)
 	if err := childFailed(in.ctl(), o.exec(ctx, in.ctl(), []string{bootCmd, "--dir", o.Dir})); err != nil {
@@ -762,15 +776,15 @@ func (in *Installer) BootRollback(ctx context.Context) (err error) {
 		return err
 	}
 	if _, cur, rev := runs(env); in.prevIs(cur, rev) {
-		return in.Rollback(ctx)
+		return in.rollback(ctx, true)
 	}
 	if svc := in.R.Spec.DB().Service; svc != "" {
 		mutated = true
-		if _, err := in.Compose(ctx, env, in.O.Log, "up", "--detach", "--wait", svc); err != nil {
+		if _, err := in.onNetworks(ctx, Cmd{Args: append(in.composeBase(), "up", "--detach", "--wait", svc), Env: env.Environ(in.O.environ()), Stream: in.O.Log}); err != nil {
 			return fmt.Errorf("the database did not come up, so going back cannot be checked: %w", err)
 		}
 	}
-	return in.Rollback(ctx)
+	return in.rollback(ctx, true)
 }
 
 // leftByRollback reports whether the release the install's last rollback left, kept in FailedDir,

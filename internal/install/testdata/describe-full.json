@@ -407,8 +407,10 @@
   "registry": "registry.example.com/atlas",
   "stowage_version": "",
   "capabilities": [
+    "backup-open",
     "ssh-allow",
     "stack-ipv6",
+    "upgrade-metered",
     "vsphere-power"
   ],
   "routes": [

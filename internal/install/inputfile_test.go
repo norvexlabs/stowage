@@ -962,3 +962,52 @@ func TestARollbackToAnotherStowagesReleaseTakesBackItsText(t *testing.T) {
 		t.Errorf("rolled back to %q\n%s", got, e.log)
 	}
 }
+
+// A file input's file a running command mounts is never swept, though no input holds it any more:
+// the sweep after the command removes it.
+func TestAFileACommandMountsIsNotSweptUnderIt(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.r.Spec.Inputs = append(e.r.Spec.Inputs, spec.Input{Key: "CA", Prompt: "CA file", Optional: true, Type: spec.InputFile})
+	e.r.Spec.Health = spec.Provider{Name: "command", Config: map[string]any{"image": "api", "cmd": []any{"notes-api", "ready"}, "env": []any{"CA"}}}
+	if err := os.MkdirAll(e.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := NewEnvFile()
+	for k, v := range map[string]string{"CA": encodeFileInput([]byte("ca")), FileSaltVar: "salt", ImageVar("api"): "api@sha256:1", "COMPOSE_PROJECT_NAME": "notes"} {
+		f.Set(k, v)
+	}
+	in := e.installer(nil)
+	files := func() int {
+		des, err := os.ReadDir(filepath.Join(e.dir, InputFilesDir))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Error(err)
+		}
+		return len(des)
+	}
+	ran, late := false, make(chan error, 1)
+	e.docker.health = func(map[string]any) (string, error) {
+		ran = true
+		if err := in.sweepInputFilesWithin(NewEnvFile(), time.Millisecond); err == nil || !strings.Contains(err.Error(), "still mounts") || files() != 1 {
+			t.Errorf("swept under the command, or skipped unsaid: %d files, %v", files(), err)
+		}
+		if err := in.sweepInputFilesWithin(f, time.Millisecond); err != nil {
+			t.Errorf("nothing to remove: %v", err)
+		}
+		go func() { late <- in.sweepInputFilesWithin(NewEnvFile(), time.Minute) }()
+		select {
+		case err := <-late:
+			t.Errorf("did not wait for the command: %v", err)
+			late <- err
+		case <-time.After(50 * time.Millisecond):
+		}
+		return `{"ready": true}`, nil
+	}
+	if err := in.probeCommand(context.Background(), f); err != nil || !ran {
+		t.Fatalf("ran %v: %v", ran, err)
+	}
+	// The sweep that waited goes on once the command is over.
+	if err := <-late; err != nil || files() != 0 {
+		t.Errorf("not swept after it: %d files, %v", files(), err)
+	}
+}

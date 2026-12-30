@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -470,6 +471,41 @@ func TestLockHeld(t *testing.T) {
 	}
 	unlock()
 	if lockHeld(p) {
+		t.Error("held once released")
+	}
+}
+
+// A lock the kernel's table did not show (a page of it read as other locks came and went) is found
+// by its holder's descriptor, one handed to a child process included, and is free once released.
+func TestALockTheTableMissesIsFoundByItsHolder(t *testing.T) {
+	t.Parallel()
+	proc := t.TempDir()
+	if err := os.WriteFile(filepath.Join(proc, "locks"), []byte("1: FLOCK  ADVISORY  WRITE 1 00:01:1 0 EOF\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/proc/self", filepath.Join(proc, strconv.Itoa(os.Getpid()))); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "lock")
+	unlock, err := lockFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !lockHeldIn(proc, p) {
+		t.Error("not held, while it is")
+	}
+	// Open without a lock, on another file of its name: neither holds it.
+	other := filepath.Join(t.TempDir(), "lock")
+	f, err := os.Create(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if lockHeldIn(proc, other) {
+		t.Error("a file open and not locked is held")
+	}
+	unlock()
+	if lockHeldIn(proc, p) {
 		t.Error("held once released")
 	}
 }

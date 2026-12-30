@@ -10,9 +10,11 @@
 # a tool over SSH would (`backup run --output -` with no settings, given back with `restore --input -`;
 # cut short, refused; without its record, proven by its seal; another install's, --unrecorded) and one kept on the host, exported and restored → a machine made again
 # (secrets export, install --secrets awaiting its restore, restore proven by the seal and running the hook) → ship 2.0.0 (a migration) → `notes-stow upgrade --version
-# 2.0.0` fetches its installer and upgrades → rollback is allowed (1.0.0 reads the newer schema) →
-# ship 3.0.0 (a migration that is a rollback barrier) → upgrade → going back to 1.0.0 by upgrade
-# is refused, and rollback is refused naming the snapshot → `reset-db` wipes the data volumes and
+# 2.0.0` fetches its installer and upgrades → the dump it took is restored (`restore --input`) →
+# rollback is allowed (1.0.0 reads the newer schema) →
+# ship 3.0.0 (a migration that is a rollback barrier) → upgrade, its dump encrypted to the backup
+# recipient → going back to 1.0.0 by upgrade
+# is refused, and rollback is refused naming the snapshot, which the command it prints restores → `reset-db` wipes the data volumes and
 # provisions again as first installed. The stand-in API keeps its migration
 # number in its uploads volume (examples/minimal/api/notes-api). Then a site without internet:
 # `notes-stow mirror export` writes 3.0.0 to one file, `mirror import` pushes it into a TLS mirror of
@@ -393,7 +395,27 @@ old_pw=$(grep '^ADMIN_PASSWORD=.' "$D0/provision.env") || fail "the first instal
 D=$D0 project=$project0
 "${CTL[@]}" backup config --dir "$D" --remove >/dev/null 2>&1 || fail "backup config --remove"
 
+# note [value]: sets the one row of a table of the database when given a value, and prints it.
+note() {
+	[[ -z ${1:-} ]] || docker exec "$(pg)" psql -U notes -d notes -qc 'CREATE TABLE IF NOT EXISTS e2e_dump (v text)' -c 'DELETE FROM e2e_dump' -c "INSERT INTO e2e_dump VALUES ('$1')" >/dev/null 2>&1 ||
+		fail "setting the row to $1"
+	docker exec "$(pg)" psql -U notes -d notes -tAc 'SELECT v FROM e2e_dump'
+}
+# all_up: every container of the stack runs, healthy where it has a healthcheck.
+all_up() {
+	local states
+	states=$(docker ps -aq --filter "label=com.docker.compose.project=$(project)" | xargs docker inspect --format '{{.Name}} {{.State.Status}}{{if .State.Health}} {{.State.Health.Status}}{{end}}') || fail "the stack's containers do not read"
+	[[ -n $states ]] && ! grep -qvE ' running( healthy)?$' <<<"$states" || { printf '%s\n' "$states" >&2; stack_logs >&2; fail "a container of the stack is down or not healthy"; }
+}
+# the_dump <suffix>: the one dump of that suffix in the install's snapshots/, its owner's alone.
+the_dump() {
+	local found=("$D"/snapshots/*"$1")
+	[[ ${#found[@]} == 1 && -f ${found[0]} && $(stat -c %a "${found[0]}") == 600 ]] || { ls -la "$D/snapshots" >&2; fail "not one dump *$1, 0600"; }
+	echo "${found[0]}"
+}
+
 step "ship 2.0.0, upgrade --version 2.0.0"
+[[ $(note at-1.0.0) == at-1.0.0 ]] || fail "the row before the upgrade"
 # 2.0.0's services all log to journald, with one tag: the front Stowage adds logs there with them.
 python3 - "$P/deploy/compose.yaml" <<'PY'
 import re, sys
@@ -434,6 +456,20 @@ gzip -dc "$D"/snapshots/*.sql.gz >"$WORK/snapshot.sql" && grep -q 'PostgreSQL da
 grep -q 'already runs' "$WORK/again.log" || { cat "$WORK/again.log"; fail "no note that 2.0.0 already runs"; }
 result "$WORK/again.json" nothing 2.0.0
 
+step "the dump the upgrade took, plain without a backup recipient, restored into the real Postgres: the database as 1.0.0 left it, the volumes as they are"
+dump=$(the_dump .sql.gz)
+grep -qF 'warning: the dump of the database is not encrypted: ' "$WORK/up2.log" || { cat "$WORK/up2.log"; fail "the upgrade does not warn that its dump is plain"; }
+[[ $(note at-2.0.0) == at-2.0.0 ]] || fail "the row changed after the upgrade"
+docker exec "$(api)" sh -c 'echo since-the-upgrade >/data/uploads/since.txt' || fail "a file in the uploads volume after the upgrade"
+"${CTL[@]}" restore --input "$dump" --dir "$D" --yes >"$WORK/dump-restore.txt" 2>&1 || { cat "$WORK/dump-restore.txt"; fail "restore --input of the upgrade's dump"; }
+grep -qF 'the dump holds the database alone: the volumes stay as they are' "$WORK/dump-restore.txt" || { cat "$WORK/dump-restore.txt"; fail "the restore does not say what the dump holds"; }
+! grep -qF 'no digest recorded' "$WORK/dump-restore.txt" || { cat "$WORK/dump-restore.txt"; fail "the upgrade did not record its dump's digest"; }
+row=$(note)
+[[ $row == at-1.0.0 ]] || fail "after the restore of the dump the row is '$row', not at-1.0.0"
+[[ $(docker exec "$(api)" cat /data/uploads/since.txt) == since-the-upgrade ]] || fail "the restore of the dump touched the uploads volume"
+running 2.0.0 2
+all_up
+
 step "rollback to 1.0.0 (allowed: 1.0.0 reads the newer schema)"
 "${CTL[@]}" rollback --dir "$D" --json >"$WORK/back1.json" 2>"$WORK/back1.log" || { cat "$WORK/back1.log" "$WORK/back1.json"; fail "rollback --json"; }
 result "$WORK/back1.json" "done" 1.0.0
@@ -444,7 +480,9 @@ running 1.0.0 2
 kept 1.0.0
 status_json "$WORK/status3.json" 1.0.0 null
 
-step "ship 3.0.0 (a rollback barrier), upgrade --version 3.0.0"
+step "ship 3.0.0 (a rollback barrier), upgrade --version 3.0.0, its dump encrypted to the backup recipient"
+[[ $(note before-3.0.0) == before-3.0.0 ]] || fail "the row before the upgrade to 3.0.0"
+"${CTL[@]}" backup config --dir "$D" --keep-local 1 --recipient "$AGE_RECIPIENT" >"$WORK/dump-config.txt" 2>&1 || { cat "$WORK/dump-config.txt"; fail "backup config before the upgrade to 3.0.0"; }
 release 3.0.0 '{"version": 3, "barriers": {"3": "notes moved to a new table"}, "reads_newer": true}'
 "${CTL[@]}" upgrade --version 3.0.0 --dir "$D" --no-input >"$WORK/up3.log" 2>&1 || { cat "$WORK/up3.log"; fail "upgrade to 3.0.0"; }
 running 3.0.0 3
@@ -466,6 +504,23 @@ result "$WORK/back3.json" nothing 3.0.0
 jq -e '.refused.reason | test("notes moved to a new table")' "$WORK/back3.json" >/dev/null || { cat "$WORK/back3.json"; fail "the Result's reason does not name the barrier"; }
 running 3.0.0 3
 kept 3.0.0
+
+step "the encrypted dump restored by the command the refused rollback prints"
+dump=$(the_dump .sql.gz.age)
+read -r head <"$dump" || fail "$dump does not read"
+[[ $head == age-encryption.org/v1 ]] || fail "$dump is no age file"
+grep -qF ', encrypted to 1 recipient(s)' "$WORK/up3.log" || { cat "$WORK/up3.log"; fail "the upgrade does not say its dump is encrypted"; }
+[[ $(note at-3.0.0) == at-3.0.0 ]] || fail "the row changed after the upgrade to 3.0.0"
+# As printed, FILE put in: the kept installer, the dump, the install's directory.
+printed=$(sed -n 's/.*`\([^`]* restore --input [^`]* --identity FILE [^`]*\)`.*/\1/p' "$WORK/back3.log")
+[[ $printed == "$D/notes-stow restore --input $dump --identity FILE --dir $D" ]] || { cat "$WORK/back3.log"; fail "the refused rollback prints '$printed', not the restore of $dump"; }
+read -ra restore <<<"${printed/ FILE / $AGE_KEY }"
+"${BOOTSTRAP[@]}" "${restore[@]}" --yes >"$WORK/dump-restore-age.txt" 2>&1 || { cat "$WORK/dump-restore-age.txt"; fail "restore --input of the encrypted dump"; }
+row=$(note)
+[[ $row == before-3.0.0 ]] || fail "after the restore of the encrypted dump the row is '$row', not before-3.0.0"
+running 3.0.0 3
+all_up
+"${CTL[@]}" backup config --dir "$D" --remove >/dev/null 2>&1 || fail "backup config --remove after the encrypted dump"
 
 step "reset-db: the data wiped, provisioned again as first installed"
 project=$(project)

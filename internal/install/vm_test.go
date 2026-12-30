@@ -1833,11 +1833,26 @@ func TestBootCrossesTheBaselineAResetAsked(t *testing.T) {
 		}
 		var ran [][]string
 		in := e.installer(vm)
+		in.O.BootIDFile = filepath.Join(t.TempDir(), "boot_id")
+		if err := os.WriteFile(in.O.BootIDFile, []byte("boot-1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		in.O.Exec = func(_ context.Context, _ string, args []string) error {
 			ran = append(ran, args)
 			return nil
 		}
-		return e, ran, in.Boot(context.Background())
+		err := in.Boot(context.Background())
+		// The health gate, in this boot, tells the crossing: in no other.
+		if got := in.crossingBoot(); got != (mark == "2.0.0 1") {
+			t.Errorf("mark %q: the crossing's boot: %v", mark, got)
+		}
+		if err := os.WriteFile(in.O.BootIDFile, []byte("boot-2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if in.crossingBoot() {
+			t.Errorf("mark %q: the next boot is the crossing's", mark)
+		}
+		return e, ran, err
 	}
 	_, _, err := boot(t, "")
 	if err == nil || !strings.Contains(err.Error(), "starts schema baseline 2") {
@@ -1869,7 +1884,7 @@ func TestBootCrossesTheBaselineAResetAsked(t *testing.T) {
 	e.r, e.self = bundledInstaller(t, "1.0.0", 1, nil)
 	if err := e.installer(vm).Boot(context.Background()); err == nil ||
 		!strings.Contains(err.Error(), "the install runs notes 2.0.0 (revision 1), after this OS's 1.0.0 (revision 1), and keeps no release to go back to") ||
-		!strings.Contains(err.Error(), "`notes-stow upgrade --version 2.0.0` writes its OS again") {
+		!strings.Contains(err.Error(), "`notes-stow upgrade --channel CHANNEL --version 2.0.0` (CHANNEL: the one it was published on) writes its OS again") {
 		t.Fatalf("on the older OS: %v", err)
 	}
 	// A later OS is an upgrade like any, which drops the record of the crossing.

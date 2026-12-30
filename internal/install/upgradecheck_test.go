@@ -1,6 +1,7 @@
 package install
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/norvexlabs/stowage/internal/payload"
 	"github.com/norvexlabs/stowage/internal/release"
 	"github.com/norvexlabs/stowage/internal/spec"
 )
@@ -102,6 +104,36 @@ func TestUpgradeOfAnotherStowagesReleaseLeavesItsValuesToTheBoot(t *testing.T) {
 	}
 	if j := waitJob(t, hh); j.State != "done" || !slices.Contains(j.Log, plan.Unchecked) || !strings.Contains(fmt.Sprint(host.calls()), "kairos-agent upgrade") {
 		t.Fatalf("%+v %v", j, host.calls())
+	}
+}
+
+// A release published by another build of the daemon's own Stowage version (an unreleased one) is
+// judged by the boot too: its rules may be others.
+func TestUpgradeOfAnotherBuildsReleaseLeavesItsValuesToTheBoot(t *testing.T) {
+	t.Parallel()
+	p := vmPublished(t, spec.Provider{Name: "none"}, nil)
+	p.releaseOf("2.0.0", docsRoute(8080))
+	d := daemon(p.env, &fakeHost{})
+	var e errOf
+	if code := call(t, d.Handler(), "POST", "/v1/upgrade", UpgradeRequest{Channel: "stable", DryRun: true}, &e); code != 409 || !strings.Contains(e.Error, "adds the route docs on port 8080") {
+		t.Fatalf("its own build: %d %+v", code, e)
+	}
+	files, err := payload.Read(p.env.self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if err := payload.Write(&b, strings.NewReader("another build"), files); err != nil {
+		t.Fatal(err)
+	}
+	d.Exe = filepath.Join(t.TempDir(), "notes-stow")
+	if err := os.WriteFile(d.Exe, b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var plan UpgradePlan
+	if code := call(t, d.Handler(), "POST", "/v1/upgrade", UpgradeRequest{Channel: "stable", DryRun: true}, &plan); code != 200 ||
+		!strings.HasPrefix(plan.Unchecked, "2.0.0-1 was published by another build of Stowage "+testStowage+" than the host daemon's: the boot into it judges") {
+		t.Fatalf("%d %+v", code, plan)
 	}
 }
 

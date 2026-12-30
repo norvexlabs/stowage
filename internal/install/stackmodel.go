@@ -55,6 +55,9 @@ type composeModel struct {
 		Ulimits     map[string]any    `json:"ulimits"`
 		// Networks are the networks it joins (the default one included), by name.
 		Networks map[string]any `json:"networks"`
+		// runService is what startFirst reads of it besides; its NetworkMode and Networks stay
+		// empty here, the ones above taking their keys.
+		runService
 		serviceMemory
 		Configs []struct {
 			Source string `json:"source"`
@@ -127,6 +130,16 @@ type composeNetwork struct {
 	External   bool              `json:"external"`
 	Driver     string            `json:"driver"`
 	DriverOpts map[string]string `json:"driver_opts"`
+	// def is the whole definition, the keys above and any other: what its digest covers.
+	def any
+}
+
+func (n *composeNetwork) UnmarshalJSON(raw []byte) error {
+	type keys composeNetwork // without this method
+	if err := json.Unmarshal(raw, (*keys)(n)); err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, &n.def)
 }
 
 // mtuOpt is the bridge driver's option holding a network's MTU.
@@ -374,46 +387,74 @@ func (in *Installer) previousMTU() int {
 	return 0
 }
 
-// networkMTU stops the stack when a network the installer gives the host's MTU (mtu) was made
-// with another, as its driver option says: a network's MTU is set when it is made, so `up` makes
-// it again. Volumes are kept. An MTU that does not read (no default route this moment) judges
-// nothing.
-func (in *Installer) networkMTU(ctx context.Context, environ []string, m *composeModel, mtu int) error {
-	if mtu <= 0 {
-		return nil
-	}
-	want := networkMTUOpt(mtu)
-	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"network", "ls", "--quiet", "--filter", "label=com.docker.compose.project=" + environLookup(environ)("COMPOSE_PROJECT_NAME")}})
+// remakeNetworks stops the stack, once, when `up` is to make one of its networks again, as only a
+// network's making sets these: IPv6 was turned on or off (--ipv6) since its default network was
+// made, as its label records (a Compose that does not make a changed network again would keep
+// it), or a network the installer gives the host's MTU (mtu) was made with another, as its driver
+// option says. Volumes are kept. An MTU that does not read (no default route this moment, 0) judges
+// nothing. One listing judges both, taken as the start is about to run: nothing of the start
+// made or removed a network before it. The networks to make again alone must go (down): another
+// that a container of the operator's keeps, whose MTU the project sets or an earlier release's,
+// stays as it is.
+func (in *Installer) remakeNetworks(ctx context.Context, environ []string, m *composeModel, ipv6 bool, mtu int) error {
+	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"network", "ls", "--filter", "label=com.docker.compose.project=" + environLookup(environ)("COMPOSE_PROJECT_NAME"),
+		"--format", `{{.ID}}|{{.Name}}|{{.Label "com.docker.compose.network"}}|{{.Label "` + IPv6Label + `"}}`}})
 	if err != nil {
 		return fmt.Errorf("listing the stack's networks: %w", err)
 	}
-	ids := strings.Fields(string(out))
-	if len(ids) == 0 {
-		return nil
-	}
-	out, err = in.O.Docker.Run(ctx, Cmd{Args: append([]string{"network", "inspect", "--format", "{{index .Labels \"com.docker.compose.network\"}} {{index .Options \"" + mtuOpt + "\"}}"}, ids...)})
-	if err != nil {
-		return fmt.Errorf("reading the stack's networks: %w", err)
-	}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		name, made, _ := strings.Cut(line, " ")
-		n, ok := m.Networks[name]
-		if name == "" || !ok || !n.takesMTU() || madeMTU(made) == want {
+	var ids, must []string       // the ones the installer gives the MTU, and the names of those made again
+	names := map[string]string{} // by key
+	for line := range strings.Lines(string(out)) {
+		if line = strings.TrimSpace(line); line == "" {
+			continue // none made yet
+		}
+		f := strings.Split(line, "|")
+		if len(f) != 4 {
+			return fmt.Errorf("listing the stack's networks: %q", line)
+		}
+		id, name, key, v6 := f[0], f[1], f[2], f[3]
+		n, ok := m.Networks[key]
+		if ok && n.Name != "" && n.Name != name {
+			continue // an earlier release's, renamed since: Compose neither uses nor removes it
+		}
+		names[key] = name
+		// No label is IPv6 off: a network the project or the daemon gave IPv6 by itself keeps it.
+		if key == "default" && (v6 == "true") != ipv6 {
+			in.O.logf("IPv6 turned %s: the stack stops, and its network is made again", map[bool]string{true: "on", false: "off"}[ipv6])
+			must = append(must, name) // whatever its MTU
 			continue
 		}
-		in.O.logf("the host's MTU is %d, network %s was made with %s: the stack stops, and its networks are made again", mtu, name, madeMTU(made))
-		in.networksMoved = true
-		if _, err := in.O.Docker.Run(ctx, Cmd{Args: append(in.composeBase(), "down", "--remove-orphans"), Env: environ, Stream: in.O.Log}); err != nil {
-			return fmt.Errorf("stopping the stack to make its networks again: %w", err)
+		if ok && n.takesMTU() {
+			ids = append(ids, id)
 		}
+	}
+	if mtu > 0 && len(ids) > 0 {
+		out, err = in.O.Docker.Run(ctx, Cmd{Args: append([]string{"network", "inspect", "--format", "{{index .Labels \"com.docker.compose.network\"}} {{index .Options \"" + mtuOpt + "\"}}"}, ids...)})
+		if err != nil {
+			return fmt.Errorf("reading the stack's networks: %w", err)
+		}
+		for line := range strings.Lines(string(out)) {
+			key, made, _ := strings.Cut(strings.TrimSpace(line), " ")
+			if key == "" || madeMTU(made) == networkMTUOpt(mtu) || slices.Contains(must, names[key]) {
+				continue
+			}
+			in.O.logf("the host's MTU is %d, network %s was made with %s: the stack stops, and its networks are made again", mtu, key, madeMTU(made))
+			must = append(must, names[key])
+		}
+	}
+	if len(must) == 0 {
 		return nil
+	}
+	in.networksMoved = true
+	if err := in.down(ctx, environ, must); err != nil {
+		return fmt.Errorf("stopping the stack to make its networks again: %w", err)
 	}
 	return nil
 }
 
 // writeContent writes ContentCompose for the stack as Compose runs it with environ, by the
-// install's record env (never the shell's), and makes the stack's networks again when the host's
-// MTU changed.
+// install's record env (never the shell's), and makes the stack's networks again when IPv6 was
+// turned on or off or the host's MTU changed (remakeNetworks).
 func (in *Installer) writeContent(ctx context.Context, m *composeModel, env *EnvFile, environ []string, hn hostNet) error {
 	key, err := in.contentKey()
 	if err != nil {
@@ -452,7 +493,7 @@ func (in *Installer) writeContent(ctx context.Context, m *composeModel, env *Env
 	if err := writeAtomic(in.path(ContentCompose), bytes.NewReader(raw), 0o644, nil); err != nil {
 		return err
 	}
-	return in.networkMTU(ctx, environ, m, ctr.MTU)
+	return in.remakeNetworks(ctx, environ, m, get(IPv6Var) == "true", ctr.MTU)
 }
 
 // VolumesPending lists, one per line, the volumes a start made that still await their uid: written

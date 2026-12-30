@@ -527,12 +527,18 @@ func dockerHostCommands(in *Installer, prepare func() error, dirFlag func(*cobra
 	var out []*cobra.Command
 	if providers.RunsBackups(in.R.Spec) {
 		b := backupCommand(c, name, stdout, stderr)
-		restore := restoreCommand(c, name, func() error { return in.noInstall(in.O.Dir) }, stderr, terminal)
-		for _, cmd := range append([]*cobra.Command{restore}, b.Commands()...) {
+		for _, cmd := range b.Commands() {
 			dirFlag(cmd)
 			ended(cmd)
 		}
-		out = append(out, b, restore)
+		out = append(out, b)
+	}
+	// Without a backup too: `restore --input` loads the dump an upgrade took.
+	if providers.RunsBackups(in.R.Spec) || in.R.Spec.HasDatabase() {
+		restore := restoreCommand(c, name, func() error { return in.noInstall(in.O.Dir) }, stderr, terminal)
+		dirFlag(restore)
+		ended(restore)
+		out = append(out, restore)
 	}
 	check := &cobra.Command{
 		Use:    "disk-check",

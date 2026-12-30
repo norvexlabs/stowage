@@ -2,6 +2,7 @@ package install
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/asn1"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -26,6 +28,11 @@ import (
 // delivered as a file. It is 0700, and each file 0644: a bind mount gives a container the file
 // alone, whatever uid it runs as, and the directory keeps the host's other users out.
 const InputFilesDir = ".stowage-inputs"
+
+// inputsLock is the lock file, in the install directory, a `command` provider's run holds shared
+// from its files' check to its container's end (runCommand), and the sweep of the files no input
+// holds takes exclusive (sweepInputFiles): none is removed between the check and the mount.
+const inputsLock = ".stowage-inputs.lock"
 
 // HookInputsDir holds, inside the provision hook's container, the file of each file input its env
 // names, under the input's key.
@@ -352,8 +359,19 @@ func (in *Installer) writeInputFiles(env *EnvFile) error {
 }
 
 // sweepInputFiles removes the files no input holds any more, once the stack started on the ones it
-// does: until then a container may need the path it was made with to restart.
+// does: until then a container may need the path it was made with to restart. A `command`
+// provider's run holding them (inputsLock) is waited for up to sweepWait.
 func (in *Installer) sweepInputFiles(env *EnvFile) error {
+	return in.sweepInputFilesWithin(env, sweepWait)
+}
+
+// sweepWait bounds what a start waits for a command's run to let go of the inputs' files. The
+// run is another process's or the host daemon's probe: the start's own are over by its sweep.
+const sweepWait = 5 * time.Second
+
+// sweepInputFilesWithin is sweepInputFiles, waiting for the lock up to wait, and only when a file
+// is to be removed. Past it nothing is, and the error says what stays until the next start.
+func (in *Installer) sweepInputFilesWithin(env *EnvFile, wait time.Duration) error {
 	dir := in.path(InputFilesDir)
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -367,11 +385,23 @@ func (in *Installer) sweepInputFiles(env *EnvFile) error {
 		v, _ := env.Get(f.Key)
 		keep = append(keep, f.name(env, v))
 	}
+	entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return slices.Contains(keep, e.Name()) })
+	if len(entries) == 0 && len(keep) > 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	unlock, err := flockWait(ctx, in.path(inputsLock), true)
+	if ctx.Err() != nil && err != nil {
+		return fmt.Errorf("a command of the project still mounts them after %s: %d file(s) no input holds any more stay in %s, a secret one's value included, until the next start removes them", wait, len(entries), dir)
+	}
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	var errs []error
 	for _, e := range entries {
-		if !slices.Contains(keep, e.Name()) {
-			errs = append(errs, os.Remove(filepath.Join(dir, e.Name())))
-		}
+		errs = append(errs, os.Remove(filepath.Join(dir, e.Name())))
 	}
 	if len(keep) == 0 {
 		errs = append(errs, os.Remove(dir))

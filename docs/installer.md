@@ -111,6 +111,7 @@ check: each runs the release it carries by design.
 <short>-stow backup config|run|status|list|verify|export [--dir D] [the VM's flags]   # a pg-age-rclone or volumes-age-rclone backup
 <short>-stow restore OBJECT [--dir D] [--identity FILE|-] [--yes] [--accessible] [--unrecorded]
 <short>-stow restore --input FILE|- --identity FILE [--dir D] [--yes] [--unrecorded]   # an archive backup export or backup run --output streamed out
+<short>-stow restore --input FILE [--identity FILE] [--dir D] [--yes] [--unrecorded]   # the database alone, from a dump an upgrade took (snapshots/)
 <short>-stow script                                                      # print the bootstrap script
 <short>-stow tune [--check | --print] [--profile default|network]        # the host's network tuning
 <short>-stow tune --apply | --revert [--profile default|network] [--yes] [--restart-docker] [--no-input] [--accessible]
@@ -387,18 +388,47 @@ check: each runs the release it carries by design.
   --stdin (-i): the command reads none`). The run exits with the command's exit status. The
   command goes after `--`.
 - `schema` reads the database's schema as `rollback` checks it, on the running stack (the
-  project's `database.schema_compat`; refused without one): `migration  N`; when the install
+  project's `database.schema_compat`; refused without one), beside whatever else runs: it takes no
+  lock, and a `command` provider's containers are its own (`…-stowage-schema-<id>`), which a run that
+  takes the stack down, or makes its networks again, removes (see "The stack taken down" below): `migration  N`; when the install
   keeps a release for `rollback`, `kept       V (revision R), at migration M before the upgrade:
   \`rollback\` goes back to it` and `barriers   after M: <the barriers, or none>`. `--after N`
   reports the barriers after migration N instead. `--json` prints `{"migration", "kept":
   {"project_version", "revision", "schema"}, "after", "barriers"}`, the absent ones left out.
+- The stack taken down: `uninstall`, `reset-db`, and a start that makes the stack's networks again
+  (`--ipv6` changed, the host's MTU too) run `docker compose down`, which leaves a network a
+  container still uses and exits 0. So each first removes, by force, the containers that read the
+  stack without the lifecycle lock: the `schema` verb's, a `command` health check's, the one `secrets
+  export` reads the front's CA in, each labelled `io.stowage.reader=<the Unix time its run is over
+  by>`. The run they belong to fails with `its container was killed (exit 137): by a run that takes
+  the stack down (…), else for want of memory: …`: run it again. `secrets export` then writes
+  nothing (`nothing exported: …`), as when its read of the CA fails otherwise beside a lifecycle
+  run. A health check killed so judged nothing: the VM's health gate asks once more where that was
+  its last poll, and its daemon does not reuse that answer. A network another container keeps (one
+  attached by hand, a `docker compose run` of yours) then fails the run that needs it gone, before a
+  volume is deleted or the stack started, naming both: `the stack is stopped, but not its networks
+  removed: <network> is held by <containers>: disconnect each container (`docker network disconnect
+  --force NETWORK CONTAINER`) or remove it, then run again`. `uninstall` needs every network the
+  stack makes gone, a start the ones it makes again; `reset-db` none. Any other network held (one
+  whose MTU the compose file sets, one an earlier release left) is a warning, and the run goes on
+  (`warning: <network> is held by <containers>: the network stays as it is`).
+  Any start (an install, an upgrade, a rollback, a re-run) whose networks differ from the
+  last one's that came up, or that finds none recorded (`.stowage-networks`), removes those
+  containers too, as Compose makes a changed network again and fails on one in use, the stack
+  stopped; a start whose networks did not change removes none. One that comes on a network meanwhile
+  is removed and Compose run once more (`a network of the stack was in use as it was made again:
+  …`). A container a killed run left goes at the next `schema` or lifecycle run past its label's
+  time.
 - `uninstall` removes the install's containers and networks (`docker compose down
   --remove-orphans`, the containers a hook or a schema check left among them). The data — the
   stack's volumes and the install directory (its `.env` and secrets, the dumps, the release kept
   for `rollback`) — is kept, and it prints `kept: its volumes and D (its secrets): \`D/<short>-stow
   --dir D\` installs it again on them, \`… uninstall --data --dir D\` deletes them`; with `--data`
-  (or "Yes, and delete the data" on a terminal) it deletes the stack's volumes (`--volumes`; an
-  external one never) and then the directory. It asks on a terminal ("No", "Yes, and keep the
+  (or "Yes, and delete the data" on a terminal) it deletes the stack's volumes (`down --volumes`,
+  and the anonymous ones its containers mounted; an external one never) once its containers and
+  networks are gone, and then the directory. One that fails says what is left, and `uninstall
+  --data` again finishes: a volume a container still uses keeps the directory and its secrets
+  (`the volume V is still there: a container uses it …`). It asks on a terminal ("No", "Yes, and keep the
   data", "Yes, and delete the data"; default no); without one, or with `--no-input`, it refuses
   unless `--yes`, which keeps the data unless `--data`. The install's timers on the host — the
   scheduled backup's and the disk-pressure watch's units — are disabled and removed either way;
@@ -414,6 +444,10 @@ check: each runs the release it carries by design.
   --dir D\``). It runs under the install's lifecycle
   lock, and refuses a directory holding an install of another project. `--dry-run` prints what
   it would remove and keep. The host's own settings (`tune`) are not touched.
+- The lock files Stowage makes in the install directory (`.stowage.lock`, `.stowage-host.lock`,
+  `.stowage-settings.lock`, `.stowage-inputs.lock`) are 0600 and the directory owner's: one a run
+  through `sudo` makes, or finds root's, it gives to that owner, so their own next run opens it. A
+  symbolic link in a lock's place is refused.
 - A failed first install removes the directory it created. Each run takes the install's lifecycle
   lock (`.stowage.lock`, made again when absent) on the file at its path: one removed or replaced
   while the run waited is opened again. A run whose install is gone once it holds the lock (its
@@ -442,7 +476,9 @@ check: each runs the release it carries by design.
     one, the first carries the L4 ports and the host API alone and the second is a comment),
     `stowage-front-client-ca/ca.pem` (the client CA `--client-ca` gave),
     `stowage-front-acme-ca/root.pem` (the ACME CA's root `--acme-ca-root` gave),
-    `stowage-content.yaml`, `stowage-provision.yaml`, `stowage-schema.yaml`.
+    `stowage-content.yaml`, `stowage-provision.yaml`, `stowage-schema.yaml`
+    (and `.stowage-schema-<id>.yaml` while the `schema` verb's command runs: one a killed verb left
+    goes at a `schema` or lifecycle run two hours later, as a health check's does).
     `stowage-content.yaml` labels each service that mounts a compose `configs:` entry with inline
     `content:` or a `secrets:` entry from an `environment:` variable with an HMAC-SHA256 of what
     Compose renders into it (`io.stowage.content: hmac-sha256:…`), rewritten from `docker compose
@@ -481,8 +517,14 @@ check: each runs the release it carries by design.
   - `<short>-stow`, `tls/cert.pem` and `tls/key.pem` (`byo`);
   - `snapshots/`, `.stowage-prev/`, `.stowage-failed/`, `.stowage-next-*/` (an installer
     `upgrade --version` fetched, kept only when its run failed), `.stowage-crossed` (the releases
-    a `reset-db --new-baseline` crossed from and to, until the next upgrade), and `.stowage.lock` (the run
-    lock).
+    a `reset-db --new-baseline` crossed from and to, until the next upgrade), `.stowage.lock` (the run
+    lock), `.stowage-dumps.json` (the record of the dumps in `snapshots/`: each one's SHA-256 and
+    the release and schema baseline it was taken from), `.stowage-uninstall-volumes` (the anonymous
+    volumes an `uninstall --data` that failed has yet to delete), `.stowage-inputs.lock` (held while a
+    `command` provider's container mounts input files: none is removed under it; a start that has
+    some to remove waits up to 5 s for it, then warns, `removing the files of the inputs' earlier
+    values: a command of the project still mounts them …`, and the next start removes them) and, on the VM,
+    `.stowage-crossing-boot` (the id of the boot that crosses a schema baseline).
 
   The front keeps its certificates in the volume `stowage-front-data`, its user's (see the front below).
 
@@ -647,7 +689,7 @@ check: each runs the release it carries by design.
   stays on <name> <version> (revision N)`, exit non-zero). An
   install made with `--offline`, which never pulls, is left as it is, with a note. The upgrade follows how the
   install pulls its images (an install made with `--offline` upgrades from loaded images). Then it pulls the images, dumps the database (`pg_dump` as the migrate role, gzip,
-  `snapshots/<UTC time>.sql.gz`, 0600; a failed dump stops the upgrade), records the schema
+  `snapshots/<UTC time>.sql.gz`, 0600; a failed dump stops the upgrade; see "The dumps an upgrade takes" below), records the schema
   version, keeps the running release — compose files, `.env`, `provision.env`, installer — in
   `.stowage-prev/` (one level), writes `.env` (every recorded value kept but an input the release
   no longer declares, on any shape — dropped, with `input KEY is not in <name> <version>: dropped`,
@@ -806,11 +848,13 @@ check: each runs the release it carries by design.
   `.stowage-prev/` until the end: a rollback that stopped is finished by running it again (so is
   an upgrade that stopped before it switched `.env`: the kept release's compose files, installer
   and start come back). When the database moved since the upgrade, it refuses — naming the
-  snapshot — if a rollback barrier came since, or the previous release does not read a newer
+  dump taken before the upgrade, and the command that loads it — if a rollback barrier came since, or the previous release does not read a newer
   schema; a check that cannot run (an unreadable database, no answer) does not refuse, and says
   so. `--dry-run` pulls the previous images only when the check reads them. One install run,
   provision, upgrade, rollback or reset-db works on an install at a time, reading it under its lock; a hook or schema container a
-  killed run left is refused, naming the `docker rm --force` that clears it. A one-shot container
+  killed run left is refused, naming the `docker rm --force` that clears it — but one Docker only
+  created and never started (a run cut off meanwhile), which the next run removes (`removed the
+  container <name>, which an earlier run created and never started`). A one-shot container
   of the installer's (the provision hook, a schema or health command, a kit's run, the backup
   runner) whose run is cut off (its bound, an interrupt, the docker CLI killed by a signal) is
   removed by its name at once, under a bound of its own (30 s); one it cannot remove is named in
@@ -1680,6 +1724,57 @@ check: each runs the release it carries by design.
 the Docker installer's process for one command (no daemon stays): run by the installer the install
 keeps (`<dir>/<short>-stow`, the release it runs; another is refused).
 
+- The dumps an upgrade takes (on the VM too, in the install's directory there): `snapshots/`
+  (0700) holds each as `<UTC time>.sql.gz` (0600), a gzip of `pg_dump`'s SQL, or
+  `<UTC time>.sql.gz.age` when the install's backup settings have recipients (`backup config
+  --recipient`): encrypted to them as it is written, never plain on the disk. Without recipients
+  the upgrade goes on with a plain dump and warns (`warning: the dump of the database is not
+  encrypted: …`, naming the `backup config` that sets them, or that the release declares no
+  backup). Recipients that do not read (a `backup.yaml` that does not parse, a key that is none)
+  refuse the upgrade before anything changes, its dry run too, and on the VM before the release's
+  OS is written: `the upgrade encrypts its dump of the database to the backup recipients, which do
+  not read, so nothing was changed: …`; the fix names the file to correct, and what removing it
+  instead loses (the backups' destination, its credentials and the schedule; the dump is then
+  plain). A `backup.yaml` the user of the upgrade may not read (written through `sudo`, 0600) is
+  refused as such, with the `sudo chown <uid> <dir>/backup.yaml` that gives it to that user: root's
+  timers still read it, while an upgrade through `sudo` would leave the install's own files, its
+  `.env` first, root's alone. A later `sudo … backup config` makes it root's again.
+  The newest 3 are kept, plain and encrypted ones together, and the one the kept previous
+  release's state names besides, whatever its date: an upgrade removes the others once its own
+  dump is whole and named by that state (`removed the older dump …`), with what a dump cut off
+  left (`….partial`, and an earlier Stowage's `.partial-<digits>`), and no file of another name. One it cannot remove is a warning. It logs its
+  dump's size (`dumped the database: <file>, <size>`) and what all of them take (`<dir> holds N
+  dump(s), <size> in all (the newest 3 are kept)`).
+  `restore --input FILE` loads one, on Docker and the VM, told from a backup's archive by its
+  content, whatever its name; an encrypted one with `--identity FILE`, a plain one without. It
+  loads as a backup's dump does (a database of its own, swapped in once it loaded whole, the
+  services but the database stopped meanwhile), then the stack starts, its migrations running on
+  the data of an earlier release as after an upgrade, and the hook runs. It holds the database
+  alone: the volumes stay as they are, as the confirmation and the log say. It needs a database,
+  not a backup the release declares. The digest the upgrade recorded (`.stowage-dumps.json`)
+  proves it; a dump recorded from a later release than the installed one, or from another schema
+  baseline, is refused. A file under a recorded dump's name with another content is refused, `--unrecorded` or not
+  (`<name> differs from the record of the dump this install took under that name …`): it was
+  altered or damaged. The name is all that tells it: one altered and renamed, or given on standard
+  input, cannot be told from one never recorded. One without a record (an earlier Stowage's, another install's) is refused
+  without `--unrecorded`: nothing then says what release it is of, and its statements run with the
+  database's migrate role's rights, `psql`'s own commands in it as the database container's user.
+  Before anything stops, the file is read whole: one cut short, that the identity does not
+  decrypt, or that is no `pg_dump` restores nothing. While a restore left the volumes half
+  restored, a dump is refused: that restore is finished first. So is one into an install made again
+  by `--secrets` that still awaits its data, when the release's backup holds more than the
+  database: its volumes, or the front's certificates in an ACME TLS mode (`<project> was made
+  again by --secrets and still awaits its volumes …, which a dump does not hold: nothing
+  restored`): the backup is restored first (`backup config`, then `restore OBJECT`), then the dump
+  loads. With no backup to restore — the dump is the only copy —, `provision` ends the wait
+  without one, then the dump loads: the volumes start empty, the front asks its CA for new
+  certificates, and the hook runs on the empty database, then again on the dump's data. Where the database is all there is to restore, the dump ends the wait as a restore does.
+  A rollback refused for the schema prints the command that loads its dump, with the flags that
+  dump needs; at the boot of a VM that went back to its previous OS, where no restore runs, it
+  names first the `upgrade --version V` that writes the installed release's OS again and reboots
+  into it. It gives the data back to the release installed, which migrates it again, and what
+  was written since the upgrade is lost; going back to the earlier release itself takes a fresh
+  install of it.
 - `backup config|run|status|list|verify|export`, `restore OBJECT` and `restore --input` (`--dir
   D`, the other flags as on the VM — see "Backups" and "Backups kept on the host, and pulled over
   SSH" under the installer on the Kairos VM: `--keep-local N`, `backup run --output FILE|-`,

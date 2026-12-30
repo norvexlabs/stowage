@@ -2009,7 +2009,8 @@ func (h roleHint) String() string { return h.Why + ": " + h.Fix }
 // another driver (one NIC no other role names, left alone, is pinned in its place at the next
 // boot); the seed names it by its original name, never pinned (its NIC is not the VM's only one
 // but those `network attach` recorded at a boot); the seed's .link file names no NIC (restore
-// it); `network attach` recorded it, its NIC there and matched by its link (a reboot names it),
+// it); `network attach` recorded it, its NIC there and matched by its link (a reboot names it, or a
+// boot since the attach did not, the name held or another .link file naming the NIC),
 // there and not matched (its driver recorded is not the NIC's: `network attach` again, with the
 // NIC there, records it) or not yet (added on the platform); else nothing names it, and `network
 // attach` does. The host daemon's refusal and the install's warning both tell it.
@@ -2041,6 +2042,19 @@ func unnamedRoleHint(networkd, name, ctl, dir, role string, there vmNICs) (roleH
 	// The NIC there is named from the next boot only when its link, as written, matches it.
 	value := driverValue(n.Driver)
 	if slices.ContainsFunc(drivers, func(d string) bool { return driverMatches(value, d) }) {
+		// The boots alone write its .link file in networkd's directory: there as recorded, one ran
+		// since the attach, and its NIC was named by it, or something else keeps it from the name.
+		path := filepath.Join(networkd, attachedLink(name, role))
+		if link, err := readLink(path); err == nil && link.MAC == n.MAC && link.Driver == value {
+			why := fmt.Sprintf("its NIC (%s) is recorded and there, and a boot since the attach did not name it so", n.MAC)
+			if _, held, err := there.holder(role); err != nil || held {
+				return nameFreeHint(why, role, ctl, there)
+			}
+			return roleHint{why + fmt.Sprintf(" (its link: %s)", path),
+				fmt.Sprintf("`udevadm test-builtin net_setup_link /sys/class/net/<its name now>` tells the .link file that names it instead: remove that file, then `sudo %s reboot`", ctl)}, nil
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return roleHint{}, err
+		}
 		return roleHint{fmt.Sprintf("its NIC (%s) is recorded and there, and is named so from the next boot", n.MAC), fmt.Sprintf("`sudo %s reboot`", ctl)}, nil
 	}
 	cmd := fmt.Sprintf("sudo %s network attach --role %s --mac %s --mode %s", ctl, role, n.MAC, cmp.Or(n.Mode, IfaceNone))

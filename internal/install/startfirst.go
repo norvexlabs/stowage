@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"os"
 	"path"
 	"regexp"
@@ -21,6 +23,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/norvexlabs/stowage/internal/lint"
 	"github.com/norvexlabs/stowage/internal/spec"
 )
@@ -29,9 +33,10 @@ import (
 // which a start compares to recreate the container when it changed.
 const hashLabel = "com.docker.compose.config-hash"
 
-// NetworksFile records, in the install's directory, the digest of the stack's networks as the
-// last start that came up ran them: a start that changes them replaces its start-first services
-// stop-first, as Compose makes a changed network again under every container on it.
+// NetworksFile records, in the install's directory, the digest of each of the stack's networks as
+// the last start that came up ran them (a JSON object, by the network's key in the compose file):
+// a start that makes or changes one removes the readers (ReaderLabel) and replaces stop-first the start-first services an overlap would
+// have Compose make it again under (overlapNetworks).
 const NetworksFile = ".stowage-networks"
 
 // UpdateVolume is the volume a start-first service's update_socket directory mounts: one per
@@ -48,9 +53,10 @@ func updateVolumeName(project, service string) string { return project + "_" + U
 // stop-first, when it runs with a fixed name or address, a port published from a network of its
 // own (an L4 route's on Docker), in another's network namespace, with another service in its
 // namespaces or mounting its volumes (joiner), or a volume that awaits its uid (fresh: the start
-// gives it its uid once the containers are made), when the stack's networks differ from those
-// of the last start that came up (prevNetworks, which takeNetworks read), and while the start is
-// unjudged (the install awaits its data: nothing judges the new container's health).
+// gives it its uid once the containers are made), when a network its overlap would have Compose
+// check differs from the last start's that came up (networksMovedFor), and while the start is
+// unjudged (the install awaits its data: nothing judges the new container's health). It first reads
+// the networks this start runs, for their record, and removes the readers when one changed.
 func (in *Installer) startFirst(ctx context.Context, environ []string, m *composeModel, fresh []string) error {
 	var names []string
 	for _, name := range sortedKeys(in.R.Spec.Services) {
@@ -58,47 +64,32 @@ func (in *Installer) startFirst(ctx context.Context, environ []string, m *compos
 			names = append(names, name)
 		}
 	}
-	if len(names) == 0 {
-		in.networks = "" // not recorded: a later start finds none
-		return nil
-	}
-	raw, err := in.O.Docker.Run(ctx, Cmd{Args: append(in.composeBase(), "config", "--format", "json"), Env: environ})
-	if err != nil {
-		return fmt.Errorf("reading the stack's configuration: %w", err)
-	}
-	var cfg struct {
-		Name     string                `json:"name"`
-		Services map[string]runService `json:"services"`
-		Networks json.RawMessage       `json:"networks"`
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return fmt.Errorf("reading the stack's configuration: %w", err)
-	}
-	// Over a canonical encoding (keys sorted), so Compose's layout of its output is no change.
-	var nets any
-	if len(cfg.Networks) > 0 {
-		if err := json.Unmarshal(cfg.Networks, &nets); err != nil {
-			return fmt.Errorf("reading the stack's networks: %w", err)
-		}
-	}
-	canon, err := json.Marshal(nets)
+	run, err := in.runStack(m)
 	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256(canon)
-	in.networks = hex.EncodeToString(sum[:])
-	networks := ""
-	switch {
-	case in.prevNetworksErr != nil:
-		networks = fmt.Sprintf("the record of the stack's networks cannot be read (%v)", in.prevNetworksErr)
-	case in.prevNetworks == "":
-		networks = "no start that came up recorded the stack's networks"
-	case in.prevNetworks != in.networks:
-		networks = "this start changes the stack's networks"
+	raw, err := json.Marshal(run.networks)
+	if err != nil {
+		return err
+	}
+	in.networks = string(raw)
+	// Before the first `up`: Compose stops the containers on a network it makes again, then fails,
+	// the stack stopped, on a reader still there.
+	if in.networksChanged(run, sortedKeys(run.networks)) != "" {
+		if err := in.removeReaders(ctx, environLookup(environ)("COMPOSE_PROJECT_NAME"), false); err != nil {
+			return err
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	eng, err := in.readEngine(ctx, environ, m, names)
+	if err != nil {
+		return err
 	}
 	for _, name := range dependencyOrder(m, names) {
-		svc := cfg.Services[name]
-		why, join := "", joiner(cfg.Services, name, cfg.Name)
+		svc := run.services[name]
+		why, join, networks := "", joiner(run.services, name, m.Name), in.networksMovedFor(m, run, name)
 		switch {
 		case in.unjudged:
 			why = "the install awaits its data, and no start judges a new container's health before the wait ends"
@@ -121,11 +112,243 @@ func (in *Installer) startFirst(ctx context.Context, environ []string, m *compos
 				}
 			}
 		}
-		if err := in.overlap(ctx, environ, m, name, why); err != nil {
+		if err := in.overlap(ctx, eng, name, why); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// stackRun is the stack as the start runs it: the model with what the installer adds to it
+// (ContentCompose), as Compose merges the two.
+type stackRun struct {
+	services map[string]runService
+	// networks is the digest of each network's definition (mergedNetwork), by its key in the
+	// compose file.
+	networks map[string]string
+}
+
+// runStack is m with ContentCompose as this start wrote it: a setting of one value replaced, a
+// list added to, the networks a service joins together, none on the host's network. It is read of
+// the file, so no second `docker compose config` renders what the installer wrote itself.
+func (in *Installer) runStack(m *composeModel) (stackRun, error) {
+	var added struct {
+		Services map[string]runService `json:"services"`
+		Networks map[string]any        `json:"networks"`
+	}
+	raw, err := os.ReadFile(in.path(ContentCompose))
+	if err != nil && !errors.Is(err, os.ErrNotExist) { // without one, composeBase names none
+		return stackRun{}, err
+	}
+	var doc any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return stackRun{}, fmt.Errorf("%s: %w", ContentCompose, err)
+	}
+	// Through JSON: runService is read by the keys `docker compose config` gives.
+	if raw, err = json.Marshal(doc); err == nil {
+		err = json.Unmarshal(raw, &added)
+	}
+	if err != nil {
+		return stackRun{}, fmt.Errorf("%s: %w", ContentCompose, err)
+	}
+	run := stackRun{services: map[string]runService{}, networks: map[string]string{}}
+	for name, svc := range m.Services {
+		s, a := svc.runService, added.Services[name]
+		s.NetworkMode = cmp.Or(a.NetworkMode, svc.NetworkMode)
+		s.ContainerName, s.MacAddress = cmp.Or(a.ContainerName, s.ContainerName), cmp.Or(a.MacAddress, s.MacAddress)
+		s.Pid, s.Ipc = cmp.Or(a.Pid, s.Pid), cmp.Or(a.Ipc, s.Ipc)
+		s.VolumesFrom = slices.Concat(s.VolumesFrom, a.VolumesFrom)
+		s.Links = slices.Concat(s.Links, a.Links)
+		s.ExternalLinks = slices.Concat(s.ExternalLinks, a.ExternalLinks)
+		s.Ports = slices.Concat(s.Ports, a.Ports)
+		s.Networks = map[string]*fixedAddress{}
+		if s.NetworkMode != "host" {
+			for n, v := range svc.Networks {
+				s.Networks[n] = addressOf(v)
+			}
+			for n, v := range a.Networks {
+				if v.fixed() || s.Networks[n] == nil {
+					s.Networks[n] = v
+				}
+			}
+		}
+		run.services[name] = s
+	}
+	keys := map[string]bool{}
+	for n := range m.Networks {
+		keys[n] = true
+	}
+	for n := range added.Networks {
+		keys[n] = true
+	}
+	for n := range keys {
+		// Over a canonical encoding (keys sorted), so Compose's layout of its output is no change.
+		canon, err := json.Marshal(mergedNetwork(m.Name, n, m.Networks[n].def, added.Networks[n]))
+		if err != nil {
+			return stackRun{}, err
+		}
+		sum := sha256.Sum256(canon)
+		run.networks[n] = hex.EncodeToString(sum[:])
+	}
+	return run, nil
+}
+
+// mergedNetwork is the definition of the network key of project as Compose runs it: def, as
+// `docker compose config` renders it, with what the installer adds to it (added). A setting is the
+// same whichever of the two gives it. What is not known to merge or to read as one thing is kept
+// apart, both halves whole, so a change of either is a change: a missed one would let an overlap
+// stop containers, a false one costs a stop-first replacement.
+func mergedNetwork(project, key string, def, added any) any {
+	d, okD := def.(map[string]any)
+	a, okA := added.(map[string]any)
+	if def != nil && !okD || added != nil && !okA {
+		return []any{def, added}
+	}
+	net := maps.Clone(d)
+	if net == nil {
+		net = map[string]any{}
+	}
+	for k, v := range a {
+		was, both := net[k]
+		if !both {
+			net[k] = v
+			continue
+		}
+		switch k {
+		case "driver_opts", "labels":
+			x, okX := networkSettings(was)
+			y, okY := networkSettings(v)
+			if !okX || !okY {
+				net[k] = []any{was, v}
+				continue
+			}
+			maps.Copy(x, y)
+			net[k] = x
+		case "enable_ipv6", "driver", "name":
+			net[k] = v // the later file's
+		default:
+			if o, ok := was.(map[string]any); was != nil && (!ok || len(o) > 0) {
+				net[k] = []any{was, v}
+			} else {
+				net[k] = v
+			}
+		}
+	}
+	for _, k := range []string{"driver_opts", "labels", "ipam"} {
+		v, ok := net[k]
+		if !ok {
+			continue
+		}
+		if k != "ipam" {
+			if o, ok := networkSettings(v); ok {
+				v = o
+				net[k] = o
+			}
+		}
+		if o, ok := v.(map[string]any); v == nil || ok && len(o) == 0 {
+			delete(net, k) // rendered empty, or not at all: none
+		}
+	}
+	// The name Compose gives a network that has none, which its rendering holds.
+	if _, ok := net["name"]; !ok && project != "" && net["external"] == nil {
+		net["name"] = project + "_" + key
+	}
+	return net
+}
+
+// networkSettings is a network's driver_opts or labels as Compose reads them, a mapping or a list
+// of KEY=VALUE: each value its text. false for any other form, or a number whose text is not
+// certain. The map is the caller's to change.
+func networkSettings(v any) (map[string]any, bool) {
+	out := map[string]any{}
+	switch v := v.(type) {
+	case nil:
+	case map[string]any:
+		for k, e := range v {
+			switch e := e.(type) {
+			case nil:
+				out[k] = ""
+			case string:
+				out[k] = e
+			case bool:
+				out[k] = strconv.FormatBool(e)
+			case float64:
+				if e != math.Trunc(e) || math.Abs(e) >= 1<<53 {
+					return nil, false
+				}
+				out[k] = strconv.FormatFloat(e, 'f', -1, 64)
+			default:
+				return nil, false
+			}
+		}
+	case []any:
+		for _, e := range v {
+			t, ok := e.(string)
+			if !ok {
+				return nil, false
+			}
+			k, val, _ := strings.Cut(t, "=")
+			out[k] = val
+		}
+	default:
+		return nil, false
+	}
+	return out, true
+}
+
+// addressOf is what a service's entry of a network, as `docker compose config` renders it, fixes
+// of its address.
+func addressOf(v any) *fixedAddress {
+	o, _ := v.(map[string]any)
+	get := func(k string) string { s, _ := o[k].(string); return s }
+	return &fixedAddress{IPv4: get("ipv4_address"), IPv6: get("ipv6_address"), MAC: get("mac_address")}
+}
+
+// overlapNetworks are the networks the overlap's `up` of service checks, and makes again when their
+// definition changed, sorted: those service joins and those of the services it depends on, theirs
+// included. `--no-deps` starts none of these, yet Compose keeps their networks in the project it
+// brings up, and stops the containers on one it makes again.
+func overlapNetworks(m *composeModel, run stackRun, service string) []string {
+	joined := map[string]bool{}
+	for _, name := range append(sortedKeys(dependencies(m, service)), service) {
+		s := run.services[name]
+		for n := range s.Networks {
+			joined[n] = true
+		}
+		if len(s.Networks) == 0 && s.NetworkMode == "" {
+			joined["default"] = true
+		}
+	}
+	return sortedKeys(joined)
+}
+
+// networksMovedFor is why service cannot overlap for its networks (overlapNetworks), "" when each
+// is as the last start that came up ran it.
+func (in *Installer) networksMovedFor(m *composeModel, run stackRun, service string) string {
+	return in.networksChanged(run, overlapNetworks(m, run, service))
+}
+
+// networksChanged is why Compose may make one of the networks keys again, "" when each is as the
+// last start that came up ran it: what takeNetworks read (prevNetworks). A record that does not
+// read as this start's own does, an earlier Stowage's of one digest among them, tells nothing of
+// any network.
+func (in *Installer) networksChanged(run stackRun, keys []string) string {
+	if in.prevNetworksErr != nil {
+		return fmt.Sprintf("the record of the stack's networks cannot be read (%v)", in.prevNetworksErr)
+	}
+	if in.prevNetworks == "" {
+		return "no start that came up recorded the stack's networks"
+	}
+	var prev map[string]string
+	if err := json.Unmarshal([]byte(in.prevNetworks), &prev); err != nil {
+		return "the record of the stack's networks is not in this release's form"
+	}
+	for _, n := range keys {
+		if d := run.networks[n]; d == "" || prev[n] != d {
+			return "this start makes or changes the network " + n + ", which it or a service it depends on joins"
+		}
+	}
+	return ""
 }
 
 // runService is what startFirst reads of a service as the start runs it.
@@ -191,46 +414,33 @@ func joiner(services map[string]runService, service, project string) string {
 	return ""
 }
 
+// joinsFormat renders what a container of the engine joins, as joins reads it.
+const joinsFormat = "{{.Id}}|{{.Name}}|{{.HostConfig.NetworkMode}}|{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{range .HostConfig.VolumesFrom}}{{.}},{{end}}|{{range .HostConfig.Links}}{{.}},{{end}}{{range .NetworkSettings.Networks}}{{range .Links}}{{.}},{{end}}{{end}}"
+
 // joinedContainer is a container of the engine (running or not) that joins old's namespaces,
 // mounts its volumes or links to it, as the engine records them (container:<ID>, its name, or a
 // prefix of its ID no container is named), "" when none: the overlap would remove them with old. A
-// container gone between the listing and its reading is none; any other that does not read fails
-// the start.
-func (in *Installer) joinedContainer(ctx context.Context, old container) (string, error) {
-	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"ps", "--all", "--quiet", "--no-trunc"}})
-	if err != nil {
-		return "", fmt.Errorf("listing the engine's containers: %w", err)
+// container gone since the listing is none; any other that does not read fails the start.
+func (e *engineRead) joinedContainer(ctx context.Context, old container) (string, error) {
+	if err := e.list(ctx); err != nil {
+		return "", err
 	}
-	ids := strings.Fields(string(out))
-	if len(ids) == 0 {
-		return "", nil
-	}
-	const format = "{{.Id}}|{{.Name}}|{{.HostConfig.NetworkMode}}|{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{range .HostConfig.VolumesFrom}}{{.}},{{end}}|{{range .HostConfig.Links}}{{.}},{{end}}{{range .NetworkSettings.Networks}}{{range .Links}}{{.}},{{end}}{{end}}"
-	inspect := func(ids ...string) ([]byte, error) {
-		return in.O.Docker.Run(ctx, Cmd{Args: append([]string{"inspect", "--type", "container", "--format", format}, ids...)})
-	}
-	if out, err = inspect(ids...); err != nil {
-		// One at a time: a container removed meanwhile is none, any other error the start's.
-		out = nil
-		for _, id := range ids {
-			one, err := inspect(id)
-			if err != nil {
-				if gone.MatchString(err.Error()) {
-					continue
-				}
-				return "", fmt.Errorf("reading the engine's container %s: %w", id, err)
+	if e.joins == nil {
+		out, err := e.in.inspectHeld(ctx, joinsFormat, e.ids)
+		if err != nil {
+			return "", fmt.Errorf("reading the engine's containers: %w", err)
+		}
+		e.joins = [][]string{}
+		for line := range strings.Lines(string(out)) {
+			f := strings.Split(strings.TrimSpace(line), "|")
+			if len(f) != 7 {
+				return "", fmt.Errorf("reading the engine's containers: %q", line)
 			}
-			out = append(out, one...)
+			e.joins = append(e.joins, f)
 		}
 	}
-	var rows [][]string
 	names := map[string]bool{}
-	for line := range strings.Lines(string(out)) {
-		f := strings.Split(strings.TrimSpace(line), "|")
-		if len(f) != 7 {
-			return "", fmt.Errorf("reading the engine's containers: %q", line)
-		}
-		rows = append(rows, f)
+	for _, f := range e.joins {
 		names[strings.TrimPrefix(f[1], "/")] = true
 	}
 	name := strings.TrimPrefix(old.Name, "/")
@@ -239,7 +449,7 @@ func (in *Installer) joinedContainer(ctx context.Context, old container) (string
 		v = strings.TrimPrefix(lint.VolumesFromSource(v), "container:")
 		return v != "" && (v == old.ID || v == name || !names[v] && strings.HasPrefix(old.ID, v))
 	}
-	for _, f := range rows {
+	for _, f := range e.joins {
 		if f[0] == old.ID {
 			continue
 		}
@@ -321,6 +531,11 @@ func (in *Installer) inspectContainers(ctx context.Context, ids ...string) ([]co
 	if err != nil {
 		return nil, fmt.Errorf("reading its containers: %w", err)
 	}
+	return parseContainers(out)
+}
+
+// parseContainers reads what containerFormat rendered, a container a line.
+func parseContainers(out []byte) ([]container, error) {
 	var cs []container
 	for line := range strings.Lines(string(out)) {
 		f := strings.Split(strings.TrimSpace(line), "|")
@@ -332,27 +547,175 @@ func (in *Installer) inspectContainers(ctx context.Context, ids ...string) ([]co
 	return cs, nil
 }
 
-// unchanged reports whether each of cs runs service as this start runs it: its configuration's
-// digest and its image. None is changed: the start makes them.
-func (in *Installer) unchanged(ctx context.Context, environ []string, m *composeModel, service string, cs []container) (bool, error) {
-	if len(cs) == 0 {
-		return false, nil
+// inspectHeld inspects the containers ids by format, a line each, but those the engine no longer
+// holds: one removed since it was listed fails the whole inspection, which is run again without
+// the ones its error names. Any other error is returned.
+func (in *Installer) inspectHeld(ctx context.Context, format string, ids []string) ([]byte, error) {
+	for len(ids) > 0 {
+		out, err := in.O.Docker.Run(ctx, Cmd{Args: append([]string{"inspect", "--type", "container", "--format", format}, ids...)})
+		if err == nil {
+			return out, nil
+		}
+		var missing []string
+		for line := range strings.Lines(err.Error()) {
+			if gone.MatchString(line) {
+				missing = append(missing, line)
+			}
+		}
+		held := slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+			return slices.ContainsFunc(missing, func(line string) bool { return strings.Contains(line, id) })
+		})
+		if len(held) == len(ids) {
+			return nil, err
+		}
+		ids = held
 	}
-	out, err := in.O.Docker.Run(ctx, Cmd{Args: append(in.composeBase(), "config", "--hash", service), Env: environ})
-	if err != nil {
-		return false, fmt.Errorf("its configuration's digest: %w", err)
-	}
-	_, want, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
-	if out, err = in.O.Docker.Run(ctx, Cmd{Args: []string{"image", "inspect", "--format", "{{.Id}}", m.Services[service].Image}}); err != nil {
-		return false, fmt.Errorf("its image %s: %w", m.Services[service].Image, err)
-	}
-	image := strings.TrimSpace(string(out))
-	for _, c := range cs {
-		if want == "" || c.Hash != want || c.Image != image {
-			return false, nil
+	return nil, nil
+}
+
+// engineRead is what a start reads once for all its start-first services: the digest of each
+// service's configuration and its image's ID, which nothing of the start changes, and a snapshot
+// of the engine's containers. The snapshot serves until an overlap runs (stale): the overlap
+// replaces a container others depend on, and waits as long as its app takes to be healthy, while
+// a dependency can fail or a container join another's. The next service then takes a new one.
+type engineRead struct {
+	in       *Installer
+	environ  []string
+	m        *composeModel
+	services map[string]bool   // the start-first services and those they depend on
+	hashes   map[string]string // by service
+	images   map[string]string // by reference; one the batch did not give is read alone (imageID)
+
+	listed     bool
+	ids        []string               // every container of the engine
+	containers map[string][]container // by service, of services
+	joins      [][]string             // joinsFormat's fields of ids, nil until read
+}
+
+// readEngine reads the digests of names' and their dependencies' services, before any snapshot:
+// what the snapshot tells is then as fresh as it can be when an overlap follows.
+func (in *Installer) readEngine(ctx context.Context, environ []string, m *composeModel, names []string) (*engineRead, error) {
+	e := &engineRead{in: in, environ: environ, m: m, services: map[string]bool{}, hashes: map[string]string{}, images: map[string]string{}}
+	for _, name := range names {
+		e.services[name] = true
+		for d := range dependencies(m, name) {
+			e.services[d] = true
 		}
 	}
-	return true, nil
+	out, err := in.O.Docker.Run(ctx, Cmd{Args: append(in.composeBase(), "config", "--hash", "*"), Env: environ})
+	if err != nil {
+		return nil, fmt.Errorf("the digests of the services' configurations: %w", err)
+	}
+	for line := range strings.Lines(string(out)) {
+		if name, hash, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
+			e.hashes[name] = hash
+		}
+	}
+	var refs []string
+	for _, name := range sortedKeys(e.services) {
+		if ref := m.Services[name].Image; ref != "" && !slices.Contains(refs, ref) {
+			refs = append(refs, ref)
+		}
+	}
+	if len(refs) == 0 {
+		return e, nil
+	}
+	// One the engine does not hold fails the batch, and is an error only for a service that has a
+	// container: each is then read as it is asked for.
+	if out, err = in.O.Docker.Run(ctx, Cmd{Args: append([]string{"image", "inspect", "--format", "{{.Id}}"}, refs...)}); err == nil {
+		if ids := strings.Fields(string(out)); len(ids) == len(refs) {
+			for i, ref := range refs {
+				e.images[ref] = ids[i]
+			}
+		}
+	}
+	return e, nil
+}
+
+// imageID is the ID of the image ref names.
+func (e *engineRead) imageID(ctx context.Context, ref string) (string, error) {
+	if id := e.images[ref]; id != "" {
+		return id, nil
+	}
+	out, err := e.in.O.Docker.Run(ctx, Cmd{Args: []string{"image", "inspect", "--format", "{{.Id}}", ref}})
+	if err != nil {
+		return "", err
+	}
+	e.images[ref] = strings.TrimSpace(string(out))
+	return e.images[ref], nil
+}
+
+// list takes the snapshot when there is none: the engine's containers, and what each of the
+// services' runs, a container as `docker compose ps --all` gives it (its project, its service, a
+// configuration's digest). One removed meanwhile is none.
+func (e *engineRead) list(ctx context.Context) error {
+	if e.listed {
+		return nil
+	}
+	format := `{{.ID}}|{{if and (.Label "` + hashLabel + `") (eq (.Label "com.docker.compose.project") ` + strconv.Quote(e.m.Name) + `)}}{{.Label "com.docker.compose.service"}}{{end}}`
+	out, err := e.in.O.Docker.Run(ctx, Cmd{Args: []string{"ps", "--all", "--no-trunc", "--format", format}})
+	if err != nil {
+		return fmt.Errorf("listing the engine's containers: %w", err)
+	}
+	var ids, own []string
+	service := map[string]string{} // by container
+	for line := range strings.Lines(string(out)) {
+		if line = strings.TrimSpace(line); line == "" {
+			continue // an engine without containers
+		}
+		id, name, ok := strings.Cut(line, "|")
+		if !ok || id == "" {
+			return fmt.Errorf("listing the engine's containers: %q", line)
+		}
+		ids = append(ids, id)
+		if e.services[name] {
+			own = append(own, id)
+			service[id] = name
+		}
+	}
+	if out, err = e.in.inspectHeld(ctx, containerFormat, own); err != nil {
+		return fmt.Errorf("reading the stack's containers: %w", err)
+	}
+	cs, err := parseContainers(out)
+	if err != nil {
+		return err
+	}
+	e.ids, e.joins, e.containers = ids, nil, map[string][]container{}
+	for _, c := range cs {
+		e.containers[service[c.ID]] = append(e.containers[service[c.ID]], c)
+	}
+	e.listed = true
+	return nil
+}
+
+// stale drops the snapshot: the next read takes a new one.
+func (e *engineRead) stale() { e.listed = false }
+
+// of are service's containers, and whether each runs it as this start does: its configuration's
+// digest and its image. None is changed: the start makes them.
+func (e *engineRead) of(ctx context.Context, service string) (cs []container, same bool, err error) {
+	if err := e.list(ctx); err != nil {
+		return nil, false, err
+	}
+	cs = e.containers[service]
+	if len(cs) == 0 {
+		return nil, false, nil
+	}
+	want := e.hashes[service]
+	if want == "" {
+		return nil, false, errors.New("its configuration's digest: docker compose config --hash gives none")
+	}
+	ref := e.m.Services[service].Image
+	image, err := e.imageID(ctx, ref)
+	if err != nil {
+		return nil, false, fmt.Errorf("its image %s: %w", ref, err)
+	}
+	for _, c := range cs {
+		if c.Hash != want || c.Image != image {
+			return cs, false, nil
+		}
+	}
+	return cs, true, nil
 }
 
 // dependencies are the services service depends on, theirs included, each true when every service
@@ -413,23 +776,19 @@ func dependencyOrder(m *composeModel, names []string) []string {
 // several containers, one not running or not healthy, an anonymous volume (which the new container
 // would not get), a dependency the start makes, changes or finds not serving, or why startFirst
 // gives.
-func (in *Installer) overlap(ctx context.Context, environ []string, m *composeModel, service, why string) error {
+func (in *Installer) overlap(ctx context.Context, eng *engineRead, service, why string) error {
 	stopFirst := func(why string) error {
 		in.O.logf("services.%s.update: %s, so this start replaces it stop-first", service, why)
 		return nil
 	}
-	cs, err := in.containers(ctx, environ, service)
-	if err != nil {
-		return fmt.Errorf("services.%s: %w", service, err)
-	}
-	if len(cs) == 0 {
-		return nil // none: the stack's start makes it
-	}
-	same, err := in.unchanged(ctx, environ, m, service, cs)
+	environ, m := eng.environ, eng.m
+	cs, same, err := eng.of(ctx, service)
 	if err != nil {
 		return fmt.Errorf("services.%s: %w", service, err)
 	}
 	switch {
+	case len(cs) == 0:
+		return nil // none: the stack's start makes it
 	case same:
 		return nil // the stack's start leaves it as it is
 	case why != "":
@@ -448,11 +807,7 @@ func (in *Installer) overlap(ctx context.Context, environ []string, m *composeMo
 	}
 	deps := dependencies(m, service)
 	for _, d := range sortedKeys(deps) {
-		dcs, err := in.containers(ctx, environ, d)
-		if err != nil {
-			return fmt.Errorf("services.%s: %w", d, err)
-		}
-		ok, err := in.unchanged(ctx, environ, m, d, dcs)
+		dcs, ok, err := eng.of(ctx, d)
 		if err != nil {
 			return fmt.Errorf("services.%s: %w", d, err)
 		}
@@ -463,12 +818,13 @@ func (in *Installer) overlap(ctx context.Context, environ []string, m *composeMo
 			return stopFirst("this start makes or changes its dependency " + d + ", or finds it not serving")
 		}
 	}
-	if j, err := in.joinedContainer(ctx, cs[0]); err != nil {
+	if j, err := eng.joinedContainer(ctx, cs[0]); err != nil {
 		return fmt.Errorf("services.%s: %w", service, err)
 	} else if j != "" {
 		return stopFirst("the container " + j + " joins its container's namespaces, mounts its volumes or links to it")
 	}
 	old := cs[0].ID
+	eng.stale()
 	if signalled, err := in.startBeside(ctx, environ, m.Name, service, old); err != nil {
 		var before beforeUp
 		switch {
@@ -584,7 +940,7 @@ func (in *Installer) startBeside(ctx context.Context, environ []string, project,
 		}
 	}
 	in.O.logf("services.%s: start-first: the new container starts beside the old one", service)
-	if _, err := in.O.Docker.Run(ctx, Cmd{Args: up, Env: environ, Stream: in.O.Log}); err != nil {
+	if _, err := in.onNetworks(ctx, Cmd{Args: up, Env: environ, Stream: in.O.Log}); err != nil {
 		return false, err
 	}
 	cs, err := in.containers(ctx, environ, service)
@@ -907,7 +1263,7 @@ func (in *Installer) keepNetworks() {
 	}
 }
 
-// recordNetworks records the digest of the networks the start that came up ran (NetworksFile);
+// recordNetworks records the digests of the networks the start that came up ran (NetworksFile);
 // takeNetworks removed the last one, so a write that fails leaves none.
 func (in *Installer) recordNetworks() error {
 	if in.networks == "" {

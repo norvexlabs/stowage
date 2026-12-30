@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"regexp"
 	"strings"
@@ -51,6 +54,9 @@ type schema struct {
 	stack *EnvFile
 	// sql, when set, runs a query in its place (on Kubernetes, in a pod).
 	sql func(ctx context.Context, q string) (string, error)
+	// own gives each command a container name and a compose file of its own, for a reader that
+	// holds no lock (the `schema` verb); a lifecycle run's have fixed names, which its lock guards.
+	own bool
 }
 
 // on reports whether the release checks schemas at all.
@@ -193,9 +199,21 @@ func (s schema) call(ctx context.Context, image *EnvFile, req map[string]any, re
 	if err != nil {
 		return fmt.Errorf("database.schema_compat: %w", err)
 	}
-	return s.in.runCommand(ctx, commandRun{what: "the schema-compat command", service: SchemaService, file: SchemaCompose,
-		name: containerName(s.stack, SchemaService)}, c, image, s.stack, req, resp)
+	run := commandRun{what: "the schema-compat command", service: SchemaService, file: SchemaCompose, name: containerName(s.stack, SchemaService)}
+	if s.own {
+		var b [4]byte
+		if _, err := io.ReadFull(s.in.O.rand(), b[:]); err != nil {
+			return err
+		}
+		id := hex.EncodeToString(b[:])
+		run.file, run.name, run.reader = schemaRunPrefix+id+".yaml", run.name+"-"+id, true
+	}
+	return s.in.runCommand(ctx, run, c, image, s.stack, req, resp)
 }
+
+// schemaRunPrefix begins the compose file of a run of the `schema` verb's (schema.own), its id and
+// .yaml after it.
+const schemaRunPrefix = ".stowage-schema-"
 
 // commandRun is where runCommand runs a provider's command: the service it adds to the stack, in
 // file (in the install directory), as the container name.
@@ -203,6 +221,8 @@ type commandRun struct {
 	what, service, file, name string
 	// labels are the container's own, beside Compose's.
 	labels map[string]string
+	// reader: the run holds no lifecycle lock, and its container is labelled so (ReaderLabel).
+	reader bool
 }
 
 // runCommand runs one op of a `command` provider, c, in a confined container of the image its
@@ -227,6 +247,13 @@ func (in *Installer) runCommand(ctx context.Context, r commandRun, c providers.R
 		return err
 	}
 	files := in.declaredFiles(c.Keys())
+	if len(files) > 0 {
+		unlock, err := flockWait(ctx, in.path(inputsLock), false)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
 	paths, err := in.commandFiles(stack, files)
 	if err != nil {
 		return err
@@ -236,8 +263,19 @@ func (in *Installer) runCommand(ctx context.Context, r commandRun, c providers.R
 	if hosts := in.targetHosts(); len(hosts) > 0 {
 		svc["extra_hosts"] = hosts
 	}
-	if len(r.labels) > 0 {
-		svc["labels"] = r.labels
+	timeout := 30 * schemaUnit
+	if c.TimeoutS > 0 {
+		timeout = time.Duration(c.TimeoutS) * schemaUnit
+	}
+	labels := maps.Clone(r.labels)
+	if r.reader {
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels[ReaderLabel] = readerUntil(timeout)
+	}
+	if len(labels) > 0 {
+		svc["labels"] = labels
 	}
 	file, err := serviceFile(r.what, r.service, svc)
 	if err != nil {
@@ -251,10 +289,6 @@ func (in *Installer) runCommand(ctx context.Context, r commandRun, c providers.R
 	if err != nil {
 		return err
 	}
-	timeout := 30 * schemaUnit
-	if c.TimeoutS > 0 {
-		timeout = time.Duration(c.TimeoutS) * schemaUnit
-	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out := &capped{limit: maxSchemaAnswer}
@@ -266,14 +300,21 @@ func (in *Installer) runCommand(ctx context.Context, r commandRun, c providers.R
 	})
 	op := req["op"]
 	if runCtx.Err() != nil {
+		cut := fmt.Errorf("%s: stopped after %s", op, timeout)
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("%s: %w", op, err)
+			cut = fmt.Errorf("%s: %w", op, err)
 		}
-		return fmt.Errorf("%s: stopped after %s", op, timeout)
+		if left := (notRemoved{}); errors.As(err, &left) {
+			cut = fmt.Errorf("%w; %w", cut, left)
+		}
+		return cut
 	}
 	var code interface{ ExitCode() int }
 	if errors.As(err, &code) && code.ExitCode() == 2 {
 		return command.ErrNoAnswer
+	}
+	if r.reader && readerKilled(err) {
+		return fmt.Errorf("%s: %w", op, errReaderKilled)
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", op, hookRanAs(err, user))

@@ -27,7 +27,7 @@ import (
 //	                                    one tar stream; it stays until the next one's job sweeps it,
 //	                                    or the daemon starts
 //	POST /v1/restore/input              a RestoreRequest's JSON on one line, then a backup's
-//	                                    tar stream: the restore of that backup (a job)
+//	                                    tar stream, or a dump an upgrade took: its restore (a job)
 //
 // The stream (writeArchive) is a tar of the backup's objects as a store holds them, encrypted,
 // the seal first, then the volumes' archives, and the dump (or the manifest) last; any corrupted or truncated
@@ -124,7 +124,9 @@ const maxRestoreLine = 64 << 10
 // restoreInput restores the backup of the archive its body carries after the request's line: the
 // archive is read into restoreInput (refused unless it is exactly one backup of the release the
 // install runs, whole), then restored from there as a backup kept on the host is, its digests
-// checked against the install's records or the backup's seal, which the archive carries.
+// checked against the install's records or the backup's seal, which the archive carries. A dump an
+// upgrade took, given in its place (formOf), is read and restored so too (importDump, checkDump):
+// the database alone, no volume touched.
 func (h *Hostd) restoreInput(w http.ResponseWriter, r *http.Request) {
 	br := bufio.NewReaderSize(r.Body, maxRestoreLine)
 	line, err := br.ReadSlice('\n')
@@ -132,7 +134,7 @@ func (h *Hostd) restoreInput(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, refuseAs(http.StatusBadRequest, "", "the request: a RestoreRequest's JSON on one line of at most %d bytes, then the archive", maxRestoreLine))
 		return
 	}
-	var req RestoreRequest
+	var req RestoreInputRequest
 	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil || !trailingSpace(dec) {
@@ -143,13 +145,8 @@ func (h *Hostd) restoreInput(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, refuseAs(http.StatusBadRequest, "", "object is the archive's: give none"))
 		return
 	}
-	in, pg, target, ids, err := h.restoreChecks(r, req)
-	if err != nil {
-		replyErr(w, err)
-		return
-	}
-	if err := h.judged(r.Context()); err != nil {
-		replyErr(w, err)
+	if req.Name != "" && !dumpName(req.Name) {
+		replyErr(w, refuseAs(http.StatusBadRequest, "", "name %q: no name of a dump an upgrade takes", req.Name))
 		return
 	}
 	// Refused before the archive is read: a job running would refuse it once read whole.
@@ -157,6 +154,16 @@ func (h *Hostd) restoreInput(w http.ResponseWriter, r *http.Request) {
 	err = h.slotRefusal(nil)
 	h.mu.Unlock()
 	if err != nil {
+		replyErr(w, err)
+		return
+	}
+	form := formOf(br)
+	in, pg, target, ids, err := h.restoreChecks(r, req.RestoreRequest, form)
+	if err != nil {
+		replyErr(w, err)
+		return
+	}
+	if err := h.judged(r.Context()); err != nil {
 		replyErr(w, err)
 		return
 	}
@@ -169,14 +176,19 @@ func (h *Hostd) restoreInput(w http.ResponseWriter, r *http.Request) {
 		os.RemoveAll(dir)
 		h.inputMu.Unlock()
 	}
-	obj, err := h.importArchive(r.Context(), br, dir, pg, target)
+	var obj string
+	if form == formArchive {
+		obj, err = h.importArchive(r.Context(), br, dir, pg, target)
+	} else {
+		obj, err = h.importDump(r.Context(), br, dir, form, req.Name)
+	}
 	if err != nil {
 		release()
 		replyErr(w, err)
 		return
 	}
 	req.Object = obj
-	h.startRestore(w, in, pg, req, ids, dir, release)
+	h.startRestore(w, in, pg, req.RestoreRequest, ids, dir, release)
 }
 
 // importArchive reads a backup's archive from r into dir, made afresh (root's alone): exactly the

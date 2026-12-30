@@ -419,6 +419,39 @@ func TestAHealthyBootOffTrialChangesNothing(t *testing.T) {
 	}
 }
 
+// The boot that crosses a schema baseline has deadline_after_reset_s to be healthy; any other,
+// deadline_s.
+func TestTheCrossingsBootHasItsOwnDeadline(t *testing.T) {
+	t.Parallel()
+	for _, crossed := range []string{"boot-1", "boot-0"} {
+		g := newGate(t, "active", onTrial, true)
+		g.gate.In.R.Spec.Shapes.Kairos = &spec.KairosShape{HealthGate: &spec.HealthGate{DeadlineS: 1, DeadlineAfterResetS: 10_000_000, PollS: 1}}
+		g.gate.In.O.BootIDFile = filepath.Join(t.TempDir(), "boot_id")
+		for p, id := range map[string]string{g.gate.In.O.BootIDFile: "boot-1", filepath.Join(g.dir, crossingBootFile): crossed} {
+			if err := os.WriteFile(p, []byte(id+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		g.probe.status = 503
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			for ctx.Err() == nil { // healthy long past deadline_s
+				time.Sleep(time.Millisecond)
+				g.probe.mu.Lock()
+				if g.probe.asked >= 20 {
+					g.probe.status = 200
+				}
+				g.probe.mu.Unlock()
+			}
+		}()
+		err := g.gate.Run(ctx)
+		cancel()
+		if own := crossed == "boot-1"; (err == nil) != own || g.rebooted() == own || strings.Contains(g.log.String(), "this boot crosses a schema baseline") != own {
+			t.Errorf("the crossing's boot %v: %v\n%s", own, err, g.log)
+		}
+	}
+}
+
 func TestTheGateWaitsUntilTheDeadline(t *testing.T) {
 	t.Parallel()
 	g := newGate(t, "active", onTrial, true)
@@ -740,7 +773,7 @@ func TestTheGateRemovesTheHealthContainersOfEarlierBoots(t *testing.T) {
 	if fmt.Sprint(removed) != "[aaa ccc]" {
 		t.Errorf("removed %v", removed)
 	}
-	// The check's own container is labelled with this boot.
+	// The check's own container is labelled with this boot, and as a reader.
 	g.gate.In.R, _ = bundledInstaller(t, "1.0.0", 1, func(s *spec.Spec) {
 		s.Health = spec.Provider{Name: "command", Config: map[string]any{"image": "api", "cmd": []any{"notes-api", "ready"}, "env": []any{}}}
 	})
@@ -748,7 +781,7 @@ func TestTheGateRemovesTheHealthContainersOfEarlierBoots(t *testing.T) {
 	if err := g.gate.In.ready(context.Background(), g.readEnv(), nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(file, HealthBootLabel+": boot2") {
+	if !strings.Contains(file, HealthBootLabel+": boot2") || !strings.Contains(file, ReaderLabel+": ") {
 		t.Errorf("the check's compose file:\n%s", file)
 	}
 	removed = nil
@@ -758,6 +791,41 @@ func TestTheGateRemovesTheHealthContainersOfEarlierBoots(t *testing.T) {
 	}
 	if len(removed) > 0 {
 		t.Errorf("removed with no boot id: %v", removed)
+	}
+}
+
+// A health command whose container a lifecycle run killed judged nothing: the gate asks once more
+// where that was its last poll, and the daemon answers the next request with a new check. A
+// command killed each time is not ready.
+func TestAKilledHealthCommandIsNoVerdict(t *testing.T) {
+	t.Parallel()
+	for _, always := range []bool{false, true} {
+		g := newGate(t, "", nil, false)
+		g.r, _ = bundledInstaller(t, "1.0.0", 1, func(s *spec.Spec) {
+			s.Health = spec.Provider{Name: "command", Config: map[string]any{"image": "api", "cmd": []any{"notes-api", "ready"}, "env": []any{}}}
+			s.Shapes.Kairos.HealthGate = &spec.HealthGate{DeadlineS: 1, DeadlineAfterResetS: 1, PollS: 1}
+		})
+		g.gate.In.R = g.r
+		g.gate.Unit = time.Nanosecond // the first poll is the last
+		asked := 0
+		g.docker.health = func(map[string]any) (string, error) {
+			if asked++; always && asked < 9 || asked == 1 { // a gate that asked for ever would end
+				return "", exitCode(137)
+			}
+			return `{"ready": true}`, nil
+		}
+		if err := g.gate.Run(context.Background()); (err != nil) != always || asked != 2 {
+			t.Errorf("killed always %v: %v, asked %d", always, err, asked)
+		}
+		asked = 0
+		h := daemon(g.env, &fakeHost{}).Handler()
+		var got [2]Health
+		for i := range got {
+			call(t, h, "GET", "/v1/health", nil, &got[i])
+		}
+		if got[0].Ready || !strings.Contains(got[0].Reason, "its container was killed") || got[1].Ready == always || asked != 2 {
+			t.Errorf("killed always %v: the daemon answered %+v, asked %d", always, got, asked)
+		}
 	}
 }
 
