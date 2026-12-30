@@ -69,6 +69,11 @@ os_allow_lines() {
 
 code=false hooks=false selfaudit=false release=false nftinput=false
 for f in "${changed[@]}"; do
+	# The recipes of the images Stowage supplies: beside their suites, the scan the release workflow
+	# refuses a release by, as only it reads the packages a base carries.
+	case $f in
+	internal/front/Dockerfile | internal/backup/Dockerfile | internal/chown/Dockerfile | internal/sbom/Dockerfile) selfaudit=true ;;
+	esac
 	case $f in
 	*.md | LICENSE) continue ;;
 	esac

@@ -39,8 +39,9 @@ follow [SemVer](https://semver.org/).
   unfinished ones of an earlier Stowage included, and says what they take.
 - `health_gate.deadline_after_reset_s` now applies: the boot that crosses a schema baseline (`reset-db
   --new-baseline`) has that long to be healthy.
-- The VM's backup runner is built on Alpine 3.25.1, which carries the fixed zlib, OpenSSL and BusyBox by
-  itself: its packages no longer depend on the day it is built.
+- The VM's backup runner is built on Alpine 3.25.1, which carries the fixed zlib and OpenSSL by itself;
+  BusyBox alone is still raised over it, past CVE-2026-38753, CVE-2026-38755, CVE-2026-124747 and
+  CVE-2025-60876.
 - `mirror import` pushes a blob over 1 MiB in chunks, as `ship` pushes a disk: after a cut it goes on from
   the last byte the registry acknowledged, instead of from zero.
 - A published disk records its file's size: `vm create` refuses another file of that name at once, and its

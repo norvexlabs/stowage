@@ -197,7 +197,8 @@ docs-only: a test reads it, so a change to it runs `make check`. Every other com
    the lifecycle suites, as `internal/publish`; `internal/graph` (every ship's skip and re-tag
    decision) e2e, the lifecycle suites and e2e-kairos; `examples/full/audit-allow.yaml` e2e-full and
    e2e-full-k8s, and e2e-full-vm when an entry of artifact `os` or `"*"` changes; Stowage's own
-   `audit-allow.yaml`, `test/selfaudit/` and `internal/publish/docker.go` (the recipe cache its builds share with `ship`) `make self-audit` after lint; `.github/workflows/`,
+   `audit-allow.yaml`, `test/selfaudit/`, `internal/publish/docker.go` (the recipe cache its builds share with `ship`) and the recipes of the images Stowage supplies
+   (`internal/front`'s, `internal/backup`'s, `internal/chown`'s and `internal/sbom`'s `Dockerfile`) `make self-audit` after lint; `.github/workflows/`,
    `test/release.sh` and `test/release-notes.sh` (the release workflow's reading of CHANGELOG.md)
    `test/release.sh` after lint; `internal/lint`, `internal/workflow` (the GitHub workflows it writes: no suite runs them), `internal/testutil`, `docs/`, `.gitignore` and
    `test/gate.sh` none. A path no rule

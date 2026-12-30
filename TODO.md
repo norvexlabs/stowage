@@ -33,7 +33,8 @@ Cloud alone proven.
      and `libcrypto3>=3.5.10-r0` (OpenSSL, CVE-2026-107496, -88823, -95691, -95692, -107493,
      -107494, -121482, -124709, -84786), `busybox`, `busybox-binsh` and `ssl_client>=1.37.0-r35`
      (BusyBox, CVE-2026-140044, CVE-2026-38753, CVE-2026-38754, CVE-2026-38755, CVE-2026-124747,
-     CVE-2025-60876) in `internal/front/Dockerfile`.
+     CVE-2025-60876) in `internal/front/Dockerfile`; the same three at `>=1.38.0-r13` in
+     `internal/backup/Dockerfile`, over alpine 3.25.1 (1.38.0-r9), the latest on 2026-12-30.
      These make the image depend on what Alpine's mirror serves at build time, so the recipe's
      digest no longer decides the image. The canonical form is a base image whose own build
      carries the fix: repin its digest and drop the raise. Checked 2026-12-17: the latest builds
