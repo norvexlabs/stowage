@@ -345,6 +345,7 @@ rc=0; "${CTL[@]}" restore --dir "$D" --input "$WORK/pull.tar" --identity "$AGE_K
 [[ $rc != 0 ]] && grep -q 'this install recorded no digest of it' "$WORK/pull-unrec.txt" || { cat "$WORK/pull-unrec.txt"; fail "an archive this install has no record of was restored without --unrecorded"; }
 "${CTL[@]}" restore --dir "$D" --input "$WORK/pull.tar" --identity "$AGE_KEY" --yes --unrecorded >"$WORK/pull-unrec.txt" 2>&1 || { cat "$WORK/pull-unrec.txt"; fail "restore --input --unrecorded"; }
 cp "$WORK/backup-key.env" "$D/.env" || fail "the install's .env back"
+mv "$WORK/backup-digests.json" "$D/backup-digests.json" || fail "the backups' digests back"
 [[ $(docker exec "$(pg)" psql -U notes -d notes -tAc 'SELECT count(*) FROM e2e_backup') == 1 ]] || fail "restore --input --unrecorded did not bring the backup's data back"
 # Kept on the host (no destination): listed as local, exported, restored.
 "${CTL[@]}" backup config --dir "$D" --keep-local 1 --recipient "$AGE_RECIPIENT" >"$WORK/keep-config.txt" 2>&1 || { cat "$WORK/keep-config.txt"; fail "backup config --keep-local"; }
