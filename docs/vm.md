@@ -66,6 +66,7 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
 <short>-stow backup run --output FILE|- [--recipient age1…]… [--profile P] [--json]   # back up now and stream it out as one archive, no settings needed
 <short>-stow backup export OBJECT -o FILE|- [--json]   # stream a backup kept on the host out as one archive
 <short>-stow backup status|list [--json]   # the settings, the next and the last backup; the destination's backups and those kept on the host
+<short>-stow backup remove OBJECT [--yes] [--last] [--dry-run] [--json] [--accessible]   # delete one backup, from the host or the destination, with its archives, its seal and its recorded digests
 <short>-stow backup verify [--destination REMOTE:PATH] [--rclone-config FILE|-] [--recipient age1…]…   # write a probe file, as a job it waits for; the flags try settings unsaved
 <short>-stow reboot|shutdown [--drain-secs N]   # 0 to 600, default 30
 ```
@@ -1552,9 +1553,7 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   --min-age`), then — whatever the retention — the profile's volume archives and seals whose dump is gone (retention goes by the
   dump's age; one younger than two hours may be a backup's still running, another install's in a
   shared destination, and stays); a profile the release no longer declares is never pruned: its
-  backups stay, and `backup list` marks them; no verb deletes them — the destination's own tools
-  do (with rclone and the config given to `backup config`, `rclone deletefile
-  <destination>/<name>` for each of the backup's objects, its volume archives included). A
+  backups stay, and `backup list` marks them, until `backup remove` deletes them (below). A
   pruning that fails is logged and recorded, the backup stands. A backup takes at
   most an hour. `backup run` is a job (`<short>-stow` prints its log as it runs; refused until
   `<name>.service` ran, during another job, and once a reboot is scheduled); its last run —
@@ -1659,6 +1658,51 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   `the backups are kept on the host (keep_local): there is no destination to verify`). A release whose spec has no `pg-age-rclone` backup refuses every
   `backup` verb (409), but the timer's run. `backup status` shows a backup running, the one an
   `upgrade` takes first included.
+- `backup remove OBJECT` deletes one backup `backup list` names — of a profile the release dropped,
+  kept on the host by settings changed since, or any other — for good: its dump (or manifest), its
+  volumes' archives, its seal and its records in `backup-digests.json`. It is taken from the host
+  when `backups/` there holds anything of it, else from the settings' destination, as `restore`
+  reads it (one in another destination needs that destination's settings, or its own tools; the one
+  `backup run --output` left there to stream goes at the next, and is refused here: see below). It
+  prints the backup, where it goes from and each object with its size, then asks, on the terminal
+  (`--accessible`: a plain line); `--yes` (`-y`) removes without asking, and with neither a terminal
+  nor `--yes` it is refused. `--dry-run` runs every check, prints what goes and removes nothing.
+  `--json` prints one object instead, once done (or under `--dry-run`): `{"object", "where",
+  "local", "objects": [{"name", "size"}], "bytes", "last", "recorded", "removed"}` (`local` left
+  out for the destination's; the job's log on standard error).
+  - The dump goes first, so a removal cut anywhere (the connection, the daemon, the host) leaves
+    nothing `backup list` shows or `restore` takes; then the archives and the seal; the records
+    last. The same command again finds what is left and finishes: it prints `left       no backup any
+    more: what a removal or a backup cut off left of it`, or `left       its recorded digests alone`.
+    A dump that cannot be deleted fails the removal with nothing else removed; another object that
+    cannot fails it once the rest went, each named. A removal takes at most an hour, each object in a
+    destination at most a minute.
+  - Refused (exit 3, nothing removed): a name that is no backup of the project (400, `"<object>" is not a
+    backup of <name>`); one found neither on the host nor in the destination (404, `<object> is not in
+    …`); the last backup, or one the destination cannot be read to tell of (below), unless
+    `--last`, which removes it all the same, with `warning: no other backup of <name> that replaces it
+    is known to be left`; one `backup run --output` took that is still on the host (its recorded
+    digests prove it until the next `backup run --output` removes it); while another job runs (a backup, a restore, an upgrade; on Docker it waits for a backup or
+    restore of the install to end) or a reboot is scheduled; one kept on the host while an export
+    streams; archives in a destination with no dump, less than two hours old and never recorded by
+    this install (another install's backup may be running); and what goes having changed since it
+    was shown. A destination that cannot be read fails it (exit 1) when the host does not hold the
+    backup.
+  - A backup is the last unless another, on the host or in the settings' destination, is one this
+    install restores for certain: its digest recorded by this install (a seal beside it is not enough:
+    another install's backup in a shared destination has one), taken from the release the install runs
+    and of a profile that keeps every row (`all`, without exclusions). So `--last` is also asked for the
+    backup of an earlier release until one of the running release is taken, and always by a project
+    with no such profile. The listing and the records alone are read: not whether the other's archives
+    are all there and whole, nor its digest still right, nor whether you hold the identity that opens it
+    — `restore` checks those. Restore from a backup before you remove the one it replaces, when that
+    matters.
+  - A copy exported earlier (`backup export`) of a backup kept on the host restores, once this removed
+    its recorded digests, by its seal alone, or with `--unrecorded`: said before it asks (`warning: a copy of it exported …`).
+  - A backup this install did not record is removed with `warning: this install has no record of
+    taking it: another install sharing the destination may have`.
+  - It is a job, `backup-remove`, its target the object; the app socket is refused it (403). `backup
+    status` still shows a backup removed as the last one run, when it was: that is the run's record.
 - On a release with `host.uplinks`, `upgrade` and a backup to a destination wait while the uplink in
   use is metered, unless `--metered` (see "Several uplinks" above).
 - `upgrade` takes a backup first, in its job, when settings exist (`--skip-backup`: none) with the
@@ -1758,10 +1802,10 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   (RFC 3339, nanoseconds, UTC). Past 2000 entries the journal keeps its last 1000. The kinds and
   their fields (a field without a value is left out):
   - `job.started` — `job` (the job's `started`, as `GET job` answers it: its identity),
-    `job_kind` (`upgrade`, `rollback`, `reset-db`, `backup`, `backup-verify`, `restore`,
+    `job_kind` (`upgrade`, `rollback`, `reset-db`, `backup`, `backup-verify`, `backup-remove`, `restore`,
     `rotate`), `target`, `boot_id` (the boot it started in; absent when its id was not read).
   - `job.ended` — `job`, `job_kind`, `target`, `state` (`done` or `failed`), `error` (failed),
-    `result` (done: what the job found, `GET job`'s `result` — `backup-verify`'s message),
+    `result` (done: what the job found, `GET job`'s `result` — `backup-verify`'s and `backup-remove`'s message),
     `reboot` (`{"action", "drain_secs"}`: the reboot the job scheduled as its last step — an
     upgrade's, `{"action": "reboot", "drain_secs": 30}`, a rollback's, `{"action": "reboot",
     "drain_secs": 5}`; absent when it scheduled none). A job that reboots at its end journals its
@@ -2012,7 +2056,7 @@ or `no_provision` with it, is a 400; a token is good for the plan its GET showed
 crossing or not, and its target — and another is refused: `reset-db's token is the GET's that
 showed another plan: look again`), `GET updates?channel=&version=` (`left_by_rollback` marks a release the
   install went back from; `rewrite` the running release offered on the passive system; `needs_unordered`, with `version`, a release under a `command` scheme other than the one the install runs, which `upgrade` takes only with `unordered`; `checks_installer`, an upgrade to it downloads its installer to check it before the OS is written; `takes_inputs`, an upgrade to it gives the boot into it the inputs it adds — it moves the install to another release, published by the host daemon's Stowage or by 0.43.0 or later), `POST upgrade` (`{"channel", "version", "confirm": {"version", "revision"}, "reboot", "skip_backup", "dry_run", "unordered", "inputs": {KEY: value}}`, 202; `inputs` are the inputs the release adds, staged for the boot into it (above), the operator's alone; `unordered` without `version` is a 400; with `dry_run`, every check before the job and no job: 200, `{"to", "slot", "does", "backup", "unchecked"}`, the release the upgrade writes, the slot written, what the boot into it does, whether a backup comes first, and — when set — why the install's values are left to the boot into it), `GET job?since=N` (`log_total` is the line to ask from next; the last job's `started` (its identity), kind, target, state — `idle`, `running`, `done`, `failed`
-  — and its log from line N; `result`, what a job that is done found: `backup-verify`'s message;
+  — and its log from line N; `result`, what a job that is done found: `backup-verify`'s and `backup-remove`'s message;
   `reboot`, `{"action", "drain_secs"}`, the reboot a job that is done scheduled as its last step), `GET events?after=N&wait=S` (`{"events": [...],
   "last", "dropped", "truncated"}`: the journal's entries after N (default 0), at most 200,
   oldest first; `last` the last entry's `seq`; `dropped` the journal's floor, every entry up to
@@ -2044,7 +2088,11 @@ showed another plan: look again`), `GET updates?channel=&version=` (`left_by_rol
   "if_configured"}`: 202, a job, the target the backup's file name; with
   `if_configured`, 200 `{"skipped"}` without settings, before the install, or when the release
   has no `pg-age-rclone` backup or the OS no runner), `GET backup/status` (`{"settings", "next",
-  "running", "last"}`), `GET backup/list` (`[{"name", "size", "time", "dropped_profile"}]`, `dropped_profile` true for a profile the release no longer declares, left out otherwise), `POST backup/verify`
+  "running", "last"}`), `GET backup/list` (`[{"name", "size", "time", "dropped_profile"}]`, `dropped_profile` true for a profile the release no longer declares, left out otherwise), `GET backup/remove?object=O`
+  (what `backup remove --dry-run --json` prints; `last=1` is `--last`), `POST backup/remove` (`{"object",
+  "where", "objects": [names], "last"}`, `where` and `objects` as the GET answered them, which
+  confirm the removal — 400 without `where`, 409 when it would now take anything else —: 202, a
+  `backup-remove` job, the target the object; the operator's socket alone), `POST backup/verify`
   (no body, or `POST backup/config`'s fields to try unsaved, checked at once — 400 when invalid
   —; 202, a `backup-verify` job, the target the destination: done, its
   `result` is the message; failed, its `error` the destination's reason), `POST

@@ -237,7 +237,7 @@ func TestAStartFirstServiceOverlaps(t *testing.T) {
 		return map[string][]string{"api": {oldAPI}, "db": {"db1|/p-db1|running|0||d1|sha256:img|"}, "init": {"init1|/p-init1|exited|0||i1|sha256:img|"}}
 	}
 	hashes := map[string]string{"api": "h2", "db": "d1", "init": "i1"}
-	var environ []string
+	environ := []string{"COMPOSE_PROJECT_NAME=p"}
 	unjudged := false
 	run := func(e *engineState, cfg string, fresh ...string) (*fakeDocker, string, error) {
 		r := testRelease(t, "1.0.0")
@@ -310,7 +310,7 @@ func TestAStartFirstServiceOverlaps(t *testing.T) {
 	if err == nil || !strings.HasSuffix(err.Error(), "  | key <redacted> for admin@example.org\n  | smtp <redacted>\n  | dns <redacted> x") {
 		t.Errorf("a secret in the log: %v", err)
 	}
-	environ = nil
+	environ = []string{"COMPOSE_PROJECT_NAME=p"}
 	// Nothing quoted: compose's logs are still where to look, the plain error.
 	_, _, err = run(&engineState{containers: deps(), hash: hashes, upErr: errors.New("unhealthy")}, cfg)
 	if errors.As(err, &sf) {
@@ -441,7 +441,7 @@ func TestAnUpdateSignalTellsTheOldContainerToGo(t *testing.T) {
 		in := &Installer{R: r, O: Options{Dir: t.TempDir(), Docker: f, Log: &log}}
 		m := modelOf(t, model, "{}")
 		in.cameUpWith(t, m)
-		err := in.startFirst(context.Background(), nil, m, nil)
+		err := in.startFirst(context.Background(), []string{"COMPOSE_PROJECT_NAME=p"}, m, nil)
 		return f, log.String(), err
 	}
 	const (
@@ -808,7 +808,7 @@ func TestTheNetworksRecord(t *testing.T) {
 		if _, err := os.Stat(record); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("takeNetworks left the record: %v", err)
 		}
-		if err := in.startFirst(context.Background(), nil, modelOf(t, `{"services": {"api": {"image": "reg/api:2"}}}`, cfg), nil); err != nil {
+		if err := in.startFirst(context.Background(), []string{"COMPOSE_PROJECT_NAME=p"}, modelOf(t, `{"services": {"api": {"image": "reg/api:2"}}}`, cfg), nil); err != nil {
 			in.keepNetworks()
 			return f, log.String(), err
 		}

@@ -1041,11 +1041,11 @@ func (in *Installer) frontACME(env *EnvFile) bool {
 // the project's, else the one named as Compose names it, when it exists and is the stack's. When
 // there is none it is "", unless create: then it is made as the compose file declares it.
 func (in *Installer) stackVolume(ctx context.Context, env *EnvFile, key string, create bool) (string, error) {
-	project, _ := env.Get("COMPOSE_PROJECT_NAME")
-	if project == "" {
-		return "", fmt.Errorf("%s records no COMPOSE_PROJECT_NAME: its volumes cannot be found", in.path(envName))
+	project, err := in.composeProject(env)
+	if err != nil {
+		return "", err
 	}
-	labels := []string{"com.docker.compose.project=" + project, "com.docker.compose.volume=" + key}
+	labels := []string{projectLabel + "=" + project, "com.docker.compose.volume=" + key}
 	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"volume", "ls", "--filter", "label=" + labels[0], "--filter", "label=" + labels[1], "--format", "{{.Name}}"}})
 	if err != nil {
 		return "", fmt.Errorf("listing the volumes: %w", err)
@@ -1082,7 +1082,7 @@ func (in *Installer) stackVolume(ctx context.Context, env *EnvFile, key string, 
 	owner, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"volume", "inspect", "--format", `{{index .Labels "com.docker.compose.project"}}`, vol}})
 	switch {
 	case err == nil:
-		if o := strings.TrimSpace(string(owner)); o != "" && o != "<no value>" && o != project {
+		if o := strings.TrimSpace(string(owner)); o != "" && o != "<no value>" && !ownsLabel(project, o) {
 			return "", fmt.Errorf("volume %s belongs to the Compose project %s, not %s", vol, o, project)
 		}
 		return vol, nil
@@ -1627,42 +1627,6 @@ func (h *Hostd) dumpUpload(ctx context.Context, in *Installer, env *EnvFile, st 
 		return total, nil, nil // streamed out, kept until the next one or the daemon's start: nothing to prune
 	}
 	return total, st.prune(ctx, profile), nil
-}
-
-// pruneParts deletes the profile's archives and seals whose dump is gone: retention goes by the
-// dump's age, as an archive, uploaded before its dump, is older than it. One younger than
-// a backup's limit may be a backup's still running (another install's, in a shared
-// destination): it stays.
-func (h *Hostd) pruneParts(ctx context.Context, in *Installer, conf, dest, profile string) error {
-	name := h.R.Spec.Name
-	out, err := h.rclone(ctx, in, conf, nil, "lsjson", "--files-only", "--no-mimetype", "--max-depth", "1", "--include", ownBackups(name, profile), "--include", ownParts(name, profile), dest)
-	if err != nil {
-		return err
-	}
-	var found []struct {
-		Name    string
-		ModTime time.Time
-	}
-	if err := json.Unmarshal(out, &found); err != nil {
-		return fmt.Errorf("the destination's list: %w", err)
-	}
-	var dumps []string
-	for _, f := range found {
-		if base, ok := backupBase(f.Name); ok {
-			dumps = append(dumps, base+".")
-		}
-	}
-	var errs []error
-	for _, f := range found {
-		if !isPart(f.Name) || time.Since(f.ModTime) < 2*backupTimeout ||
-			slices.ContainsFunc(dumps, func(d string) bool { return strings.HasPrefix(f.Name, d) }) {
-			continue
-		}
-		if _, err := h.rclone(ctx, in, conf, nil, "deletefile", within(dest, f.Name)); err != nil && !rcloneNotFound(err) {
-			errs = append(errs, fmt.Errorf("%s: %w", f.Name, err))
-		}
-	}
-	return errors.Join(errs...)
 }
 
 // cleanupContext is what a failed backup's cleanup runs under, rcloneTimeout for the whole of it:

@@ -114,7 +114,13 @@ func (in *Installer) open() (*EnvFile, error) {
 	if isNotRecord(err) {
 		return nil, absent(in.fixOn("give the --dir of the install", ""), "%s holds no install: %w", dir, err)
 	}
-	return env, err
+	if err == nil {
+		err = checkProject(in.path(envName), env)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return env, nil
 }
 
 // noInstall is the refusal of a run whose directory, dir, holds no install: absent, on Docker and
@@ -193,8 +199,8 @@ func (in *Installer) reopen(before *EnvFile) (*EnvFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	was, _ := before.Get("COMPOSE_PROJECT_NAME")
-	if now, _ := env.Get("COMPOSE_PROJECT_NAME"); now != was {
+	was, _ := before.Get(projectVar)
+	if now, _ := env.Get(projectVar); now != was {
 		return nil, Refused{Reason: fmt.Sprintf("the install in %s was replaced by another before this run held its lock", in.O.Dir), Fix: "run again"}
 	}
 	return env, nil
@@ -1058,6 +1064,9 @@ func (in *Installer) rollback(ctx context.Context, olderOS bool) (err error) {
 	}
 	st := *kept
 	prevEnv, err := ReadEnvFile(filepath.Join(prev, envName))
+	if err == nil {
+		err = checkProject(filepath.Join(prev, envName), prevEnv)
+	}
 	if err != nil {
 		return err
 	}

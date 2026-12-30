@@ -341,13 +341,19 @@ func (in *Installer) contentKey() ([]byte, error) {
 
 // environLookup reads a variable of environ, its last value; "" when absent.
 func environLookup(environ []string) func(string) string {
-	return func(k string) string {
+	set := environSet(environ)
+	return func(k string) string { v, _ := set(k); return v }
+}
+
+// environSet is environLookup, telling an empty value from none.
+func environSet(environ []string) func(string) (string, bool) {
+	return func(k string) (string, bool) {
 		for _, kv := range slices.Backward(environ) {
 			if name, v, ok := strings.Cut(kv, "="); ok && name == k {
-				return v
+				return v, true
 			}
 		}
-		return ""
+		return "", false
 	}
 }
 
@@ -397,7 +403,11 @@ func (in *Installer) previousMTU() int {
 // that a container of the operator's keeps, whose MTU the project sets or an earlier release's,
 // stays as it is.
 func (in *Installer) remakeNetworks(ctx context.Context, environ []string, m *composeModel, ipv6 bool, mtu int) error {
-	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"network", "ls", "--filter", "label=com.docker.compose.project=" + environLookup(environ)("COMPOSE_PROJECT_NAME"),
+	own, err := projectFilter(environLookup(environ)(projectVar))
+	if err != nil {
+		return err
+	}
+	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"network", "ls", "--filter", own,
 		"--format", `{{.ID}}|{{.Name}}|{{.Label "com.docker.compose.network"}}|{{.Label "` + IPv6Label + `"}}`}})
 	if err != nil {
 		return fmt.Errorf("listing the stack's networks: %w", err)

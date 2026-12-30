@@ -417,11 +417,22 @@ func (h *Hostd) restoreStore(ctx context.Context, in *Installer, input, object s
 	return rcloneStore{h: h, in: in, conf: conf, dest: c.Destination}, done, nil
 }
 
-// ownBackup refuses an object that is not a backup of name taken from the release v (a backup
-// restores onto the release whose schema it holds), or not of a profile keeping every table's
-// rows: the restore replaces the whole database, and a partial profile's dump holds every
-// table's structure, so the rows it left out would be lost.
+// ownBackup refuses an object that is not a complete backup of name (completeBackup) taken from the
+// release v: a backup restores onto the release whose schema it holds.
 func ownBackup(name, object string, v Version, pg *providers.AgeRclone) error {
+	if err := completeBackup(name, object, pg); err != nil {
+		return err
+	}
+	if want := fmt.Sprintf("-%s-r%d%s", v.Version, v.Revision, lastSuffix(pg)); !strings.HasSuffix(object, want) {
+		return refuseAs(http.StatusConflict, "", "%s was not taken from %s %s, which the install runs: a backup restores onto the release it was taken from", object, name, v)
+	}
+	return nil
+}
+
+// completeBackup refuses an object that is not a backup of name, of any release, or not of a profile
+// keeping every table's rows: the restore replaces the whole database, and a partial profile's dump
+// holds every table's structure, so the rows it left out would be lost.
+func completeBackup(name, object string, pg *providers.AgeRclone) error {
 	if !matchesOwnBackup(name, object) {
 		return refuseAs(http.StatusBadRequest, "", "%q is not a backup of %s (`backup list` shows them)", object, name)
 	}
@@ -434,9 +445,6 @@ func ownBackup(name, object string, v Version, pg *providers.AgeRclone) error {
 	}
 	if tables, ok := pg.Profiles[profile]; !ok || tables != nil || len(pg.Exclude[profile]) > 0 {
 		return refuseAs(http.StatusConflict, "", "%s is a backup of the profile %s, which does not keep every table's rows: restoring it would empty the others (restore a backup of a profile `all`: %s)", object, profile, strings.Join(fullProfiles(pg), ", "))
-	}
-	if want := fmt.Sprintf("-%s-r%d%s", v.Version, v.Revision, lastSuffix(pg)); !strings.HasSuffix(object, want) {
-		return refuseAs(http.StatusConflict, "", "%s was not taken from %s %s, which the install runs: a backup restores onto the release it was taken from", object, name, v)
 	}
 	return nil
 }

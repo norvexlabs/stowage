@@ -72,6 +72,7 @@ import (
 //	GET, POST /v1/uplinks: the VM's ways out and the mode that ranks them (hostduplinks.go)
 //	GET /v1/lan: the VM's bridges, their ports and the addresses their clients hold (hostdlan.go)
 //	/v1/backup, /v1/backup/{config,status,list,verify}: the backups (hostdbackup.go)
+//	/v1/backup/remove: a backup removed by name (hostdbackupremove.go)
 //	/v1/backup/export, /v1/restore/input: a backup pulled over SSH, one given back (hostdpull.go)
 //	/v1/secrets/{export,rotate,set,show}, /v1/restore: the install's secrets and a backup's restore (hostdsecrets.go)
 //
@@ -847,7 +848,7 @@ func (h *Hostd) routes(onApp bool) http.Handler {
 		mux.HandleFunc(pattern, f)
 	}
 	// The app reaches what operates the install; the operator's alone are the routes that hand
-	// out or replace the secrets, erase or overwrite the data, re-run the hook (whose outputs
+	// out or replace the secrets, erase or overwrite the data or a backup, re-run the hook (whose outputs
 	// include credentials), issue a kit, stop the backups, or run a command in a container.
 	app := handle
 	operator := func(pattern string, f http.HandlerFunc) { handle("", pattern, f) }
@@ -891,6 +892,8 @@ func (h *Hostd) routes(onApp bool) http.Handler {
 	app(spec.HostStatus, "GET /v1/backup/list", h.listBackups)
 	app(spec.HostBackup, "POST /v1/backup/verify", h.verifyBackup)
 	operator("GET /v1/backup/export", h.exportBackup)
+	operator("GET /v1/backup/remove", h.backupRemoval)
+	operator("POST /v1/backup/remove", h.removeBackup)
 	operator("POST /v1/secrets/export", h.exportSecrets)
 	operator("POST /v1/kits", h.createKit)
 	operator("POST /v1/kits/check", h.checkKit)

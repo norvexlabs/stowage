@@ -408,6 +408,7 @@
   "stowage_version": "",
   "capabilities": [
     "backup-open",
+    "backup-remove",
     "ssh-allow",
     "stack-ipv6",
     "upgrade-metered",

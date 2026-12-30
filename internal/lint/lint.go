@@ -142,6 +142,9 @@ func Run(root, specPath string, now time.Time) (*Result, error) {
 	l.host()
 	l.front()
 	l.l4()
+	if l.compose != nil {
+		l.frontAliases()
+	}
 	l.healthAndDatabase()
 	l.data()
 	l.secretsAndInputs()
@@ -2250,6 +2253,7 @@ func (l *linter) hooks() {
 	} else if h != nil {
 		l.provision = h
 		l.hookEnv(h)
+		l.hookNetwork(h.Network)
 	}
 	if m := l.s.Hooks.Maintenance; m != nil && m.DiskPressure != nil {
 		d := m.DiskPressure
@@ -2285,6 +2289,69 @@ func (l *linter) hooks() {
 		l.backupVolumes(pg.Volumes)
 	} else {
 		l.commandEnv("backup", l.s.Backup)
+	}
+}
+
+// hookNetwork checks the network the provision hook runs on: one the compose file declares, or
+// the default one.
+func (l *linter) hookNetwork(name string) {
+	const at = "hooks.provision.network"
+	if name == "" {
+		return
+	}
+	if l.s.Shapes.Docker == nil && l.s.Shapes.Kairos == nil {
+		l.warnf(at, "the hook joins a compose network on the docker and kairos shapes: with neither, it changes nothing")
+		return
+	}
+	if l.compose == nil || name == "default" {
+		return
+	}
+	if nets, _ := l.compose.TopLevel["networks"].(map[string]any); !hasKey(nets, name) {
+		l.errf(at, "%s declares no network %s (its networks: %s)", l.s.Stack.Compose, name, strings.Join(append([]string{"default"}, slices.DeleteFunc(sortedKeys(nets), func(n string) bool { return n == "default" })...), ", "))
+	}
+}
+
+// frontAliases refuses a service's alias, on the default network, that is a domain that names the
+// front there in a TLS mode the project offers (spec.FrontNames, on the inputs' keys and the
+// default HTTPS port): Docker would answer the name with either container. No front runs without a
+// docker or a kairos shape.
+func (l *linter) frontAliases() {
+	if l.s.Shapes.Docker == nil && l.s.Shapes.Kairos == nil {
+		return
+	}
+	domains := map[string]string{} // a domain's input → the key giving it to the front
+	for _, mode := range l.s.Front.TLSModes {
+		if mode == "none" {
+			continue
+		}
+		public := cmp.Or(l.s.Front.HTTPSPort, 443)
+		if mode == "acme" {
+			public = 443
+		}
+		for _, key := range spec.FrontNames(l.s.Front, l.s.L4.Routes, strconv.Itoa(public), func(k string) string { return k }) {
+			for i, r := range l.s.L4.Routes {
+				if r.Terminated() && r.TLS.DomainInput == key {
+					domains[key] = fmt.Sprintf("l4.routes[%d].tls", i)
+				}
+			}
+			for i, r := range l.s.Front.Routes {
+				if r.DomainInput == key {
+					domains[key] = fmt.Sprintf("front.routes[%d]", i)
+				}
+			}
+		}
+	}
+	for _, svc := range sortedKeys(l.compose.Services) {
+		nets, _ := l.compose.Services[svc].Networks.(map[string]any)
+		net, _ := nets["default"].(map[string]any)
+		aliases, _ := net["aliases"].([]any)
+		for _, a := range aliases {
+			for _, v := range wholly(fmt.Sprint(a)) {
+				if by, ok := domains[v]; ok {
+					l.errf(l.s.Stack.Compose+": services."+svc+".networks.default.aliases", "%v is the front's name on that network (%s.domain_input %s): Docker would answer it with either; leave the alias out", a, by, v)
+				}
+			}
+		}
 	}
 }
 

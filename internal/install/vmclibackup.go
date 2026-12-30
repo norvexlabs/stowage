@@ -21,8 +21,9 @@ import (
 	"github.com/norvexlabs/stowage/internal/ui"
 )
 
-// backupCommand is `backup` and its verbs, which ask the host daemon.
-func backupCommand(c *hostClient, name string, stdout, stderr io.Writer) *cobra.Command {
+// backupCommand is `backup` and its verbs, which ask the host daemon; terminal asks remove's
+// confirmation (nil: no terminal).
+func backupCommand(c *hostClient, name string, stdout, stderr io.Writer, terminal func(accessible bool) Prompter) *cobra.Command {
 	ctl := c.ctl
 	var asJSON bool
 	jsonFlag := func(cmd *cobra.Command) {
@@ -332,8 +333,134 @@ func backupCommand(c *hostClient, name string, stdout, stderr io.Writer) *cobra.
 	vf.StringVar(&vDest, "destination", "", "try this destination, remote:path")
 	vf.StringVar(&vRclone, "rclone-config", "", "try this rclone config: a file, or - for standard input")
 	vf.StringArrayVar(&vRecipients, "recipient", nil, "try these age public keys (repeatable)")
-	root.AddCommand(status, config, runCmd, list, verify, export)
+	root.AddCommand(status, config, runCmd, list, verify, export, removeCommand(c, name, stdout, stderr, terminal))
 	return root
+}
+
+// removeCommand is `backup remove OBJECT`.
+func removeCommand(c *hostClient, name string, stdout, stderr io.Writer, terminal func(accessible bool) Prompter) *cobra.Command {
+	var yes, last, dryRun, asJSON, accessible bool
+	remove := &cobra.Command{
+		Use:   "remove OBJECT",
+		Short: "Delete one backup `backup list` names, kept on the host or in the destination, with its volumes' archives, its seal and its recorded digests",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			q := url.Values{"object": {args[0]}}
+			if last {
+				q.Set("last", "1")
+			}
+			var p BackupRemoval
+			if err := c.do(ctx, http.MethodGet, "/v1/backup/remove?"+q.Encode(), nil, &p); err != nil {
+				return err
+			}
+			if !asJSON {
+				if err := printRemoval(stdout, name, p); err != nil {
+					return err
+				}
+			}
+			if dryRun {
+				if asJSON {
+					return printJSON(stdout, p)
+				}
+				fmt.Fprintln(stdout, "dry run: nothing removed")
+				return nil
+			}
+			if !yes {
+				t := terminal(accessible)
+				if t == nil {
+					return refuse("give --yes, which removes without asking", "no terminal to confirm on: --yes removes without asking")
+				}
+				a, err := t.Ask(ctx, Form{Questions: []Question{{
+					Title: removalQuestion(name, p), Key: "--yes", Required: true,
+					Choices: []Choice{{"yes", "Remove"}, {"no", "Not now"}},
+				}}})
+				if err != nil {
+					return err
+				}
+				if a["--yes"] != "yes" {
+					return ErrAborted
+				}
+			}
+			req := BackupRemoveRequest{Object: p.Object, Where: p.Where, Objects: []string{}, Last: last}
+			for _, o := range p.Objects {
+				req.Objects = append(req.Objects, o.Name)
+			}
+			var started JobStarted
+			if err := c.do(ctx, http.MethodPost, "/v1/backup/remove", req, &started); err != nil {
+				return err
+			}
+			j, err := c.followJob(ctx, stderr, started)
+			if err != nil {
+				return changed(err)
+			}
+			if asJSON {
+				p.Removed = true
+				return printJSON(stdout, p)
+			}
+			fmt.Fprintln(stdout, j.Result)
+			return nil
+		},
+	}
+	f := remove.Flags()
+	f.BoolVarP(&yes, "yes", "y", false, "remove it without asking")
+	f.BoolVar(&last, "last", false, "remove it though no other backup that replaces it is known to be left")
+	f.BoolVar(&dryRun, "dry-run", false, "run every check, name what goes, ask nothing, remove nothing")
+	f.BoolVar(&asJSON, "json", false, "print what goes, and whether it went, as JSON")
+	f.BoolVar(&accessible, "accessible", false, "confirm with a plain line prompt")
+	return remove
+}
+
+// printRemoval names what the removal p of a backup of name takes.
+func printRemoval(w io.Writer, name string, p BackupRemoval) error {
+	pr := runPrinter(w)
+	pr.Field(10, "backup", p.Object)
+	pr.Field(10, "from", p.Where)
+	switch {
+	case len(p.Objects) == 0:
+		pr.Field(10, "left", "its recorded digests alone")
+	case p.Objects[0].Name != p.Object:
+		pr.Field(10, "left", "no backup any more: what a removal or a backup cut off left of it")
+	}
+	if len(p.Objects) > 0 {
+		var rows [][]string
+		for _, o := range p.Objects {
+			rows = append(rows, []string{o.Name, strconv.FormatInt(o.Size, 10)})
+		}
+		if err := pr.Table([]string{"NAME", "BYTES"}, rows); err != nil {
+			return err
+		}
+	}
+	if p.Last {
+		pr.Warning("no other backup of " + name + " that replaces it is known to be left")
+	}
+	if p.Recorded && (p.Local || len(p.Objects) == 0) {
+		pr.Warning("a copy of it exported restores from then on by its seal alone, or with --unrecorded: its recorded digests go")
+	}
+	if !p.Recorded {
+		pr.Warning("this install has no record of taking it: another install sharing the destination may have")
+	}
+	return nil
+}
+
+// removalQuestion confirms the removal p.
+func removalQuestion(name string, p BackupRemoval) string {
+	if len(p.Objects) == 0 {
+		return fmt.Sprintf("Forget the digests recorded of %s in %s?", p.Object, p.Where)
+	}
+	what := p.Object
+	if at, ok := backupTime(name, p.Object); ok {
+		what += ", taken " + at.Format("2006-01-02 15:04") + " UTC"
+	}
+	n := "1 object"
+	if len(p.Objects) > 1 {
+		n = fmt.Sprintf("%d objects", len(p.Objects))
+	}
+	last := ""
+	if p.Last {
+		last = " No other backup that replaces it is known to be left."
+	}
+	return fmt.Sprintf("Delete the backup %s, from %s (%s, %d bytes) for good?%s", what, p.Where, n, p.Bytes, last)
 }
 
 // warnClassicBackups says, on w, that the settings s shows encrypt to classic age keys alone:

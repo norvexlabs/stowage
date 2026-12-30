@@ -14,7 +14,7 @@
 # the Secret's values in the pod's environment, the provision hook's Job run and what it returned
 # kept in its Secret, not in the log) → `k8s upgrade --values` (2 replicas) → `k8s upgrade` alone
 # keeps them, and hands the hook what it returned → `k8s kit create`, `k8s upgrade --kit`, `k8s kit
-# check` → a Docker install beside it: a kit Docker issued taken by `k8s upgrade --kit`, one Kubernetes
+# check` → `k8s upgrade --set`, then `--answers`, replaces a recorded input → a Docker install beside it: a kit Docker issued taken by `k8s upgrade --kit`, one Kubernetes
 # issued taken by the Docker install's `--kit` → ship 2.0.0 (a new web image) → `k8s upgrade --version 2.0.0` → the
 # same again is a note → 1.0.0's `k8s upgrade` is refused → an upgrade that never becomes ready is
 # rolled back by helm → `k8s rollback` goes back one upgrade, to 1.0.0 → `k8s status` → `k8s
@@ -176,6 +176,19 @@ rc=0; ctl v1.sh k8s kit check second-site site-refused >"$WORK/kit-check.log" 2>
 [[ $rc == 1 ]] || { cat "$WORK/kit-check.log"; fail "k8s kit check of a refused site exited $rc, not 1"; }
 printf 'project: notes\ninputs: {ADMIN_EMAIL: admin@notes.test}\n' >"$OP/back.yaml"
 ctl v1.sh k8s upgrade --given back.yaml --no-input --timeout 3m >"$WORK/kit-back.log" 2>&1 || { cat "$WORK/kit-back.log"; fail "k8s upgrade --given back"; }
+[[ $(kubectl get -n "$NS" secret notes-stowage -o jsonpath='{.data}') == "$secret" ]] || fail "the Secret is not back as it was"
+
+step "k8s upgrade --set and --answers replace a recorded input, restarting what reads it; a secret keeps its own route"
+ctl v1.sh k8s upgrade --set ADMIN_EMAIL=set@notes.test --no-input --timeout 3m >"$WORK/set-up.log" 2>&1 || { cat "$WORK/set-up.log"; cluster_logs >&2; fail "k8s upgrade --set of a recorded input"; }
+grep -qF 'changing ADMIN_EMAIL: admin@notes.test → set@notes.test' "$WORK/set-up.log" || { cat "$WORK/set-up.log"; fail "the change was not logged"; }
+grep -qF 'kubectl: restarting deployment/notes-web' "$WORK/set-up.log" || { cat "$WORK/set-up.log"; fail "what reads the input was not restarted"; }
+for p in $(kubectl get pods -n "$NS" -l app.kubernetes.io/name=web -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}} {{end}}{{end}}'); do
+	[[ $(kubectl exec -n "$NS" "$p" -- printenv ADMIN_EMAIL) == set@notes.test ]] || fail "the pod $p does not read the value --set gave"
+done
+rc=0; ctl v1.sh k8s upgrade --set SESSION_SECRET=x --no-input >"$WORK/set-secret.log" 2>&1 || rc=$?
+[[ $rc == 3 ]] && grep -qF 'SESSION_SECRET is a secret the installer generates' "$WORK/set-secret.log" || { cat "$WORK/set-secret.log"; fail "k8s upgrade --set of a secret exited $rc, or does not name its own route"; }
+printf 'ADMIN_EMAIL: admin@notes.test\n' >"$OP/answers.yaml"
+ctl v1.sh k8s upgrade --answers answers.yaml --no-input --timeout 3m >"$WORK/answers-up.log" 2>&1 || { cat "$WORK/answers-up.log"; cluster_logs >&2; fail "k8s upgrade --answers of a recorded input"; }
 [[ $(kubectl get -n "$NS" secret notes-stowage -o jsonpath='{.data}') == "$secret" ]] || fail "the Secret is not back as it was"
 
 step "between shapes: a kit Docker issued taken by k8s upgrade --kit, one Kubernetes issued taken by a Docker install's --kit"

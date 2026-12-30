@@ -291,15 +291,15 @@ func TestATargetReachesTheRoutesDomainsAtTheLoopback(t *testing.T) {
 	f := spec.Front{Routes: []spec.Route{{Name: "a", DomainInput: "A"}, {Name: "b", DomainInput: "A", Path: "/b"}}}
 	vals := map[string]string{"A": "x.example.com", HTTPSPortVar: "443"}
 	get := func(k string) string { return vals[k] }
-	if got := hostDomains(f, "acme", get); !slices.Equal(got, []string{"x.example.com"}) {
+	if got := hostDomains(f, nil, "acme", get); !slices.Equal(got, []string{"x.example.com"}) {
 		t.Errorf("one domain of two routes: %v", got)
 	}
 	// acme on a moved port: its URLs name 443, which nothing on the host holds.
 	vals[HTTPSPortVar] = "8443"
-	if got := hostDomains(f, "acme", get); got != nil {
+	if got := hostDomains(f, nil, "acme", get); len(got) != 0 {
 		t.Errorf("acme on 8443: %v", got)
 	}
-	if got := hostDomains(f, "internal", get); len(got) != 1 {
+	if got := hostDomains(f, nil, "internal", get); len(got) != 1 {
 		t.Errorf("internal on 8443: %v", got)
 	}
 }

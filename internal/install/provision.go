@@ -278,6 +278,9 @@ func provisionCompose(h *providers.ProvisionHook, user string, keys, files, host
 	if len(hosts) > 0 {
 		svc["extra_hosts"] = hosts
 	}
+	if h.Network != "" {
+		svc["networks"] = []string{h.Network} // declared by the project's compose file (lint)
+	}
 	return serviceFile("the provision hook", ProvisionService, svc)
 }
 
@@ -302,7 +305,7 @@ func mountFiles(svc map[string]any, files []string, varOf func(string) string) {
 // containerName is the container of a service Stowage runs on demand: one name per install, so a
 // container a stopped run left behind is found.
 func containerName(env *EnvFile, service string) string {
-	project, _ := env.Get("COMPOSE_PROJECT_NAME")
+	project, _ := env.Get(projectVar)
 	return project + "-" + service
 }
 

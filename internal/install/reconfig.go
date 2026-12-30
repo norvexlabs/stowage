@@ -75,62 +75,18 @@ func (in *Installer) changes(env *EnvFile) (next *EnvFile, secrets map[string]bo
 	if err := in.generateMissing(next, in.ownSecrets(), secrets); err != nil {
 		return nil, nil, publish{}, err
 	}
-	var bad []string
+	given := map[string]string{}
 	for _, i := range in.inputList(mode) {
 		secrets[i.Key] = i.Secret
-		v, ok := o.Set[i.Key]
-		if !ok {
-			v, ok = o.Answers[i.Key]
-		}
-		if !ok {
-			continue
-		}
-		if was, _ := env.Get(i.Key); v == was {
-			continue
-		}
-		if v == "" && i.Advanced {
-			next.Delete(i.Key) // back to the compose file's default
-			continue
-		}
-		switch err := i.checkValue(v); {
-		case v == "" && i.Required:
-			bad = append(bad, fmt.Sprintf("%s is required", i.Key))
-		case err != nil:
-			bad = append(bad, fmt.Sprintf("%s: %v", i.Key, err))
-		default:
-			next.Set(i.Key, v)
+		if v, ok := o.Set[i.Key]; ok {
+			given[i.Key] = v
+		} else if v, ok := o.Answers[i.Key]; ok {
+			given[i.Key] = v
 		}
 	}
-	// An input whose default names another (${KEY}), never given, follows the values this run
-	// records: its default is expanded again over them, in the inputs' order (a default names an
-	// earlier input). One given now is the operator's from here.
 	derived := derivedInputs(env)
-	for _, i := range in.inputList(mode) {
-		_, set := o.Set[i.Key]
-		_, answered := o.Answers[i.Key]
-		cur, ok := next.Get(i.Key)
-		switch {
-		case !derived[i.Key]:
-			continue
-		case set || answered:
-			delete(derived, i.Key)
-			continue
-		case !ok || !namedChanged(i.Default, env, next):
-			continue // a plain re-run changes nothing recorded
-		}
-		v := expandDefault(i.Default, func(k string) string { x, _ := next.Get(k); return x })
-		if v == cur {
-			continue
-		}
-		switch err := i.checkValue(v); {
-		case v == "" && i.Required:
-			bad = append(bad, fmt.Sprintf("%s is required: its default %q gives none (--set %s=…)", i.Key, i.Default, i.Key))
-		case err != nil:
-			bad = append(bad, fmt.Sprintf("%s: its default %q gives %q: %v (--set %s=…)", i.Key, i.Default, v, err, i.Key))
-		default:
-			next.Set(i.Key, v)
-		}
-	}
+	bad := takeGiven(in.inputList(mode), given, derived, env, next)
+	bad = append(bad, rederive(in.inputList(mode), derived, env, next)...)
 	recordDerived(next, derived)
 	// A new mode: the inputs it requires are given, the front's inputs it does not read go, and a
 	// new certificate covers every domain.
@@ -258,6 +214,62 @@ func (in *Installer) changes(env *EnvFile) (next *EnvFile, secrets map[string]bo
 		}
 	}
 	return next, secrets, probe, nil
+}
+
+// takeGiven writes over what env records, which next holds, the value given gives each input of list:
+// an advanced one given empty is recorded no more (back to the project's own default), one given is
+// the operator's from here, derived no more. It returns what refuses a value. rederive, once every
+// input has its value, moves the inputs whose default names one changed: the two are how a run changes
+// a recorded input, a Docker (or VM) re-run and a Kubernetes upgrade alike.
+func takeGiven(list []input, given map[string]string, derived map[string]bool, env, next *EnvFile) (bad []string) {
+	for _, i := range list {
+		v, ok := given[i.Key]
+		if !ok {
+			continue
+		}
+		delete(derived, i.Key)
+		if v == "" && i.Advanced {
+			next.Delete(i.Key)
+			continue
+		}
+		if was, _ := env.Get(i.Key); v == was {
+			continue
+		}
+		switch err := i.checkValue(v); {
+		case v == "" && i.Required:
+			bad = append(bad, fmt.Sprintf("%s is required", i.Key))
+		case err != nil:
+			bad = append(bad, fmt.Sprintf("%s: %v", i.Key, err))
+		default:
+			next.Set(i.Key, v)
+		}
+	}
+	return bad
+}
+
+// rederive expands again in next, in list's order, the default of each input derived holds that names
+// an input next records otherwise than env; the others stay as recorded. It returns what refuses a
+// value so made.
+func rederive(list []input, derived map[string]bool, env, next *EnvFile) (bad []string) {
+	for _, i := range list {
+		cur, ok := next.Get(i.Key)
+		if !derived[i.Key] || !ok || !namedChanged(i.Default, env, next) {
+			continue // a plain re-run changes nothing recorded
+		}
+		v := expandDefault(i.Default, func(k string) string { x, _ := next.Get(k); return x })
+		if v == cur {
+			continue
+		}
+		switch err := i.checkValue(v); {
+		case v == "" && i.Required:
+			bad = append(bad, fmt.Sprintf("%s is required: its default %q gives none (--set %s=…)", i.Key, i.Default, i.Key))
+		case err != nil:
+			bad = append(bad, fmt.Sprintf("%s: its default %q gives %q: %v (--set %s=…)", i.Key, i.Default, v, err, i.Key))
+		default:
+			next.Set(i.Key, v)
+		}
+	}
+	return bad
 }
 
 // rerunMode is the TLS mode a re-run moves the install to from was: --tls, else byo for --cert and

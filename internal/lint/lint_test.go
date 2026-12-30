@@ -520,6 +520,14 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"file input as an extension's key", []edit{{sp, "key_input: SEARCH_KEY", "key_input: API_CA_BUNDLE"}}, nil, "extensions[0].key_input: API_CA_BUNDLE is a file input"},
 		{"file input as a set's", []edit{{sp, "vpn: { host_network: true,", "vpn: { sets: { blocked: API_CA_BUNDLE }, host_network: true,"}}, nil, "services.vpn.sets: API_CA_BUNDLE is a file input"},
 		{"file input as an extension's", []edit{{sp, "input: SEARCH_URL, key_input", "input: API_CA_BUNDLE, key_input"}}, nil, "extensions[0].input: API_CA_BUNDLE is a file input"},
+		{"hook network undeclared", []edit{{sp, "    cmd: [provision.py]\n", "    cmd: [provision.py]\n    network: backend\n"}, {cp, "\nvolumes:\n", "\nnetworks:\n  data: {}\n  edge: {}\n\nvolumes:\n"}}, nil, "hooks.provision.network: deploy/compose.yaml declares no network backend (its networks: default, data, edge)"},
+		{"hook network, none declared", []edit{{sp, "    cmd: [provision.py]\n", "    cmd: [provision.py]\n    network: backend\n"}}, nil, "declares no network backend (its networks: default)"},
+		{"hook network's name", []edit{{sp, "    cmd: [provision.py]\n", "    cmd: [provision.py]\n    network: \"a b\"\n"}}, nil, `hooks.provision: container: network "a b" is not a compose network's name`},
+		{"hook networks", []edit{{sp, "    cmd: [provision.py]\n", "    cmd: [provision.py]\n    networks: [default]\n"}}, nil, "field networks not found"},
+		{"alias the front's L4 domain", []edit{{cp, "  echo:\n", "  echo:\n    networks: { default: { aliases: [other, \"${ECHO_DOMAIN}\"] } }\n"}}, nil, "services.echo.networks.default.aliases: ${ECHO_DOMAIN} is the front's name on that network (l4.routes[2].tls.domain_input ECHO_DOMAIN)"},
+		{"alias the front's domain by its bare name", []edit{{cp, "  echo:\n", "  echo:\n    networks: { default: { aliases: [\"$API_DOMAIN\"] } }\n"}}, nil, "services.echo.networks.default.aliases: $API_DOMAIN is the front's name on that network"},
+		{"alias the front's domain as a default", []edit{{cp, "  echo:\n", "  echo:\n    networks: { default: { aliases: [\"${API_ALIAS:-${API_DOMAIN}}\"] } }\n"}}, nil, "services.echo.networks.default.aliases: ${API_ALIAS:-${API_DOMAIN}} is the front's name on that network"},
+		{"alias the front's route domain", []edit{{cp, "  echo:\n", "  echo:\n    networks: { default: { aliases: [\"${API_DOMAIN:-x}\"] } }\n"}}, nil, "services.echo.networks.default.aliases: ${API_DOMAIN:-x} is the front's name on that network (front.routes["},
 		{"hook env not recorded", []edit{{sp, "env: [ADMIN_EMAIL, ADMIN_PASSWORD, INTERNAL_SERVICE_SECRET, API_CA_BUNDLE]", "env: [ADMIN_EMAIL, API_URL]"}}, nil, "hooks.provision.env[1]: API_URL is no input, secret or safe default"},
 		{"hook returns an input", []edit{{sp, "returns: [ADMIN_API_KEY, ADMIN_LOGIN]", "returns: [ADMIN_API_KEY, ADMIN_EMAIL]"}}, nil, "hooks.provision.returns[1]: ADMIN_EMAIL is an input, a value the install records"},
 		{"hook returns a secret", []edit{{sp, "returns: [ADMIN_API_KEY, ADMIN_LOGIN]", "returns: [INTERNAL_SERVICE_SECRET]"}}, nil, "hooks.provision.returns[0]: INTERNAL_SERVICE_SECRET is a secret"},
@@ -1340,6 +1348,29 @@ func TestInterpolations(t *testing.T) {
 
 // Properties: parsing never panics, every reference names a valid variable, and a value with no
 // '$' has no reference.
+// Expand gives what compose gives, and refuses what it refuses.
+func TestExpand(t *testing.T) {
+	t.Parallel()
+	get := func(k string) (string, bool) {
+		v, ok := map[string]string{"A": "a", "E": "", "B_1": "b"}[k]
+		return v, ok
+	}
+	for in, want := range map[string]string{
+		"": "", "x": "x", "$A": "a", "$B_1-x": "b-x", "${A}/${B_1}": "a/b", "$$A": "$A", "$${A}": "${A}", "${U}": "", "$U.": ".",
+		"${A:-x}": "a", "${E:-x}": "x", "${E-x}": "", "${U-x}": "x", "${U:-${A}_${U-y}}": "a_y",
+		"${A:+x}": "x", "${E:+x}": "", "${E+x}": "x", "${U+x}": "", "${A:?no}": "a", "${E?no}": "",
+	} {
+		if got, err := Expand(in, get); err != nil || got != want {
+			t.Errorf("%q: %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"${E:?no}", "${U?no}", "${U:?}", "${", "${A", "${}", "${1}", "${A!x}", "$", "a$ b", "$1", "${U:-${U:?}}"} {
+		if got, err := Expand(in, get); err == nil {
+			t.Errorf("%q: %q, not refused", in, got)
+		}
+	}
+}
+
 func FuzzInterpolations(f *testing.F) {
 	for _, s := range []string{"${A:-${B}}", "$$A", "${A", "x $B y", "${A:?${B:+${C}}}"} {
 		f.Add(s)
@@ -3946,5 +3977,64 @@ func TestABridgesPlace(t *testing.T) {
 		if c.want == "" && len(errs) > 0 || c.want != "" && !slices.ContainsFunc(errs, func(e string) bool { return strings.Contains(e, c.want) }) {
 			t.Errorf("%s: want %q in %q", c.example, c.want, errs)
 		}
+	}
+}
+
+// A hook on a network the compose file declares, or the default one named, and an alias of a front's
+// domain on another network, where the front is not, are clean; without a shape that has compose
+// networks the key is said to change nothing.
+func TestTheHooksNetworkAndTheFrontsAliases(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ hook, networks, alias string }{
+		"a declared network":     {hook: "data", networks: "  data: {}\n"},
+		"declared without a map": {hook: "data", networks: "  data:\n"},
+		"default":                {hook: "default"},
+		"an alias elsewhere":     {networks: "  data: {}\n", alias: `{ default: { aliases: [ui.internal, "${API_URL_HOST:-ui}", "auth.${API_DOMAIN}", "${API_DOMAIN}.internal", "${API_DOMAIN:+ui}", "$API_DOMAIN-ui"] }, data: { aliases: ["${ECHO_DOMAIN}"] } }`},
+	} {
+		root := testutil.CopyExample(t, "full")
+		if c.hook != "" {
+			testutil.Edit(t, root, specFile, "    cmd: [provision.py]\n", "    cmd: [provision.py]\n    network: "+c.hook+"\n")
+		}
+		if c.networks != "" {
+			testutil.Edit(t, root, composeFile, "\nvolumes:\n", "\nnetworks:\n"+c.networks+"\nvolumes:\n")
+		}
+		if c.alias != "" {
+			testutil.Edit(t, root, composeFile, "  ui:\n", "  ui:\n    networks: "+c.alias+"\n")
+		}
+		if errs := errorsOf(run(t, root)); len(errs) > 0 {
+			t.Errorf("%s: %q", name, errs)
+		}
+	}
+	// An alias clashes where the front takes the name, and only there (spec.FrontNames).
+	docker := spec.Shapes{Docker: &spec.DockerShape{}}
+	tls := func(p int) []spec.L4Route {
+		return []spec.L4Route{{Name: "db", Port: p, TLS: &spec.L4TLS{DomainInput: "D"}}}
+	}
+	for name, c := range map[string]struct {
+		front  spec.Front
+		l4     []spec.L4Route
+		shapes spec.Shapes
+		want   bool
+	}{
+		"a route in a TLS mode":      {front: spec.Front{TLSModes: []string{"none", "byo"}, Routes: []spec.Route{{DomainInput: "D"}}}, shapes: docker, want: true},
+		"loopback alone":             {front: spec.Front{TLSModes: []string{"none"}, Routes: []spec.Route{{DomainInput: "D"}}}, shapes: docker},
+		"no front":                   {front: spec.Front{TLSModes: []string{"byo"}, Routes: []spec.Route{{DomainInput: "D"}}}, shapes: spec.Shapes{Kubernetes: &spec.K8sShape{}}},
+		"an L4 domain":               {front: spec.Front{TLSModes: []string{"byo"}}, l4: tls(5432), shapes: docker, want: true},
+		"its port the front's":       {front: spec.Front{TLSModes: []string{"byo"}}, l4: tls(20000), shapes: docker},
+		"its port 443":               {front: spec.Front{TLSModes: []string{"byo"}, HTTPSPort: 8443}, l4: tls(443), shapes: docker},
+		"the public port, not acme":  {front: spec.Front{TLSModes: []string{"byo"}, HTTPSPort: 8443}, l4: tls(8443), shapes: docker},
+		"the public port, with acme": {front: spec.Front{TLSModes: []string{"byo", "acme"}, HTTPSPort: 8443}, l4: tls(8443), shapes: docker, want: true},
+		"a passed-through route's":   {front: spec.Front{TLSModes: []string{"byo"}}, l4: append(tls(5432), spec.L4Route{Name: "raw", Port: 5433, AddressInput: "D"}), shapes: docker},
+	} {
+		l := &linter{s: &spec.Spec{Front: c.front, L4: spec.L4{Routes: c.l4}, Shapes: c.shapes}, compose: &Compose{Services: map[string]Service{
+			"db": {Networks: map[string]any{"default": map[string]any{"aliases": []any{"${D}"}}}}}}}
+		if l.frontAliases(); (len(l.findings) == 1) != c.want {
+			t.Errorf("%s: %v", name, l.findings)
+		}
+	}
+	l := &linter{s: &spec.Spec{Shapes: spec.Shapes{Kubernetes: &spec.K8sShape{}}}}
+	l.hookNetwork("data")
+	if len(l.findings) != 1 || l.findings[0].Severity == Error || !strings.Contains(l.findings[0].String(), "it changes nothing") {
+		t.Errorf("Kubernetes alone: %v", l.findings)
 	}
 }

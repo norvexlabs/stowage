@@ -1186,12 +1186,16 @@ into a binary every shape carries, for what two CLIs every cluster operator has 
   declares stays with what it holds, as the release a rollback or a failed upgrade leaves running
   mounts it (a later release declaring the input asks it, as any it adds);
   the Secret is not kept with the data, as the release's Secret rebuilds it.
-- **`--given` replaces a recorded value on an upgrade, and `--set` does not**: an upgrade keeping
-  what was recorded protects an operator from a stray flag, whereas given material is issued to
-  replace. A pod keeps the environment and the `subPath` file it started with, and helm rolls only
+- **`k8s upgrade` takes `--set`, `--answers` and `--given` over a recorded value**: Kubernetes has no
+  re-run, the verb that changes an input on Docker and the VM, so the upgrade applied again is it,
+  and one rule holds for the three ways of giving an input. A stray flag is logged as the change it
+  makes, and the bootstrap script, whose release nobody chose, refuses to move the release with it
+  (an input the running release's spec declares: the Secret may hold one a failed upgrade added). A
+  change across a schema baseline (`reset-db --new-baseline`) still sets only what the release adds:
+  the database it wipes is not where an input changes. A pod keeps the environment and the `subPath` file it started with, and helm rolls only
   what a template changes, so the installer restarts what reads a key given. It does so even when
   the value is unchanged: helm rolling a failed upgrade back leaves the Secret ahead of the pods, and
-  giving the same file again is how that is repaired. Giving never changes a value's form on an
+  giving the same value again is how that is repaired. Giving never changes a value's form on an
   upgrade: the release a rollback brings back reads the same Secret. TLS is not carried here: the chart's ingress
   and cert-manager own it.
 - **Full values on every upgrade, without the operator repeating them**: helm does not merge a
@@ -2032,7 +2036,11 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   Caddy's automation obtain, renew and store it as any route's (`acme`'s challenges included), and
   `byo` load its files — one certificate store, one renewal, one `status` line, so a mode switch
   or a renewal reaches the route with no step of its own. `default_sni` is the domain, as many
-  non-HTTP clients send no server name. ALPN is the upstream's: the front selects the route's
+  non-HTTP clients send no server name. The domain is an alias of the front on the stack's network, as
+  a front route's is, and the front listens there on the route's port beside its own container port
+  (20000 up): a service dialing the route needs no hairpin through the host's address. Where the
+  front cannot answer that port inside, or the name is a passed-through route's address too, no
+  alias is made and the name keeps the address it has outside, rather than lead to a closed port. ALPN is the upstream's: the front selects the route's
   declared `alpn` alone, and none without — Caddy's default (`h2`, `http/1.1`) would answer for an
   upstream that never negotiated, breaking an HTTP/2 client in front of an HTTP/1 service, and a
   protocol like PostgreSQL's direct TLS needs its own. A Caddyfile cannot write an empty list
@@ -2489,7 +2497,11 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   app test guesses of its secrets). The destination, the recipients and the retention are the
   operator's too unless it opens them: an app's token leaked, each alone could lose every backup
   kept (moved, encrypted to another key, or pruned), where the schedule and the profile only
-  change what the next ones hold, each change in the journal. Retention prunes by the
+  change what the next ones hold, each change in the journal. `backup remove` deletes one by name, the operator's alone, what makes
+  it a backup first (its dump or manifest), so one cut half-way is no backup and is finished by the
+  same command. One is the last, and wants `--last`, unless another left is one this install restores
+  for certain (it recorded its digest, from the release it runs, every row): one question, no ranking of
+  backups, as a flag asked too often costs nothing and one not asked costs the data. Retention prunes by the
   profile's own file names (`<name>-<profile>-<UTC time>-…`, a profile being letters and digits),
   never another project's in a shared destination. The backup before an upgrade warns rather
   than refuses, as the boot dumps the database locally before it migrates anyway. `restore`
@@ -2641,7 +2653,13 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   unseen; the changes are logged, not confirmed, so the same run works over SSH and in scripts.
   Only a port the install does not hold is probed. An input that took its default naming another
   (`${KEY}`) is recorded as such (`STOWAGE_DERIVED`): a value derived, never chosen, follows what it
-  derives from, while one given once is the operator's and never recomputed. `.env.prev` keeps the `.env` a change replaced
+  derives from, while one given once is the operator's and never recomputed. A Kubernetes release records the
+  same list in an annotation of its Secret (`stowage.dev/derived`); on one without it, a value equal to
+  its default's expansion, as the running release or the new one words it, reads as derived. A run that
+  decides no input (`k8s secrets rotate`) does not know the list and puts back the Secret's: not
+  known and empty are two values of its type. An export leaves out a derived value only when the
+  release's own default gives it again. A Docker or VM re-run and `k8s upgrade` change a recorded input by the same two functions (`takeGiven`,
+  `rederive`). `.env.prev` keeps the `.env` a change replaced
   (not overwritten by a second try before a change comes up; an upgrade or a rollback removes
   it), as a secret input's old value is logged
   redacted and going back needs it. A plain re-run never reads the `byo`

@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -389,7 +391,8 @@ func (in *Installer) keychain(prefix string) (authn.Keychain, error) {
 	return in.O.login(), nil
 }
 
-// readers bounds the release manifests findRelease reads at once.
+// readers bounds the release manifests findRelease reads, and the revisions firstSigned checks, at
+// once.
 const readers = 8
 
 // findRelease reads the release manifests of the project's release repository and returns
@@ -528,15 +531,16 @@ func (r *channelRead) pick(ctx context.Context, c *registry.Client, name, channe
 	// the search: it may be the latest signed revision, and an older one must not stand in for
 	// it. With none signed, the first refusal is the answer.
 	var refused error
-	for _, x := range append(live, yanked...) {
-		if err := verifySigned(ctx, c, repo, x.h, x.m, trust, who); err != nil {
-			if !errors.Is(err, sigverify.ErrUnsigned) {
-				return picked{}, err
-			}
-			logf("passed over: %v", err)
-			refused = cmp.Or(refused, err)
-			continue
-		}
+	x, ok, err := firstSigned(ctx, append(live, yanked...), func(ctx context.Context, x picked) error {
+		return verifySigned(ctx, c, repo, x.h, x.m, trust, who)
+	}, func(err error) {
+		logf("passed over: %v", err)
+		refused = cmp.Or(refused, err)
+	})
+	if err != nil {
+		return picked{}, err
+	}
+	if ok {
 		return x, nil
 	}
 	if refused != nil {
@@ -546,6 +550,64 @@ func (r *channelRead) pick(ctx context.Context, c *registry.Client, name, channe
 		return picked{}, refuse("choose a revision published on "+channel, "%s %s (revision %d) is not published on %s in %s", name, v, rev, channel, repo)
 	}
 	return picked{}, refuse("choose a version published on "+channel, "%s %s is not published on %s in %s (a mirror holds the %s-release and %s-installer repositories too)", name, v, channel, repo, name, name)
+}
+
+// firstSigned is the first of xs, in their order, that check finds signed; false when it finds none
+// so. An unsigned one (sigverify.ErrUnsigned) is given to passed, in order, and passed over; any
+// other error of check ends the search with it, as the one it could not tell of may be the answer.
+//
+// The first is checked alone: signed, as a release is, it costs one check. The others are then checked
+// readers at a time, but judged in the order of xs, whichever check ends first: what one after the
+// answer found, an error included, decides nothing. The checks the answer leaves running are
+// cancelled and waited for.
+func firstSigned[T any](ctx context.Context, xs []T, check func(context.Context, T) error, passed func(error)) (T, bool, error) {
+	var none T
+	judge := func(x T, err error) (T, bool, error) {
+		switch {
+		case err == nil:
+			return x, true, nil
+		case errors.Is(err, sigverify.ErrUnsigned):
+			passed(err)
+			return none, false, nil
+		}
+		return none, false, err
+	}
+	if len(xs) == 0 {
+		return none, false, nil
+	}
+	if x, ok, err := judge(xs[0], check(ctx, xs[0])); ok || err != nil {
+		return x, ok, err
+	}
+	xs = xs[1:]
+	// The answer cancels cctx, never before it is made: no check judged was cancelled by it.
+	cctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	results := make([]chan error, len(xs))
+	for i := range results {
+		results[i] = make(chan error, 1)
+	}
+	var next atomic.Int64
+	for range min(readers, len(xs)) {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(xs) && cctx.Err() == nil; i = int(next.Add(1)) - 1 {
+				results[i] <- check(cctx, xs[i])
+			}
+		})
+	}
+	for i, x := range xs {
+		var err error
+		select {
+		case err = <-results[i]:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+		if x, ok, err := judge(x, err); ok || err != nil {
+			return x, ok, err
+		}
+	}
+	return none, false, nil
 }
 
 // foreignManifest is readRelease's answer that the registry holds a release manifest this Stowage

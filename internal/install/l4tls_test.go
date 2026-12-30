@@ -3,6 +3,7 @@ package install
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/netip"
 	"os"
@@ -48,10 +49,10 @@ func TestL4TLSCaddyfile(t *testing.T) {
 	global, sites, _ := strings.Cut(cf, "\n}\n")
 	for _, want := range []string{
 		"\tcert_issuer internal {\n\t\timport " + localSignGlob + "\n\t}\n\tskip_install_trust\n\tlayer4 {\n",
-		"\t\t# db, host port 7443\n\t\t:20001 {\n\t\t\troute {\n\t\t\t\ttls {\n\t\t\t\t\tconnection_policy {\n\t\t\t\t\t\tdefault_sni db.example.test\n\t\t\t\t\t\talpn stowage-no-alpn\n\t\t\t\t\t\tcurves " + frontCurves + "\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tproxy db:5432\n\t\t\t}\n\t\t}\n",
-		"\t\t:20002 {\n\t\t\t@stowage_allowed remote_ip 10.0.0.0/8 192.0.2.7\n\t\t\troute @stowage_allowed {\n\t\t\t\ttls {\n\t\t\t\t\tconnection_policy {\n\t\t\t\t\t\tdefault_sni app.example.test\n",
+		"\t\t# db, host port 7443\n\t\t:20001 :7443 {\n\t\t\troute {\n\t\t\t\ttls {\n\t\t\t\t\tconnection_policy {\n\t\t\t\t\t\tdefault_sni db.example.test\n\t\t\t\t\t\talpn stowage-no-alpn\n\t\t\t\t\t\tcurves " + frontCurves + "\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tproxy db:5432\n\t\t\t}\n\t\t}\n",
+		"\t\t:20002 :8883 {\n\t\t\t@stowage_allowed remote_ip 10.0.0.0/8 192.0.2.7\n\t\t\troute @stowage_allowed {\n\t\t\t\ttls {\n\t\t\t\t\tconnection_policy {\n\t\t\t\t\t\tdefault_sni app.example.test\n",
 		"\t\t\t\t\t\tdefault_sni admin.example.test\n\t\t\t\t\t\talpn stowage-no-alpn\n\t\t\t\t\t\tcurves " + frontCurves + "\n\t\t\t\t\t\tclient_auth {\n\t\t\t\t\t\t\tmode require_and_verify\n\t\t\t\t\t\t\ttrust_pool file " + clientCAPath + "\n",
-		"\t\t:20004 {\n\t\t\troute {\n\t\t\t\tclose\n\t\t\t}\n\t\t}\n",
+		"\t\t:20004 :9444 {\n\t\t\troute {\n\t\t\t\tclose\n\t\t\t}\n\t\t}\n",
 	} {
 		if !strings.Contains(global, want) {
 			t.Errorf("the global options lack %q:\n%s", want, global)
@@ -69,7 +70,7 @@ func TestL4TLSCaddyfile(t *testing.T) {
 	// Without the client CA a route asking for a certificate refuses everyone; byo's site loads
 	// its files.
 	cf = tlsCaddyfile(l4TLSFront(), l4TLSRoutes(), "byo", domains, acmeIssuer{}, "443", false, get, nil)
-	if !strings.Contains(cf, "\t\t# admin, host port 9443\n\t\t:20003 {\n\t\t\troute {\n\t\t\t\tclose\n") || strings.Contains(cf, "trust_pool") {
+	if !strings.Contains(cf, "\t\t# admin, host port 9443\n\t\t:20003 :9443 {\n\t\t\troute {\n\t\t\t\tclose\n") || strings.Contains(cf, "trust_pool") {
 		t.Errorf("admin without a client CA:\n%s", cf)
 	}
 	if !strings.Contains(cf, "\ndb.example.test {\n\ttls "+frontTLS+"/cert.pem "+frontTLS+"/key.pem {\n\t\tcurves "+frontCurves+"\n\t}\n\trespond 404\n}\n") {
@@ -544,7 +545,7 @@ func TestL4TLSEmptyDomainIsNeverPlaintext(t *testing.T) {
 	t.Parallel()
 	domains := map[string]string{"app": "app.example.test", "mq": "app.example.test", "admin": "admin.example.test"}
 	cf := tlsCaddyfile(l4TLSFront(), l4TLSRoutes(), "internal", domains, acmeIssuer{}, "443", true, func(string) string { return "" }, nil)
-	if !strings.Contains(cf, "\t\t# db, host port 7443\n\t\t:20001 {\n\t\t\troute {\n\t\t\t\tclose\n") || strings.Contains(cf, "\n {\n") {
+	if !strings.Contains(cf, "\t\t# db, host port 7443\n\t\t:20001 :7443 {\n\t\t\troute {\n\t\t\t\tclose\n") || strings.Contains(cf, "\n {\n") {
 		t.Errorf("a route without its domain, or a site without an address:\n%s", cf)
 	}
 	e := newEnv(t)
@@ -584,5 +585,75 @@ func TestL4TLSClientAuthTakesTheClientCA(t *testing.T) {
 	}
 	if !strings.Contains(fc, "./"+ClientCADir+":"+clientCADir+":ro") {
 		t.Errorf("the front does not mount the client CA:\n%s", fc)
+	}
+}
+
+// An L4 TLS route's domain names the front on the stack's network, which listens there on the port
+// its clients dial — unless the front, or the name, has another use for it.
+func TestL4TLSDomainNamesTheFrontInside(t *testing.T) {
+	t.Parallel()
+	tls := func(name string, port int, domain string) spec.L4Route {
+		return spec.L4Route{Name: name, Protocol: "tcp", Port: port, Upstream: name + ":1", BindInput: "BIND_" + name, TLS: &spec.L4TLS{DomainInput: domain}}
+	}
+	plain := func(address string) spec.L4Route {
+		return spec.L4Route{Name: "raw", Protocol: "tcp", Port: 25, Upstream: "raw:25", AddressInput: address}
+	}
+	for name, c := range map[string]struct {
+		l4   []spec.L4Route
+		vals map[string]string
+		mode string
+		want string // the aliases, then the host network's domains
+		// listens are the addresses of the routes' listeners, in order.
+		listens string
+	}{
+		"its own":                  {l4: []spec.L4Route{tls("db", 7443, "D")}, want: "[app.test d.test] [app.test d.test]", listens: ":20000 :7443"},
+		"the app's":                {l4: []spec.L4Route{tls("db", 7443, "APP")}, want: "[app.test] [app.test]", listens: ":20000 :7443"},
+		"two routes' ":             {l4: []spec.L4Route{tls("db", 7443, "D"), tls("mq", 8883, "D")}, want: "[app.test d.test] [app.test d.test]", listens: ":20000 :7443,:20001 :8883"},
+		"none given":               {l4: []spec.L4Route{tls("db", 7443, "E")}, want: "[app.test] [app.test]", listens: ":20000 :7443"},
+		"loopback":                 {l4: []spec.L4Route{tls("db", 7443, "D")}, mode: Loopback, want: "[] []", listens: ":20000"},
+		"the front's HTTP":         {l4: []spec.L4Route{tls("db", 80, "D")}, want: "[app.test] [app.test]", listens: ":20000"},
+		"the front's HTTPS":        {l4: []spec.L4Route{tls("db", 443, "D")}, vals: map[string]string{HTTPSPortVar: "8443"}, want: "[app.test] [app.test]", listens: ":20000"},
+		"the front's moved HTTPS":  {l4: []spec.L4Route{tls("db", 8443, "D")}, vals: map[string]string{HTTPSPortVar: "8443"}, want: "[app.test] [app.test]", listens: ":20000"},
+		"acme's HTTPS moved":       {l4: []spec.L4Route{tls("db", 7443, "D")}, mode: "acme", vals: map[string]string{HTTPSPortVar: "8443"}, want: "[app.test d.test] [d.test]", listens: ":20000 :7443"},
+		"acme's, the app's":        {l4: []spec.L4Route{tls("db", 7443, "APP")}, mode: "acme", vals: map[string]string{HTTPSPortVar: "8443"}, want: "[app.test] []", listens: ":20000 :7443"},
+		"another route's own":      {l4: []spec.L4Route{tls("db", 20001, "D"), tls("mq", 8883, "E2")}, want: "[app.test e2.test] [app.test e2.test]", listens: ":20000,:20001 :8883"},
+		"one of two cannot":        {l4: []spec.L4Route{tls("db", 7443, "D"), tls("mq", 80, "D")}, want: "[app.test] [app.test]", listens: ":20000 :7443,:20001"},
+		"a passed route's address": {l4: []spec.L4Route{tls("db", 7443, "D"), plain("D2")}, vals: map[string]string{"D2": "d.test"}, want: "[app.test] [app.test]", listens: ":20000 :7443"},
+		"a passed route's other":   {l4: []spec.L4Route{tls("db", 7443, "D"), plain("D2")}, vals: map[string]string{"D2": "raw.test"}, want: "[app.test d.test] [app.test d.test]", listens: ":20000 :7443"},
+		"bound to an address":      {l4: []spec.L4Route{tls("db", 7443, "D")}, vals: map[string]string{"BIND_db": "192.0.2.9"}, want: "[app.test d.test] [app.test]", listens: ":20000 :7443"},
+		"the app's, bound":         {l4: []spec.L4Route{tls("db", 7443, "APP")}, vals: map[string]string{"BIND_db": "192.0.2.9"}, want: "[app.test] [app.test]", listens: ":20000 :7443"},
+	} {
+		vals := map[string]string{HTTPSPortVar: "443", "APP": "app.test", "D": "d.test", "E2": "e2.test"}
+		for k, v := range c.vals {
+			vals[k] = v
+		}
+		get := func(k string) string { return vals[k] }
+		mode := c.mode
+		if mode == "" {
+			mode = "internal"
+		}
+		f := spec.Front{TLSModes: []string{"internal"}, Routes: []spec.Route{{Name: "app", DomainInput: "APP", Upstream: "web:1"}}}
+		if got := fmt.Sprint(routeAliases(f, c.l4, mode, get), hostDomains(f, c.l4, mode, get)); got != c.want {
+			t.Errorf("%s: %s, want %s", name, got, c.want)
+		}
+		var b strings.Builder
+		public := publicHTTPSPort(mode, vals[HTTPSPortVar])
+		layer4(&b, c.l4, get, func(r spec.L4Route) string { return get(r.TLS.DomainInput) }, public, false, mode != Loopback)
+		var listens []string
+		for l := range strings.Lines(b.String()) {
+			if strings.HasPrefix(l, "\t\t:") {
+				listens = append(listens, strings.TrimSuffix(strings.TrimSpace(l), " {"))
+			}
+		}
+		if got := strings.Join(listens, ","); got != c.listens {
+			t.Errorf("%s: listens %s, want %s", name, got, c.listens)
+		}
+		raw, err := frontCompose(f, c.l4, get, mode, hostAPI{}, "sha256:x", "", false, false, false, false, nil, nil, false, FrontUID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if has := strings.Contains(string(raw), "- d.test\n"); has != strings.Contains(strings.SplitAfter(c.want, "]")[0], "d.test") {
+			t.Errorf("%s: the front's service:\n%s", name, raw)
+		}
 	}
 }

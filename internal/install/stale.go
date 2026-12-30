@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -78,6 +79,11 @@ func guardStale(root *cobra.Command, r *Release, o *Options) {
 			var cur *deployed // the release `k8s upgrade` changes, which k8sChanges compares with
 			if verbPath(cmd) == "k8s upgrade" {
 				cur, _ = g.k8sCurrent(ctx)
+			}
+			// An input given on the release that runs changes it; on another, whether the release
+			// records it is read once the verb runs (k8sMoving).
+			if cur != nil && g.carries(cur) && slices.ContainsFunc([]string{"set", "set-file", "answers"}, func(f string) bool { return flagSet(cmd, f) }) {
+				return run(cmd, args)
 			}
 			if !choosesRelease(cmd, &g.O, cur) {
 				return run(cmd, args)

@@ -682,7 +682,7 @@ func k8sCommand(in *Installer, o *Options, prepare func() error, terminal func(b
 			return deployWith(cmd, upTimeout, in.K8sUpgrade)
 		},
 	}
-	deployFlags(up, &upTimeout, 6*time.Minute, "an input this release adds, KEY=VALUE (repeatable)", "a file input this release adds, KEY=PATH (repeatable)")
+	deployFlags(up, &upTimeout, 6*time.Minute, "an input, KEY=VALUE (repeatable): a recorded one is replaced, and what reads it restarted", "a file input's file, KEY=PATH (repeatable), replacing the recorded one as --set does")
 	if c := kitCommand(in.R, o.Out, o.Log, terminal, k8sKitVerbs(in, o, func(cmd *cobra.Command, f func(context.Context) error) error {
 		return run(cmd, 0, false, f)
 	})); c != nil {

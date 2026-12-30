@@ -23,7 +23,8 @@
 # chosen login password, its hash made again → ship .2 (a migration) → upgrade --version → the data kept → rollback is allowed (the
 # previous api reads the newer schema, by its label) → ship .3, whose api ends as it starts: the
 # upgrade fails quoting its last lines, the old api serves on, and rollback goes back → ship .4 (a
-# migration that is a rollback barrier) → upgrade → rollback is refused, naming the barrier and the snapshot.
+# migration that is a rollback barrier) → upgrade → rollback is refused, naming the barrier and the snapshot →
+# `uninstall --data` deletes the volume and the network of the relay too, turned off since.
 set -euo pipefail
 
 # The amd64 image of the example's postgres: the one e2e-docker mirrors.
@@ -81,6 +82,20 @@ s = s.replace(old, old + '''        if os.environ.get("LOG_LEVEL") == "e2e-decli
                     log("e2e: another api serves: declining")
                     sys.exit(75)
 ''')
+open(path, "w").write(s)
+PY
+# The relay, on while its input holds a value alone, gets a volume and a network of its own: what
+# Compose no longer sees once the input is cleared, and uninstall --data must still delete. An
+# external volume no service names, which Compose does not render either, must stay.
+SITE=e2e-site-$RUN
+python3 - "$P/deploy/compose.yaml" "$SITE" <<'PY' || fail "the relay's volume and network"
+import sys
+path = sys.argv[1]
+s = open(path).read()
+for old, new in (("    profiles: [relay]\n", "    profiles: [relay]\n    volumes: [relayed:/var/lib/relayed]\n    networks: [default, relay]\n"),
+                 ("\nvolumes:\n", "\nnetworks:\n  relay: {}\n\nvolumes:\n  relayed: {}\n  site: { name: \"${E2E_SITE_UNSET:-%s}\", external: true }\n" % sys.argv[2])):
+    assert s.count(old) == 1, old
+    s = s.replace(old, new)
 open(path, "w").write(s)
 PY
 "${S[@]}" ship --channel stable 2>"$WORK/ship-$V1.log" || { cat "$WORK/ship-$V1.log"; fail "ship $V1"; }
@@ -491,5 +506,34 @@ grep -q 'rollback barrier: events moved to a partitioned table' "$WORK/back4.log
 	{ cat "$WORK/back4.log"; fail "the refusal does not name the barrier and the snapshot"; }
 atlas_running "$V4" 3
 kept "$V4"
+
+step "uninstall --data: the volume and the network of the relay, turned off since, go with the stack's; an external one and another project's stay"
+PROJECT=$(project)
+OTHERS=e2e-others-$RUN
+CLEANUP+=('docker volume rm "$OTHERS" >/dev/null 2>&1 || true')
+docker volume create --label "com.docker.compose.project=$PROJECT-other" "$OTHERS" >/dev/null || fail "another project's volume"
+CLEANUP+=('docker volume rm "$SITE" >/dev/null 2>&1 || true')
+docker volume create --label "com.docker.compose.project=$PROJECT" "$SITE" >/dev/null || fail "the external volume, labelled as an earlier release's"
+docker volume ls --format '{{.Name}}' | drained -qx "${PROJECT}_relayed" || fail "the relay's volume is not there: its removal would prove nothing"
+docker network ls --format '{{.Name}}' | drained -qx "${PROJECT}_relay" || fail "the relay's network is not there: its removal would prove nothing"
+# A record without its Compose project is refused. The dry run alone: were it not refused, a run would
+# take every unlabelled volume of this host for the stack's.
+cp -p "$D/.env" "$WORK/env.whole"
+sed -i '/^COMPOSE_PROJECT_NAME=/d' "$D/.env"
+rc=0; "${CTL[@]}" uninstall --data --dry-run --dir "$D" >"$WORK/uninstall-unnamed.log" 2>&1 || rc=$?
+cp -p "$WORK/env.whole" "$D/.env"; rm -f "$WORK/env.whole"
+[[ $rc == 3 ]] && grep -qF "COMPOSE_PROJECT_NAME='$PROJECT'" "$WORK/uninstall-unnamed.log" || { cat "$WORK/uninstall-unnamed.log"; fail "uninstall without COMPOSE_PROJECT_NAME exited $rc, or does not give the line to put back"; }
+"${CTL[@]}" uninstall --data --dry-run --dir "$D" >"$WORK/uninstall-dry.log" 2>&1 || { cat "$WORK/uninstall-dry.log"; fail "uninstall --data --dry-run"; }
+grep -q "and delete its volumes (.*${PROJECT}_relayed" "$WORK/uninstall-dry.log" || { cat "$WORK/uninstall-dry.log"; fail "the dry run does not name the relay's volume"; }
+"${CTL[@]}" uninstall --data --yes --dir "$D" >"$WORK/uninstall.log" 2>&1 || { cat "$WORK/uninstall.log"; fail "uninstall --data"; }
+grep -q "deleting the volume ${PROJECT}_relayed, the stack's" "$WORK/uninstall.log" || { cat "$WORK/uninstall.log"; fail "uninstall does not name the relay's volume"; }
+grep -qF "note: the volume $SITE stays" "$WORK/uninstall.log" || { cat "$WORK/uninstall.log"; fail "uninstall does not say the external volume stays"; }
+docker volume rm "$SITE" >/dev/null || fail "uninstall --data deleted an external volume"
+for kind in volume network; do
+	left=$(docker "$kind" ls --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Name}}') || fail "docker $kind ls"
+	[[ -z $left ]] || fail "uninstall --data left the ${kind}s $left"
+done
+docker volume ls --format '{{.Name}}' | drained -qx "$OTHERS" || fail "uninstall --data deleted another project's volume"
+[[ ! -e $D ]] || fail "uninstall --data left $D"
 
 printf '\nPASS\n'

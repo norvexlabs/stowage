@@ -373,8 +373,147 @@ func TestK8sUpgradeGivenAgainRestarts(t *testing.T) {
 	}
 }
 
-// Without --given, an upgrade restarts nothing; --set of a recorded value keeps its refusal, and an
-// install restarts nothing (its pods start with what is given).
+// --set and --answers replace a recorded value on an upgrade as --given does: logged (a secret
+// redacted), the rest kept, what reads one given restarted though it did not change.
+func TestK8sUpgradeSetReplacesRecordedValues(t *testing.T) {
+	t.Parallel()
+	other := encodeFileInput([]byte(pemOther))
+	for name, c := range map[string]struct {
+		set, answers map[string]string
+		want         map[string]string
+		restarts     []string
+		log          string
+	}{
+		"--set":              {map[string]string{"TOKEN": "new-token"}, nil, map[string]string{"TOKEN": "new-token", "REGION": "eu"}, []string{"deployment/notes-token"}, "changing TOKEN: <redacted> → <redacted>"},
+		"--set-file":         {map[string]string{"CA": other}, nil, map[string]string{"CA": other, "TOKEN": "old-token"}, []string{"statefulset/notes-mounts"}, "changing CA: "},
+		"--answers":          {nil, map[string]string{"REGION": "us"}, map[string]string{"TOKEN": "old-token", "REGION": "us"}, []string{"deployment/notes-region"}, `changing REGION: eu → us`},
+		"--set over answers": {map[string]string{"REGION": "ap"}, map[string]string{"REGION": "us"}, map[string]string{"REGION": "ap"}, []string{"deployment/notes-region"}, `changing REGION: eu → ap`},
+		"the same again":     {map[string]string{"REGION": "eu"}, nil, map[string]string{"REGION": "eu"}, []string{"deployment/notes-region"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := upgradeEnv(t)
+			if err := e.installer(func(o *Options) { o.Set, o.Answers = c.set, c.answers }).K8sUpgrade(context.Background()); err != nil {
+				t.Fatalf("%v\n%s", err, e.log)
+			}
+			env := e.secretData("notes-stowage")
+			for k, v := range c.want {
+				if env[k] != v {
+					t.Errorf("%s=%q, want %q", k, env[k], v)
+				}
+			}
+			if env["SESSION_SECRET"] != "s" || !slices.Equal(restarted(e), c.restarts) {
+				t.Errorf("SESSION_SECRET=%q, restarted %q, want %q", env["SESSION_SECRET"], restarted(e), c.restarts)
+			}
+			if !strings.Contains(e.log.String(), c.log) || strings.Contains(e.log.String(), "new-token") || c.log == "" && strings.Contains(e.log.String(), "changing ") {
+				t.Errorf("log %s", e.log)
+			}
+		})
+	}
+	// --dry-run says it and changes nothing.
+	e := upgradeEnv(t)
+	if err := e.installer(func(o *Options) { o.Set, o.DryRun = map[string]string{"REGION": "us"}, true }).K8sUpgrade(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.f.applied) != 0 || restarted(e) != nil || !strings.Contains(e.log.String(), "changing REGION: eu → us") {
+		t.Errorf("--dry-run: applied %v, restarted %q\n%s", e.f.applied, restarted(e), e.log)
+	}
+	// A value of another form than the one recorded is refused: the release a rollback brings back reads it.
+	e = upgradeEnv(t)
+	e.stored(map[string]string{"ADMIN_EMAIL": "a@example.org", "SESSION_SECRET": "s", "POSTGRES_PASSWORD": "p", "TOKEN": "t", "REGION": "eu", "CA": "a text", "EXTRA": ""}, ours)
+	if err := e.installer(func(o *Options) { o.Set = map[string]string{"CA": other} }).K8sUpgrade(context.Background()); err == nil || len(e.f.applied) != 0 {
+		t.Errorf("another form: %v, applied %v", err, e.f.applied)
+	}
+}
+
+// An input that holds its default naming another follows that one, however it is given, and what
+// reads it is restarted, by the same value given again too; one the operator set keeps its value.
+func TestK8sUpgradeFollowsTheInputADefaultNames(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		url          string // recorded
+		set, answers map[string]string
+		given        bool
+		want         map[string]string
+		restarts     []string
+	}{
+		"--set":          {url: "https://eu", set: map[string]string{"REGION": "us"}, want: map[string]string{"TOKEN": "https://us", "LINK": "https://us/x"}, restarts: []string{"deployment/notes-token", "deployment/notes-region"}},
+		"--answers":      {url: "https://eu", answers: map[string]string{"REGION": "us"}, want: map[string]string{"TOKEN": "https://us", "LINK": "https://us/x"}, restarts: []string{"deployment/notes-token", "deployment/notes-region"}},
+		"--given":        {url: "https://eu", given: true, want: map[string]string{"TOKEN": "https://us", "LINK": "https://us/x"}, restarts: []string{"deployment/notes-token", "deployment/notes-region"}},
+		"the same again": {url: "https://eu", set: map[string]string{"REGION": "eu"}, want: map[string]string{"TOKEN": "https://eu", "LINK": "https://eu/x"}, restarts: []string{"deployment/notes-token", "deployment/notes-region"}},
+		"the operator's": {url: "https://cdn", set: map[string]string{"REGION": "us"}, want: map[string]string{"TOKEN": "https://cdn", "LINK": "https://cdn/x"}, restarts: []string{"deployment/notes-region"}},
+		"given with it":  {url: "https://eu", set: map[string]string{"REGION": "us", "TOKEN": "https://mine"}, want: map[string]string{"TOKEN": "https://mine", "LINK": "https://mine/x"}, restarts: []string{"deployment/notes-token", "deployment/notes-region"}},
+		"nothing given":  {url: "https://eu", want: map[string]string{"TOKEN": "https://eu", "LINK": "https://eu/x"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := upgradeEnv(t)
+			for i := range e.release.Spec.Inputs {
+				if in := &e.release.Spec.Inputs[i]; in.Key == "TOKEN" {
+					in.Secret, in.Default = false, "https://${REGION}"
+				}
+			}
+			e.release.Spec.Inputs = append(e.release.Spec.Inputs, spec.Input{Key: "LINK", Prompt: "l", Default: "${TOKEN}/x"}) // the release adds it
+			e.stored(map[string]string{"ADMIN_EMAIL": "a@example.org", "SESSION_SECRET": "s", "POSTGRES_PASSWORD": "p", "TOKEN": c.url, "REGION": "eu", "CA": encodeFileInput([]byte(pemOther))}, ours)
+			in := e.installer(func(o *Options) { o.Set, o.Answers = c.set, c.answers })
+			if c.given {
+				if err := in.takeK8sGiven(givenBody("REGION: us")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := in.K8sUpgrade(context.Background()); err != nil {
+				t.Fatalf("%v\n%s", err, e.log)
+			}
+			env := e.secretData("notes-stowage")
+			for k, v := range c.want {
+				if env[k] != v {
+					t.Errorf("%s=%q, want %q", k, env[k], v)
+				}
+			}
+			if got := restarted(e); !slices.Equal(got, c.restarts) {
+				t.Errorf("restarted %q, want %q", got, c.restarts)
+			}
+			if moved := env["TOKEN"] != c.url; moved && !strings.Contains(e.log.String(), "changing TOKEN: "+c.url+" → "+env["TOKEN"]) {
+				t.Errorf("not logged:\n%s", e.log)
+			}
+		})
+	}
+}
+
+// A value so made that its input refuses stops the upgrade before anything changes.
+func TestK8sUpgradeRefusesADefaultThatGivesNone(t *testing.T) {
+	t.Parallel()
+	e := upgradeEnv(t)
+	for i := range e.release.Spec.Inputs {
+		if in := &e.release.Spec.Inputs[i]; in.Key == "TOKEN" {
+			in.Default, in.Required = "${REGION}", true
+		}
+	}
+	e.stored(map[string]string{"ADMIN_EMAIL": "a@example.org", "SESSION_SECRET": "s", "POSTGRES_PASSWORD": "p", "TOKEN": "eu", "REGION": "eu", "CA": encodeFileInput([]byte(pemCA)), "EXTRA": ""}, ours)
+	err := e.installer(func(o *Options) { o.Set = map[string]string{"REGION": ""} }).K8sUpgrade(context.Background())
+	if !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), `TOKEN is required: its default "${REGION}" gives none (--set TOKEN=…)`) || len(e.f.applied) != 0 {
+		t.Errorf("%v, applied %v", err, e.f.applied)
+	}
+}
+
+// Across a schema baseline, --set and --answers give only an input the release adds.
+func TestK8sNewBaselineSetsOnlyWhatItAdds(t *testing.T) {
+	t.Parallel()
+	for _, give := range []func(*Options){
+		func(o *Options) { o.Set = map[string]string{"REGION": "us"} },
+		func(o *Options) { o.Answers = map[string]string{"REGION": "us"} },
+	} {
+		e := upgradeEnv(t)
+		in := e.installer(give)
+		in.O.NewBaseline = true
+		if _, _, _, err := in.k8sEnv(context.Background(), true); err == nil || !strings.Contains(err.Error(), "REGION: recorded at the install, and an upgrade keeps it") {
+			t.Errorf("%v", err)
+		}
+	}
+}
+
+// An upgrade given nothing restarts nothing; a key no input has is refused, a secret's naming its
+// own route; an install restarts nothing (its pods start with what is given).
 func TestK8sOnlyAnUpgradeGivenRestarts(t *testing.T) {
 	t.Parallel()
 	e := upgradeEnv(t)
@@ -384,17 +523,18 @@ func TestK8sOnlyAnUpgradeGivenRestarts(t *testing.T) {
 	if got := restarted(e); got != nil {
 		t.Errorf("restarted %q", got)
 	}
-	e = upgradeEnv(t)
-	err := e.installer(func(o *Options) { o.Set = map[string]string{"TOKEN": "x"} }).K8sUpgrade(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "TOKEN: recorded at the install, and an upgrade keeps it") || !strings.Contains(err.Error(), "`--given FILE` replaces a recorded input (a file as `stowage-file:<base64>`)") {
-		t.Errorf("--set: %v", err)
-	}
-	// The hint names --given only where --given would replace the value.
-	for _, key := range []string{"SESSION_SECRET", "TYPO"} {
+	for key, want := range map[string]string{
+		"SESSION_SECRET":    "; SESSION_SECRET is a secret the installer generates, which `notes-stow k8s secrets rotate SESSION_SECRET --namespace notes --release notes` changes",
+		"POSTGRES_PASSWORD": "; POSTGRES_PASSWORD is a secret the installer generates, which nothing changes on Kubernetes",
+		"TYPO":              "REGION)",
+	} {
 		e = upgradeEnv(t)
-		err = e.installer(func(o *Options) { o.Set = map[string]string{key: "x"} }).K8sUpgrade(context.Background())
-		if err == nil || strings.Contains(err.Error(), "--given") {
-			t.Errorf("%s: %v", key, err)
+		for i := range e.release.Spec.Secrets {
+			e.release.Spec.Secrets[i].Rotation = e.release.Spec.Secrets[i].Key == "SESSION_SECRET"
+		}
+		err := e.installer(func(o *Options) { o.Set = map[string]string{key: "x"} }).K8sUpgrade(context.Background())
+		if _, refused := Refusal(err); !refused || !strings.Contains(err.Error(), "no input of this release on Kubernetes is named "+key) || !strings.HasSuffix(err.Error(), want) || len(e.f.applied) != 0 {
+			t.Errorf("%s: %v, applied %v", key, err, e.f.applied)
 		}
 	}
 	// --set beside --given of the key: the flag wins, as on an install.
@@ -525,6 +665,11 @@ func TestK8sRestartList(t *testing.T) {
 	if !slices.Equal(got, []string{"REGION", "TOKEN"}) {
 		t.Errorf("%v", got)
 	}
+	// One --set or --answers gives too, unchanged; one the release adds (ADDED) is new to its readers.
+	in.O.Given, in.O.Set, in.O.Answers = nil, map[string]string{"TOKEN": "t", "ADDED": "x"}, map[string]string{"REGION": "eu"}
+	if got := in.k8sRestartList(nil); !slices.Equal(got, []string{"REGION", "TOKEN"}) {
+		t.Errorf("--set, --answers: %v", got)
+	}
 }
 
 // A value in the recorded form shows by its digest, though the release declares it as text.
@@ -611,6 +756,13 @@ func TestK8sRecordedForms(t *testing.T) {
 	e.stored(map[string]string{"ADMIN_EMAIL": "a@example.org", "SESSION_SECRET": "s", "POSTGRES_PASSWORD": "p", "CA": "text"}, ours)
 	if err := e.installer(func(o *Options) { o.Set = map[string]string{"CA": good} }).K8sInstall(context.Background()); err != nil {
 		t.Errorf("install giving it: %v", err)
+	}
+	// The value it cannot read, given again, is no new one.
+	e.f.applied = nil
+	notPEM := encodeFileInput([]byte("not pem"))
+	e.stored(map[string]string{"ADMIN_EMAIL": "a@example.org", "SESSION_SECRET": "s", "POSTGRES_PASSWORD": "p", "CA": notPEM}, ours)
+	if err := e.installer(func(o *Options) { o.Set = map[string]string{"CA": notPEM} }).K8sInstall(context.Background()); err == nil || !strings.Contains(err.Error(), "CA: notes 1.0.0 declares it as") || len(e.f.applied) != 0 {
+		t.Errorf("install giving it again: %v", err)
 	}
 	e = newKubeEnv(t, spec.Provider{Name: "none"})
 	e.release = e.at("1.0.0", 1, fileRelease)

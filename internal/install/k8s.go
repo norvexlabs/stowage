@@ -21,6 +21,7 @@ import (
 	"github.com/norvexlabs/stowage/internal/helm"
 	"github.com/norvexlabs/stowage/internal/providers"
 	"github.com/norvexlabs/stowage/internal/registry"
+	"github.com/norvexlabs/stowage/internal/spec"
 	"github.com/norvexlabs/stowage/internal/ui"
 )
 
@@ -372,8 +373,8 @@ func (k K8sOptions) secretFilesSecret() string { return k.Release + "-stowage-se
 // delivered as a file, carried back). Nil when envSecret is absent.
 func (in *Installer) k8sRecorded(ctx context.Context) (map[string]string, error) {
 	k := in.O.K8s
-	in.k8sHeld.env, in.k8sHeld.files = nil, nil
-	rec, err := in.readSecret(ctx, k.envSecret())
+	in.k8sHeld.env, in.k8sHeld.files, in.k8sHeld.derived = nil, nil, derivedList{}
+	rec, meta, err := in.readSecretMeta(ctx, k.envSecret())
 	if err != nil {
 		return nil, err
 	}
@@ -390,6 +391,13 @@ func (in *Installer) k8sRecorded(ctx context.Context) (map[string]string, error)
 	in.k8sHeld.env = map[string]bool{}
 	for key := range rec {
 		in.k8sHeld.env[key] = true
+	}
+	if list, ok := meta.Annotations[derivedAnnotation]; ok {
+		keys := map[string]bool{}
+		for _, key := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' }) {
+			keys[key] = true
+		}
+		in.k8sHeld.derived = listDerived(keys)
 	}
 	files, err := in.readSecret(ctx, k.secretFilesSecret())
 	var foreign *foreignSecret
@@ -575,34 +583,38 @@ func (in *Installer) readSecret(ctx context.Context, name string) (map[string]st
 
 // readSecretLabeled is readSecret, with the Secret's labels.
 func (in *Installer) readSecretLabeled(ctx context.Context, name string) (map[string]string, map[string]string, error) {
+	data, meta, err := in.readSecretMeta(ctx, name)
+	return data, meta.Labels, err
+}
+
+// readSecretMeta is readSecret, with the Secret's labels and annotations.
+func (in *Installer) readSecretMeta(ctx context.Context, name string) (data map[string]string, meta k8sMeta, err error) {
 	out, err := in.kubectl(ctx, Cmd{Args: []string{"get", "secret", name, "--ignore-not-found", "--output", "json"}})
 	if err != nil {
-		return nil, nil, err
+		return nil, meta, err
 	}
 	if len(bytes.TrimSpace(out)) == 0 {
-		return nil, nil, nil
+		return nil, meta, nil
 	}
 	var s struct {
-		Metadata struct {
-			Labels map[string]string `json:"labels"`
-		} `json:"metadata"`
-		Data map[string][]byte `json:"data"`
+		Metadata k8sMeta           `json:"metadata"`
+		Data     map[string][]byte `json:"data"`
 	}
 	if err := json.Unmarshal(out, &s); err != nil {
-		return nil, nil, fmt.Errorf("secret %s: %w", name, err)
+		return nil, meta, fmt.Errorf("secret %s: %w", name, err)
 	}
 	want := in.secretLabels()
 	// Who wrote it first: another tool's Secret is named as such, not as another release's.
 	for _, key := range []string{"app.kubernetes.io/managed-by", "app.kubernetes.io/part-of", "app.kubernetes.io/instance"} {
 		if got, want := s.Metadata.Labels[key], want[key]; got != want {
-			return nil, nil, &foreignSecret{fmt.Sprintf("secret %s in %s was not written by %s for release %s (label %s is %q, not %q): it is not written over", name, in.O.K8s.Namespace, in.R.Ctl(), in.O.K8s.Release, key, got, want)}
+			return nil, meta, &foreignSecret{fmt.Sprintf("secret %s in %s was not written by %s for release %s (label %s is %q, not %q): it is not written over", name, in.O.K8s.Namespace, in.R.Ctl(), in.O.K8s.Release, key, got, want)}
 		}
 	}
-	data := map[string]string{}
+	data = map[string]string{}
 	for k, v := range s.Data {
 		data[k] = string(v)
 	}
-	return data, s.Metadata.Labels, nil
+	return data, s.Metadata, nil
 }
 
 // pullLoginLabel marks the pull Secret a run wrote from --registry-login-file's login
@@ -784,6 +796,8 @@ type k8sMeta struct {
 	Name      string            `json:"name"`
 	Namespace string            `json:"namespace,omitempty"`
 	Labels    map[string]string `json:"labels,omitempty"`
+	// Annotations are given on each apply: one left out is removed.
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 func (in *Installer) secretObject(name, typ string, data map[string][]byte) k8sObject {
@@ -812,7 +826,8 @@ type deploy struct {
 	namespace     bool // the namespace is created
 	env           map[string]string
 	secret        map[string]bool   // keys of env never printed
-	changed       []string          // keys of env this run adds or changes
+	derived       derivedList       // the inputs of env derived; not known keeps the Secret's list
+	changed       []string          // keys this run adds to env, changes or removes from it
 	pull          []byte            // the pull Secret's Docker config; nil writes none
 	pullLogin     bool              // pull is the login --registry-login-file gave (pullLoginLabel)
 	files         map[string][]byte // the files Secret's data; nil writes none
@@ -908,6 +923,7 @@ func (in *Installer) k8sSecrets(ctx context.Context, d *deploy, upgrade bool) (e
 	if d.env, d.secret, d.changed, err = in.k8sEnv(ctx, upgrade); err != nil {
 		return err
 	}
+	d.derived = listDerived(in.follows)
 	d.heldEnv, d.heldFiles = in.k8sHeld.env, in.k8sHeld.files
 	// Read only when a key delivered as a file is held in envSecret, which it may still have to keep.
 	var heldAsFile []string
@@ -1001,9 +1017,6 @@ func (in *Installer) k8sDeploy(ctx context.Context, upgrade bool) (err error) {
 		if err := in.k8sNewer(cur); err != nil {
 			return err
 		}
-		if err := in.k8sMoving(cur); err != nil {
-			return err
-		}
 		prefix = cmp.Or(k.Registry, cur.Registry)
 		sysctls = cur.givesSysctls()
 		runningPull = cur.pullSecretName()
@@ -1012,8 +1025,11 @@ func (in *Installer) k8sDeploy(ctx context.Context, upgrade bool) (err error) {
 			return err
 		}
 		// The same release applied again shares its baseline and its inputs: nothing to fetch.
-		if cur.Release.Version != m.ProjectVersion || cur.Release.Revision != m.Revision {
+		if !in.carries(cur) {
 			running, runErr := in.k8sRunning(ctx, cur, prefix)
+			if err := in.k8sMoving(ctx, cur); err != nil {
+				return err
+			}
 			switch {
 			case runErr != nil:
 				in.O.logf("the release %s %s runs could not be read (%v): the inputs it removes are kept", cur.Release.Name, cur.Release.Version, runErr)
@@ -1404,13 +1420,13 @@ func (in *Installer) k8sNewer(cur *deployed) error {
 // k8sMoving refuses, on a bootstrap run (Release.Bootstrap: a script fetched as the channel's
 // latest, whose release the operator did not choose), an upgrade without --version that is given a
 // change to the release that runs (runningChange: its values, given material, pods' settings or
-// pull Secret) while it would also move it to this installer's release. The running release's own
+// pull Secret; a value it records, k8sReplacing) while it would also move it to this installer's release. The running release's own
 // installer applies the change alone; --version moves it with the change, chosen. The same release
 // applied again passes, as does an installer run otherwise (a kept or fetched one, which was
 // chosen).
-func (in *Installer) k8sMoving(cur *deployed) error {
+func (in *Installer) k8sMoving(ctx context.Context, cur *deployed) error {
 	m, r, k := in.R.Manifest, cur.Release, in.O.K8s
-	if !in.R.Bootstrap || r.Version == m.ProjectVersion && r.Revision == m.Revision {
+	if !in.R.Bootstrap || in.carries(cur) {
 		return nil
 	}
 	set := map[string]bool{"values": len(k.Values) > 0, "given": in.O.Given != nil, "unsafe-sysctls": k.UnsafeSysctls != nil,
@@ -1422,7 +1438,11 @@ func (in *Installer) k8sMoving(cur *deployed) error {
 		}
 		flags = append(flags, "--"+f)
 	}
-	if len(flags) == 0 {
+	replacing, err := in.k8sReplacing(ctx)
+	if err != nil {
+		return err
+	}
+	if flags = append(flags, replacing...); len(flags) == 0 {
 		return nil
 	}
 	given, running := strings.Join(flags, ", "), in.runningInstaller(cur)
@@ -1451,9 +1471,52 @@ func (in *Installer) k8sMoving(cur *deployed) error {
 		k.Release, k.Namespace, m.Name, r.Version, r.Revision, m.ProjectVersion, m.Revision, given, m.ProjectVersion, running, m.ProjectVersion, move)
 }
 
+// carries reports whether this installer's release is the one cur runs.
+func (in *Installer) carries(cur *deployed) bool {
+	return cur.Release.Version == in.R.Manifest.ProjectVersion && cur.Release.Revision == in.R.Manifest.Revision
+}
+
+// k8sReplacing are the flags that give an input the release that runs declares (k8sRuns), recorded or
+// not: --set (--set-file's values with it), --answers. When that release was not read, one its Secret
+// records, which an input this release adds is too once a run that failed wrote it. What --given or --kit gave, joined to the answers (useK8sGiven), is
+// theirs, and a secret's key is k8sEnv's to refuse. Nil, reading nothing, when neither flag gives any.
+func (in *Installer) k8sReplacing(ctx context.Context) ([]string, error) {
+	o := &in.O
+	if len(o.Set) == 0 && len(o.Answers) == 0 {
+		return nil, nil
+	}
+	declared := func(key string) bool {
+		i, ok := in.k8sRuns.Input(key)
+		return ok && i.OnKubernetes()
+	}
+	if in.k8sRuns == nil {
+		rec, err := in.k8sRecorded(ctx)
+		if err != nil {
+			return nil, err
+		}
+		declared = func(key string) bool { _, ok := rec[key]; return ok }
+	}
+	var flags []string
+	for _, f := range []struct {
+		flag string
+		of   map[string]string
+	}{{"--set (or --set-file)", o.Set}, {"--answers", o.Answers}} {
+		for key := range f.of {
+			_, given := o.givenInputs()[key]
+			secret := slices.ContainsFunc(in.R.Spec.Secrets, func(s spec.Secret) bool { return s.Key == key })
+			if declared(key) && !secret && (f.flag != "--answers" || !given) {
+				flags = append(flags, f.flag)
+				break
+			}
+		}
+	}
+	return flags, nil
+}
+
 // k8sEnv is the Secret of the release's secrets and inputs: what it holds, with every input it does
-// not hold resolved and every secret it does not hold generated. A first install takes --set over
-// a value an earlier run recorded; an upgrade sets only an input the release adds.
+// not hold resolved and every secret it does not hold generated. --set, --answers and --given are
+// taken over a value an earlier run recorded, which the inputs whose default names it follow, on a first install and on an upgrade alike, but on the
+// one across a schema baseline (reset-db --new-baseline), which sets only an input the release adds.
 func (in *Installer) k8sEnv(ctx context.Context, upgrade bool) (env map[string]string, secret map[string]bool, changed []string, err error) {
 	o := &in.O
 	rec, err := in.k8sRecorded(ctx)
@@ -1470,43 +1533,81 @@ func (in *Installer) k8sEnv(ctx context.Context, upgrade bool) (env map[string]s
 		recorded.Set(key, rec[key])
 	}
 	all := in.k8sInputs()
-	var list []input
+	var list, replace []input // those resolved as an install's, and the recorded ones given another value
+	given := map[string]string{}
 	for _, i := range all {
 		_, set := o.Set[i.Key]
 		_, ans := o.Answers[i.Key]
 		rv, ok := rec[i.Key]
-		_, given := o.givenInputs()[i.Key]
+		_, material := o.givenInputs()[i.Key]
+		replaced := material || (set || ans) && !(upgrade && o.NewBaseline)
 		switch {
 		// A value the run keeps must be readable. One an upgrade replaces may not change form, text
 		// to file or back, whatever is given: the release a rollback brings back reads it too.
-		case ok && wrongForm(i.Input, rv) && (!given && (upgrade || !set && !ans) || upgrade && isFileValue(rv) != i.File() && rv != ""):
+		case ok && wrongForm(i.Input, rv) && (!replaced || in.givenValue(i) == rv || upgrade && isFileValue(rv) != i.File() && rv != ""):
 			if !upgrade {
 				return nil, nil, nil, fmt.Errorf("%w; or give it a new value with this install", in.unreadable(i.Input))
 			}
 			return nil, nil, nil, in.unreadable(i.Input)
-		case !ok, !upgrade && (set || ans), given, i.File() && i.Required && rv == "":
+		case !ok, i.File() && i.Required && rv == "":
 			list = append(list, i)
 		// A recorded value choosing no image of the release is taken as an input it adds, as on
 		// Docker (addedInputs): a reused stowage.services would name the image replaced.
 		case upgrade && in.imagePick(i.Key) != nil && in.imagePick(i.Key)(rv) != nil:
 			o.logf("note: %s: %s: it is given, asked or defaulted again", i.Key, in.refusedRecord(i, rv))
 			list = append(list, i)
+		case replaced:
+			replace = append(replace, i)
+			given[i.Key] = in.givenValue(i)
 		}
 	}
-	if upgrade {
-		if err = in.onlyAdded(recorded, list); err != nil && !o.NewBaseline && replaceable(rec, all, list, o.Set, o.Answers) {
-			err = fmt.Errorf("%w; `--given FILE` replaces a recorded input (a file as `stowage-file:<base64>`)", err)
-		}
+	if upgrade && o.NewBaseline {
+		err = in.onlyAdded(recorded, list)
 	} else {
 		err = in.knownK8sInputs(all)
 	}
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	in.recorded = rec
+	// A recorded value changes as on a Docker re-run: takeGiven, then rederive.
+	in.follows = in.k8sDerived(rec)
+	next := NewEnvFile()
+	for _, key := range recorded.Keys() {
+		next.Set(key, rec[key])
+	}
+	bad := takeGiven(replace, given, in.follows, recorded, next)
+	if len(bad) > 0 {
+		return nil, nil, nil, refusal("give each a value its input accepts", errors.New(strings.Join(bad, "; ")))
+	}
+	// What the release adds is resolved over the values this run records.
+	in.recorded = map[string]string{}
+	for _, key := range next.Keys() {
+		in.recorded[key], _ = next.Get(key)
+	}
 	values, err := in.inputs(ctx, list, false)
+	in.recorded = rec
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	// An input it adds is no change to one recorded, which an upgrade alone keeps.
+	from := NewEnvFile()
+	for _, key := range sortedKeys(values) {
+		next.Set(key, values[key])
+		if _, ok := rec[key]; !ok {
+			from.Set(key, values[key])
+		}
+	}
+	for _, key := range recorded.Keys() {
+		from.Set(key, rec[key])
+	}
+	for _, i := range list {
+		in.follows[i.Key] = in.derived[i.Key]
+	}
+	if bad = rederive(all, in.follows, from, next); len(bad) > 0 {
+		return nil, nil, nil, refusal("give each a value its input accepts", errors.New(strings.Join(bad, "; ")))
+	}
+	for _, key := range next.Keys() {
+		values[key], _ = next.Get(key)
 	}
 	secret = map[string]bool{}
 	for _, i := range all {
@@ -1536,7 +1637,25 @@ func (in *Installer) k8sEnv(ctx context.Context, upgrade bool) (env map[string]s
 			}
 		}
 	}
+	for _, key := range sortedKeys(rec) {
+		if _, ok := values[key]; !ok {
+			changed = append(changed, key)
+			o.logf("removing %s", key)
+		}
+	}
 	return values, secret, changed, nil
+}
+
+// givenValue is the value a run gives i, as in.inputs takes it: --set, the environment (never an
+// advanced input's, which would be recorded unseen), then the answers.
+func (in *Installer) givenValue(i input) string {
+	if v, ok := in.O.Set[i.Key]; ok {
+		return v
+	}
+	if v := in.inputEnv(i.Key); v != "" && !i.Advanced {
+		return v
+	}
+	return in.O.Answers[i.Key]
 }
 
 // knownK8sInputs refuses a --set or answers key that is no input of the release on Kubernetes.
@@ -1553,7 +1672,17 @@ func (in *Installer) knownK8sInputs(list []input) error {
 		}
 	}
 	if len(unknown) > 0 {
-		return refuse("leave out "+strings.Join(unknown, ", "), "no input of this release on Kubernetes is named %s (inputs: %s)", strings.Join(unknown, ", "), cmp.Or(strings.Join(keys, ", "), "none"))
+		hint := ""
+		for _, s := range in.R.Spec.Secrets {
+			switch {
+			case !slices.Contains(unknown, s.Key):
+			case rotateWay(s, onK8s) == RotatePasses:
+				hint += fmt.Sprintf("; %s is a secret the installer generates, which `%s` changes", s.Key, in.secretsCmd(onK8s, "rotate "+s.Key))
+			default:
+				hint += fmt.Sprintf("; %s is a secret the installer generates, which nothing changes on Kubernetes", s.Key)
+			}
+		}
+		return refuse("leave out "+strings.Join(unknown, ", "), "no input of this release on Kubernetes is named %s (inputs: %s)%s", strings.Join(unknown, ", "), cmp.Or(strings.Join(keys, ", "), "none"), hint)
 	}
 	return nil
 }
@@ -1580,7 +1709,8 @@ func (in *Installer) fetchChart(ctx context.Context, prefix, file string) error 
 	return os.WriteFile(file, data, 0o600)
 }
 
-// applySecrets creates the namespace when it is missing, then applies the Secrets, server-side.
+// applySecrets creates the namespace when it is missing, then applies the Secrets, server-side. The
+// list of derived inputs of a d that does not know it is the Secret's own, given back as it is.
 func (in *Installer) applySecrets(ctx context.Context, d deploy) error {
 	k := in.O.K8s
 	var items []any
@@ -1593,7 +1723,25 @@ func (in *Installer) applySecrets(ctx context.Context, d deploy) error {
 			data[key] = []byte(v)
 		}
 	}
-	items = append(items, in.secretObject(k.envSecret(), "Opaque", data))
+	env := in.secretObject(k.envSecret(), "Opaque", data)
+	if d.derived.known {
+		var derived []string
+		for _, key := range sortedKeys(d.derived.keys) {
+			if _, ok := d.env[key]; ok && d.derived.keys[key] {
+				derived = append(derived, key)
+			}
+		}
+		env.Metadata.Annotations = map[string]string{derivedAnnotation: strings.Join(derived, ",")}
+	} else {
+		_, meta, err := in.readSecretMeta(ctx, k.envSecret())
+		if err != nil {
+			return err
+		}
+		if list, ok := meta.Annotations[derivedAnnotation]; ok {
+			env.Metadata.Annotations = map[string]string{derivedAnnotation: list}
+		}
+	}
+	items = append(items, env)
 	if d.files != nil {
 		items = append(items, in.secretObject(k.filesSecret(), "Opaque", d.files))
 	}
@@ -1639,7 +1787,9 @@ func (in *Installer) printDeploy(d deploy, args []string, shown map[string]strin
 	}
 	fmt.Fprintf(w, "secret %s:\n", k.envSecret())
 	for _, key := range d.changed {
-		if d.inEnvSecret(key) {
+		if _, ok := d.env[key]; !ok {
+			fmt.Fprintf(w, "  %s removed\n", key)
+		} else if d.inEnvSecret(key) {
 			fmt.Fprintf(w, "  %s=%s\n", key, in.shownValue(key, d.env[key], d.secret))
 		}
 	}
@@ -1936,7 +2086,7 @@ func (in *Installer) K8sUpgradeTo(ctx context.Context, v string, args []string) 
 		in.nothing = true
 		fmt.Fprintf(in.O.Out, "release %s in %s already runs %s %s (revision %d)\n", k.Release, k.Namespace, name, r.Version, r.Revision)
 		if len(in.O.Set) > 0 || len(in.O.Answers) > 0 {
-			fmt.Fprintf(in.O.Out, "the inputs given are not applied: without --version, the installer of %s %s (revision %d) takes an input it adds (`%s`), and `--given FILE` replaces a recorded one\n", name, r.Version, r.Revision, in.k8sCtl("upgrade"))
+			fmt.Fprintf(in.O.Out, "the inputs given are not applied: without --version, the installer of %s %s (revision %d) applies them (`%s` with the same --set, --set-file and --answers)\n", name, r.Version, r.Revision, in.k8sCtl("upgrade"))
 		}
 		if u := k.UnsafeSysctls; u != nil && *u != cur.givesSysctls() {
 			fmt.Fprintf(in.O.Out, "--unsafe-sysctls is not applied: `%s --unsafe-sysctls=%t`, without --version, by the installer of %s %s (revision %d), applies it\n", in.k8sCtl("upgrade"), *u, name, r.Version, r.Revision)
@@ -2029,7 +2179,7 @@ func (in *Installer) k8sBaselines(running *keptRelease, runErr error, cur *deplo
 // k8sRunning is the release the helm release runs, as its installer carries it: a release's spec
 // travels in its installer, which is fetched by the tag the release was installed from, from
 // prefix, signature-checked against this installer's keys, and read — its Release nil when this
-// Stowage refuses its spec, whose schema baseline it still tells.
+// Stowage refuses its spec, whose schema baseline it still tells. Once read, its spec is in.k8sRuns.
 func (in *Installer) k8sRunning(ctx context.Context, cur *deployed, prefix string) (*keptRelease, error) {
 	r := cur.Release
 	unknown := func(err error) (*keptRelease, error) { return nil, err }
@@ -2072,7 +2222,11 @@ func (in *Installer) k8sRunning(ctx context.Context, cur *deployed, prefix strin
 	}()
 	// Read as this Stowage reads it: a release it cannot read is not known, whatever the reason
 	// (nothing here runs a fetched installer).
-	return keptOf(files)
+	kept, err := keptOf(files)
+	if err == nil && kept.Release != nil {
+		in.k8sRuns = kept.Release.Spec
+	}
+	return kept, err
 }
 
 // PodSecurityEnforce is the namespace label naming the Pod Security level its pods must meet.

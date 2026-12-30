@@ -39,6 +39,9 @@ type fakeRclone struct {
 	short              bool
 	// early fails an upload before it reads anything (bad credentials); delErr fails a deletion.
 	early, delErr error
+	// delFails are the objects no deletion takes; listErr fails a directory's list.
+	delFails map[string]bool
+	listErr  error
 	// quits ends an upload with success before it reads anything.
 	quits bool
 	// volumes are the Docker volumes' archives, as the runner's tar writes and reads them; staged
@@ -200,6 +203,9 @@ func (f *fakeRclone) run(c Cmd) ([]byte, error) {
 		if f.delErr != nil {
 			return nil, f.delErr
 		}
+		if f.delFails[last] {
+			return nil, errors.New("access denied")
+		}
 		if _, ok := f.objects[last]; !ok {
 			return nil, exitCode(4)
 		}
@@ -218,6 +224,9 @@ func (f *fakeRclone) run(c Cmd) ([]byte, error) {
 		}
 		return nil, err
 	case "lsjson":
+		if f.listErr != nil && slices.Contains(args, "--include") {
+			return nil, f.listErr
+		}
 		type entry struct {
 			Name    string
 			Size    int64

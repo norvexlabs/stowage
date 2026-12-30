@@ -18,22 +18,6 @@ type foreignSecret struct{ msg string }
 
 func (e *foreignSecret) Error() string { return e.msg }
 
-// replaceable reports whether an upgrade's refused flags name an input --given could replace: one
-// recorded and asked on Kubernetes that the upgrade does not already take.
-func replaceable(rec map[string]string, all, list []input, given ...map[string]string) bool {
-	has := func(l []input, key string) bool {
-		return slices.ContainsFunc(l, func(i input) bool { return i.Key == key })
-	}
-	for _, m := range given {
-		for key := range m {
-			if _, ok := rec[key]; ok && has(all, key) && !has(list, key) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // givenInputs is what --given gives; nil when nothing is.
 func (o *Options) givenInputs() map[string]string {
 	if o.Given == nil {
@@ -123,15 +107,26 @@ func (in *Installer) k8sFiles(ctx context.Context, env map[string]string) (map[s
 	return files, nil
 }
 
-// k8sRestartList is what an upgrade restarts the readers of: each input --given gave, changed or not,
-// as a failed upgrade may have left the Secret ahead of the pods, and each recorded input this run
-// changed (a required file input recorded empty).
+// k8sRestartList is what an upgrade restarts the readers of: each input --given gave and each
+// recorded one --set or --answers gave, changed or not, as a failed upgrade may have left the Secret
+// ahead of the pods, each recorded input this run changed (a required file input recorded empty),
+// and each that follows one of them (in.follows), for the same reason.
 func (in *Installer) k8sRestartList(changed []string) []string {
 	keys := sortedKeys(in.O.givenInputs())
-	for _, key := range changed {
+	for _, key := range slices.Concat(sortedKeys(in.O.Set), sortedKeys(in.O.Answers), changed) {
 		_, was := in.recorded[key]
-		if _, isInput := in.R.Spec.Input(key); was && isInput && !slices.Contains(keys, key) {
+		// One given empty back to its default may have left the Secret in a run that failed.
+		i, isInput := in.R.Spec.Input(key)
+		if was = was || i.Advanced && in.givenValue(input{Input: i}) == ""; was && isInput && !slices.Contains(keys, key) {
 			keys = append(keys, key)
+		}
+	}
+	for _, i := range in.R.Spec.Inputs { // in order: a default names an earlier input
+		if _, was := in.recorded[i.Key]; !was || !in.follows[i.Key] || slices.Contains(keys, i.Key) {
+			continue
+		}
+		if slices.ContainsFunc(refInDefault.FindAllStringSubmatch(i.Default, -1), func(m []string) bool { return slices.Contains(keys, m[1]) }) {
+			keys = append(keys, i.Key)
 		}
 	}
 	slices.Sort(keys)

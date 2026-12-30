@@ -243,6 +243,12 @@ func TestProvision(t *testing.T) {
 	}
 	p = prov("container", "image", "api", "cmd", []any{"x"}, "env", []any{}, "outputs", "env.txt")
 	check(t, "outputs env.txt", Provision("notes", &p, images), "")
+	for name, want := range map[string]string{"": "", "default": "", "data-1.x_y": "", "a b": "is not a compose network's name", "../x": "is not a compose network's name", "a\nb": "is not a compose network's name"} {
+		p = prov("container", "image", "api", "cmd", []any{"x"}, "env", []any{}, "network", name)
+		check(t, "network "+name, Provision("notes", &p, images), want)
+	}
+	p = prov("container", "image", "api", "cmd", []any{"x"}, "env", []any{}, "network", []any{"a", "b"})
+	check(t, "networks", Provision("notes", &p, images), "cannot unmarshal")
 	p = prov("script")
 	check(t, "unknown", Provision("notes", &p, images), "unknown provider")
 }

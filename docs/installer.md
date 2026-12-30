@@ -47,7 +47,8 @@ interface's. It runs anyway:
   `rollback`, `reset-db`, `secrets`, `kit`, `updates`, `uninstall`, the other `k8s` and `vm` verbs,
   and `k8s upgrade` given `--values`, `--given`, `--kit`, `--unsafe-sysctls`,
   `--registry-login-file`, `--image-pull-login` or `--image-registry` with another value than
-  its default and, for the last and `--unsafe-sysctls`, than the release has (a change to the
+  its default and, for the last and `--unsafe-sysctls`, than the release has, or `--set`,
+  `--set-file` or `--answers` where the cluster runs the script's own release (a change to the
   running release; see [Kubernetes](kubernetes.md) for its refusal to move the release too). On Kubernetes
   such a verb takes the installer of the release the cluster runs, revision included; given
   another, it refuses (exit 3) naming it, and the command that fetches it by the digest the release
@@ -108,7 +109,7 @@ check: each runs the release it carries by design.
 <short>-stow rollback [--dir D] [--offline] [--dry-run] [--json]         # the installer the install keeps
 <short>-stow reset-db [--dir D] [--yes] [--no-input] [--accessible] [--dry-run] [--no-provision]
           [--new-baseline]                                               # the NEW release's installer, across a baseline
-<short>-stow backup config|run|status|list|verify|export [--dir D] [the VM's flags]   # a pg-age-rclone or volumes-age-rclone backup
+<short>-stow backup config|run|status|list|verify|export|remove [--dir D] [the VM's flags]   # a pg-age-rclone or volumes-age-rclone backup
 <short>-stow restore OBJECT [--dir D] [--identity FILE|-] [--yes] [--accessible] [--unrecorded]
 <short>-stow restore --input FILE|- --identity FILE [--dir D] [--yes] [--unrecorded]   # an archive backup export or backup run --output streamed out
 <short>-stow restore --input FILE [--identity FILE] [--dir D] [--yes] [--unrecorded]   # the database alone, from a dump an upgrade took (snapshots/)
@@ -424,11 +425,27 @@ check: each runs the release it carries by design.
   stack's volumes and the install directory (its `.env` and secrets, the dumps, the release kept
   for `rollback`) — is kept, and it prints `kept: its volumes and D (its secrets): \`D/<short>-stow
   --dir D\` installs it again on them, \`… uninstall --data --dir D\` deletes them`; with `--data`
-  (or "Yes, and delete the data" on a terminal) it deletes the stack's volumes (`down --volumes`,
-  and the anonymous ones its containers mounted; an external one never) once its containers and
-  networks are gone, and then the directory. One that fails says what is left, and `uninstall
+  (or "Yes, and delete the data" on a terminal) it deletes the stack's volumes, each by its name
+  (`deleting the volume V`), and the anonymous ones its containers mounted, once its containers and
+  networks are gone, and then the directory, with the backups kept on the host in it, said in
+  the question, the log and `--dry-run` (`…, with the backups kept on the host (N)`). Compose sees the services of the profiles turned on
+  alone: the volumes and networks it made for a profile an input turned off since, or for an
+  earlier release, carry the install's `com.docker.compose.project` label, and go too — the volumes
+  with `--data` alone, each named (`deleting the volume V, the stack's, which no service it runs
+  now names`; one in use fails as the others do, `the volume V (…): …`), the networks either way,
+  one that cannot be removed being a warning (`the network N stays (\`docker network rm N\` removes
+  it): …`). Never deleted: a volume or network the compose files declare `external`, whether or not a
+  service names it, though it carries the install's label (an earlier release made it); and a volume
+  labelled with another Compose project, though the compose file names it as the stack's. When a compose
+  file leaves unknown which are external (a `name:` whose variable has no value, an `include:`),
+  nothing goes on its label alone but the volumes the installer made itself
+  (`<project>_stowage-update-<service>`), and the last lines say what is left: `<name> in D is
+  uninstalled, its data deleted but for N volumes that may not be its own`, then for each `kept: V:
+  \`docker volume rm V\` deletes it`. Each volume that stays is said, with why (`note: the volume V stays
+  (\`docker volume rm V\` deletes it): …`). `--dry-run --data` lists every volume it would delete, the
+  anonymous ones too (`…, and the anonymous V`), and those that stay. One that fails says what is left, and `uninstall
   --data` again finishes: a volume a container still uses keeps the directory and its secrets
-  (`the volume V is still there: a container uses it …`). It asks on a terminal ("No", "Yes, and keep the
+  (`the volume V (\`docker ps --all --filter volume=V\` lists the containers using it): …`). It asks on a terminal ("No", "Yes, and keep the
   data", "Yes, and delete the data"; default no); without one, or with `--no-input`, it refuses
   unless `--yes`, which keeps the data unless `--data`. The install's timers on the host — the
   scheduled backup's and the disk-pressure watch's units — are disabled and removed either way;
@@ -579,7 +596,10 @@ check: each runs the release it carries by design.
   reads, it records the installer's own: `STOWAGE_REGISTRY` (the prefix images are pulled from),
   `STOWAGE_FRONT_IMAGE` (with a front), `STOWAGE_CHOWN_IMAGE` (a release with the volume helper), `STOWAGE_PORT_<ROUTE>` (loopback mode), `STOWAGE_HTTP_PORT` and
   `STOWAGE_HTTPS_PORT` (TLS mode), `STOWAGE_DERIVED` (the inputs holding their default that names another
-  input, never given: a re-run expands it again) and `COMPOSE_PROJECT_NAME`. Edit none of them by hand. The compose project is
+  input, never given: a re-run expands it again) and `COMPOSE_PROJECT_NAME`. Edit none of them by hand. A `.env` whose `COMPOSE_PROJECT_NAME` is missing, empty,
+  or set twice to different names is refused (exit 3) by every verb that reads the install, `uninstall --data` among them:
+  the project is how the install's containers, networks and volumes are told from every other's on
+  the host. The refusal prints the line to put back; the shell's variable never stands in for it. The compose project is
   `<name>-<directory name>-<hash of its path>`, so two installs in two directories stay two
   projects. The install keeps the installer that wrote it as `<dir>/<short>-stow` (the running file
   itself, checked to carry the release).
@@ -891,7 +911,9 @@ check: each runs the release it carries by design.
   without it, and a machine made again from them issues from a new root), and what else the
   install was given, which no kit gives a machine made again: `given`, as `--given` reads it
   (`project`, `inputs`: every input it records that is no secret, a route's domain and the ACME
-  contact among them, but one whose default named another input, which is derived again, and a
+  contact among them, but one holding its default that names another input, as
+  the release installed words it, which is derived again (one its reworded default no longer gives
+  is exported as recorded), and a
   file input as `stowage-file:<base64>`; `tls`: in the `byo` mode the certificate, its key and its
   CA (`cert`, `key`, `ca`), and in any mode the client CA, `client_ca`; a `byo` copy missing its
   certificate or key is a warning, the export going out without them), and how its front serves:
@@ -906,7 +928,8 @@ check: each runs the release it carries by design.
   empties an optional one), TLS material by a re-run with `--cert`, `--key`, `--ca`, `--client-ca`
   or `--acme-ca-root`, a provision value by `<short>-stow provision --set KEY=VALUE --dir D`; on
   the VM the same as `sudo <short>-stow install …` and `sudo <short>-stow provision --set
-  KEY=VALUE`; on Kubernetes an input by `<short>-stow k8s upgrade --given FILE` and a provision
+  KEY=VALUE`; on Kubernetes an input by `<short>-stow k8s upgrade --set-file KEY=PATH`
+  or `--set KEY=VALUE` and a provision
   value by `<short>-stow k8s provision --set KEY=VALUE`, each with the release's `--namespace`,
   `--release` and `--kube-context` — then export again). It is encrypted to those age public
   keys and ASCII-armored (a text file, to mail or paste; a backup's objects are binary age, as a
@@ -1123,7 +1146,7 @@ check: each runs the release it carries by design.
 - `reset-db` takes the install back to its first setup, run by the installer of the release it
   runs (another is refused, naming the one to use). It refuses, before anything changes, a
   `data.reset` volume the release's compose file does not declare at top level, declares
-  `external` or names with an interpolation (`name: ${…}`), and an install whose `.env` records no `COMPOSE_PROJECT_NAME`. It stops the stack
+  `external` or names with an interpolation (`name: ${…}`), and an install whose `.env` does not name its Compose project (above). It stops the stack
   (`docker compose down`), deletes the Docker volumes of the `data.reset` volumes (found by their
   Compose project and volume labels, or one Compose adopted without them by the name Compose gives
   it, `<project>_<key>` or the compose `name:`, when a container of the stack (read before `down`)
@@ -1332,6 +1355,21 @@ check: each runs the release it carries by design.
   `host-gateway` address instead, `none` maps none, as for a service of `host_network`);
   with `acme` on a moved `--https-port` its URLs name 443, which nothing on the VM holds, so it
   reaches a route by name only through the operator's forward.
+  The domain of an L4 route the front terminates TLS on is an alias of the front too: the front
+  also listens, in its container, on the route's own port, so a service dialing `<domain>:<port>`
+  as the route's clients do reaches it straight, over the same TLS, its `allow_input` and
+  `client_auth` holding there too (the source is then the service's own address on the stack's
+  network: a route with an allowlist that leaves it out closes it). A domain is left to the
+  address it has outside, as without a front, when a route on it cannot be answered at its port
+  inside — 80, 443 or the front's public HTTPS port, which its sites hold, or a port of 20000 up the
+  front holds for another L4 route —, or when it is also the address (`address_input`) of an L4
+  route passed through to its service, which the front does not listen for; a front route's domain is
+  always the front's. A service on the host's network is given an L4 route's domain at `127.0.0.1`
+  likewise, but one of a route bound to an address (`bind_input`). A compose service whose alias on
+  the default network is the input of a domain that is the front's there, in a TLS mode the project
+  offers and at its default HTTPS port, is refused by `lint` (`${KEY}`, `$KEY` or `${KEY:-…}` alone: `auth.${KEY}` is another name; `<compose>:
+  services.<name>.networks.default.aliases: ${KEY} is the front's name on that network (…)`), as Docker would
+  answer the name with either container.
 - Loopback mode (`none`, the default when the project offers it and no domain is given): each
   route on its own port of a 127.x address, plain HTTP, a route with a `path` serving its prefix
   alone there (another path answers 404), its URL `http://<address>:<port><path>`;
@@ -1388,7 +1426,8 @@ check: each runs the release it carries by design.
 - L4 routes the front terminates TLS on (`l4.routes[].tls`): the route's port is the front's,
   published (on its bind address when it has one) to a port of the front's container of its own
   (20000 plus the route's index among `l4.routes`, apart from the front's 80, 443 and loopback
-  ports), never the upstream's. The front (Caddy's `layer4` app, from caddy-l4, in the same image) closes
+  ports), never the upstream's; in a TLS mode the front listens in its container on the route's
+  own port too, for the stack's services (the alias above). The front (Caddy's `layer4` app, from caddy-l4, in the same image) closes
   a source the route's `allow_input` does not hold before any handshake (every source while the
   list is empty; it is the front's on every shape, never the host's firewall, so a Docker host's
   route needs no `tune --apply` consent and its port is published on every family; without
@@ -1528,7 +1567,7 @@ check: each runs the release it carries by design.
   `--set-file KEY=PATH` or, for an optional one, `--set KEY=` (on the VM, `sudo <short>-stow install`). On Kubernetes the hook's Job gets the same: the file read-only at `/run/stowage/inputs/<KEY>`, from the Secret below, and the variable holding that path; a hook cannot return that variable. A `command`
   provider's container (Docker and the VM, where it runs) gets the file when its `env` lists the
   input, written first when no start wrote it, and nothing of the input when it does not.
-  On Kubernetes a file input is asked as on Docker, with `--set-file` on `k8s install` and, for an input the release adds, `k8s upgrade` (`--set-file` passes on with `upgrade --version`, and an installer made before it refuses it as unknown). The release's Secret records its value as above, and the Secret `<release>-stowage-files` (labelled, applied server-side beside it, one of that name another tool wrote never written over) holds its content under its key, an empty file while the input is empty, for the chart to mount from `.Values.stowage.files`. A release with no file input writes no such Secret, gives `files: ""` on every deploy and leaves one of that name another tool wrote alone. A key no input declares any more stays with what it holds until `k8s uninstall` deletes the Secret (in every case, as the release's Secret brings it back): the release a rollback or a failed upgrade leaves running mounts it. So the content of a dropped file input, a secret one's too, stays in that Secret until then; `kubectl delete secret` before the next deploy clears it. A release declaring that input again asks it, as any input it adds; left empty, its file is emptied, logged (`input KEY: nothing recorded, so its file in the Secret <release>-stowage-files is emptied`). An `upgrade`, or `install` over a kept Secret, is refused when a value it keeps is one the release cannot read (the message above; an install given the key replaces it). `--given` replaces a value of the right form this release's checks refuse, and on an upgrade never changes its form, text to file or back, as the release a rollback brings back reads it too. An upgrade asks a required file input recorded empty, and restarts what reads it. `k8s reset-db --new-baseline` takes `--set-file` for a file input the release adds; without `--new-baseline` it refuses the flag. A hook whose `env` names a file input no longer asked on Kubernetes gets neither its file nor its value.
+  On Kubernetes a file input is asked as on Docker, with `--set-file` on `k8s install` and `k8s upgrade`, which replaces the recorded file (`--set-file` passes on with `upgrade --version`, and an installer made before it refuses it as unknown). The release's Secret records its value as above, and the Secret `<release>-stowage-files` (labelled, applied server-side beside it, one of that name another tool wrote never written over) holds its content under its key, an empty file while the input is empty, for the chart to mount from `.Values.stowage.files`. A release with no file input writes no such Secret, gives `files: ""` on every deploy and leaves one of that name another tool wrote alone. A key no input declares any more stays with what it holds until `k8s uninstall` deletes the Secret (in every case, as the release's Secret brings it back): the release a rollback or a failed upgrade leaves running mounts it. So the content of a dropped file input, a secret one's too, stays in that Secret until then; `kubectl delete secret` before the next deploy clears it. A release declaring that input again asks it, as any input it adds; left empty, its file is emptied, logged (`input KEY: nothing recorded, so its file in the Secret <release>-stowage-files is emptied`). An `upgrade`, or `install` over a kept Secret, is refused when a value it keeps is one the release cannot read (the message above; an install given the key replaces it). `--given` replaces a value of the right form this release's checks refuse, and on an upgrade never changes its form, text to file or back, as the release a rollback brings back reads it too. An upgrade asks a required file input recorded empty, and restarts what reads it. `k8s reset-db --new-baseline` takes `--set-file` for a file input the release adds; without `--new-baseline` it refuses the flag. A hook whose `env` names a file input no longer asked on Kubernetes gets neither its file nor its value.
 - Secrets delivered as files (`as_file: true` on a `secrets[]` entry, or on an input with `secret:
   true`): the value is recorded as any other, but a service reads it from a file, never from a
   variable — a variable is in `docker inspect`, in every child process's environment and in
@@ -1775,10 +1814,11 @@ keeps (`<dir>/<short>-stow`, the release it runs; another is refused).
   into it. It gives the data back to the release installed, which migrates it again, and what
   was written since the upgrade is lost; going back to the earlier release itself takes a fresh
   install of it.
-- `backup config|run|status|list|verify|export`, `restore OBJECT` and `restore --input` (`--dir
+- `backup config|run|status|list|verify|export|remove`, `restore OBJECT` and `restore --input` (`--dir
   D`, the other flags as on the VM — see "Backups" and "Backups kept on the host, and pulled over
   SSH" under the installer on the Kairos VM: `--keep-local N`, `backup run --output FILE|-`,
-  `backup export`, `restore --input FILE|-`, the archive they stream) take a project's `pg-age-rclone`
+  `backup export`, `restore --input FILE|-`, the archive they stream; `backup remove OBJECT
+  [--yes] [--last] [--dry-run] [--json] [--accessible]` under "Backups") take a project's `pg-age-rclone`
   or `volumes-age-rclone` backup: the settings in `backup.yaml` (root's alone), the last run in `backup-last.json` and
   the uploaded objects' digests a restore checks in `backup-digests.json` in the install directory, each backup's seal beside it ("A backup's seal" there: the key is the install's `STOWAGE_BACKUP_KEY`), the volumes' archives (and, in the `acme` and `dns-cloudflare` TLS modes, the front's ACME account and certificates: "The front's certificates" there) and the dump encrypted to the recipients as they
   stream to the backup runner

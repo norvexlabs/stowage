@@ -15,7 +15,7 @@ import (
 // writeRecord makes dir hold the install record of project name.
 func writeRecord(t *testing.T, dir, name string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, envName), []byte(recordKey+"='"+name+"'\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, envName), []byte(recordKey+"='"+name+"'\n"+projectVar+"='"+name+"-1'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

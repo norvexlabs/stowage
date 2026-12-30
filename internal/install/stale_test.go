@@ -418,9 +418,34 @@ func TestBootstrapK8sUpgradeKeepsTheRunningRelease(t *testing.T) {
 	if err := upgrade(false); err != nil && strings.Contains(err.Error(), "would move it") {
 		t.Fatalf("not a bootstrap run: %v", err)
 	}
+	// A recorded value --set or --answers replaces is a change to the release that runs, which
+	// --version passes on; an input this release adds is not, nor is what --given joined to the
+	// answers a flag of its own.
+	e.stored(map[string]string{"ADMIN_EMAIL": "a@example.org", "SESSION_SECRET": "s", "POSTGRES_PASSWORD": "p"}, ours)
+	email := map[string]string{"ADMIN_EMAIL": "b@example.org"}
+	for want, give := range map[string]func(*Installer){
+		"--set (or --set-file)":            func(in *Installer) { in.O.Set = email },
+		"--answers":                        func(in *Installer) { in.O.Answers = email },
+		"--set (or --set-file), --answers": func(in *Installer) { in.O.Set, in.O.Answers = email, email },
+		"--given (or --kit)":               func(in *Installer) { in.O.Given, in.O.Answers = &Given{Inputs: email}, email },
+		"--values, --set (or --set-file)":  func(in *Installer) { in.O.K8s.Values, in.O.Set = []string{values}, email },
+	} {
+		err := upgrade(true, func(in *Installer) { in.O.K8s.Values = nil; give(in) })
+		if _, refused := Refusal(err); !refused || !strings.Contains(err.Error(), "an upgrade with "+want+" would move it to 1.0.0 as well") || !strings.Contains(want, "given") && !strings.HasSuffix(err.Error(), "add --version 1.0.0") {
+			t.Errorf("%s: %v", want, err)
+		}
+	}
+	for _, key := range []string{"NEW_INPUT", "SESSION_SECRET"} { // k8sEnv takes the one, refuses the other
+		if err := upgrade(true, func(in *Installer) { in.O.K8s.Values, in.O.Set = nil, map[string]string{key: "x"} }); err == nil || strings.Contains(err.Error(), "would move it") {
+			t.Errorf("--set %s: %v", key, err)
+		}
+	}
 	e.runs("1.0.0", 1)
 	if err := upgrade(true); err != nil && strings.Contains(err.Error(), "would move it") {
 		t.Fatalf("the same release: %v", err)
+	}
+	if err := upgrade(true, func(in *Installer) { in.O.K8s.Values, in.O.Set = nil, email }); err != nil && strings.Contains(err.Error(), "would move it") {
+		t.Fatalf("--set on the same release: %v", err)
 	}
 }
 
@@ -454,7 +479,7 @@ func TestBootstrapK8sUpgradeReadsTheRelease(t *testing.T) {
 	t.Parallel()
 	e := newKubeEnv(t, spec.Provider{Name: "none"})
 	e.runs("1.0.0", 1)
-	run := func(registry string) (ran bool, log string) {
+	run := func(args ...string) (ran bool, log string) {
 		in := e.installer(nil)
 		var buf bytes.Buffer
 		o := in.O
@@ -465,10 +490,13 @@ func TestBootstrapK8sUpgradeReadsTheRelease(t *testing.T) {
 		k8s := &cobra.Command{Use: "k8s"}
 		up := &cobra.Command{Use: "upgrade", RunE: func(*cobra.Command, []string) error { ran = true; return nil }}
 		up.Flags().StringVar(&o.K8s.Registry, "image-registry", "", "")
+		for _, f := range []string{"set", "set-file", "answers"} {
+			up.Flags().String(f, "", "")
+		}
 		k8s.AddCommand(up)
 		root.AddCommand(k8s)
 		guardStale(root, &r, &o)
-		root.SetArgs([]string{"k8s", "upgrade", "--image-registry", registry})
+		root.SetArgs(append([]string{"k8s", "upgrade", "--image-registry"}, args...))
 		_ = root.Execute()
 		return ran, buf.String()
 	}
@@ -478,5 +506,16 @@ func TestBootstrapK8sUpgradeReadsTheRelease(t *testing.T) {
 	e.f.values["stowage"].(map[string]any)["registry"] = "127.0.0.1:1/recorded"
 	if ran, log := run("127.0.0.1:1/recorded/"); !ran || !strings.HasPrefix(log, "warning: could not check 127.0.0.1:1/recorded for ") {
 		t.Fatalf("the recorded registry: ran %v, %q", ran, log)
+	}
+	// An input given on this very release changes it: not checked; on another release it is.
+	for _, f := range []string{"--set", "--set-file", "--answers"} {
+		if ran, log := run("127.0.0.1:1/recorded/", f, "x"); !ran || log != "" {
+			t.Errorf("%s: ran %v, %q", f, ran, log)
+		}
+	}
+	e.runs("0.9.0", 1)
+	e.f.values["stowage"].(map[string]any)["registry"] = "127.0.0.1:1/recorded"
+	if ran, log := run("127.0.0.1:1/recorded/", "--set", "x"); !ran || !strings.HasPrefix(log, "warning: could not check ") {
+		t.Errorf("--set on another release: ran %v, %q", ran, log)
 	}
 }

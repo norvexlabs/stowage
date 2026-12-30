@@ -585,7 +585,7 @@ func TestAnExportCutShortLeavesNoFile(t *testing.T) {
 	})}}}
 	const obj = "notes-full-20261010T030000Z-1.0.0-r1.pgdump.age"
 	export := func(path string) error {
-		cmd := backupCommand(c, "notes", io.Discard, io.Discard)
+		cmd := backupCommand(c, "notes", io.Discard, io.Discard, nil)
 		cmd.SilenceUsage, cmd.SilenceErrors = true, true
 		cmd.SetArgs([]string{"export", obj, "-o", path})
 		return cmd.ExecuteContext(context.Background())

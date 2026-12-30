@@ -35,7 +35,7 @@ the current directory. A release with no chart (published without the shape) is 
 
 - Defaults: `--namespace <name>`, `--release <name>` (each a DNS label; a release name is at most
   53 characters).
-- `--given FILE|-` takes what another install gives, in the format of `install --given` (`project`, `inputs`, `tls`; at most 1 MiB, strict, refused when encrypted, for another project or holding nothing). Its inputs are taken as an answers file's, so `--set`, an exported variable and `--answers` win. An input the project declares but not on Kubernetes (another `shapes`, a `when`) is left out and logged (`--given: KEY left out: not an input on Kubernetes`), one it does not declare is refused (`--given: <project> <version> declares no input KEY`), and a `tls` section is left out and logged (`--given: tls left out: on Kubernetes the chart's ingress owns the certificate`): a project that hands a certificate to a chart declares it as file inputs. On `k8s upgrade` the given inputs replace the recorded values, each logged (`changing KEY: <old> → <new>`, a secret `<redacted>`, a file by its digest), and once helm has settled the release the installer restarts each Deployment, StatefulSet and DaemonSet of the release reading a key given (`kubectl rollout restart`, then `rollout status --timeout`; a file input's readers include what mounts the files Secret), as helm rolls only what its templates change. The same value given again restarts them too. `--dry-run` prints the restart and does none. A restart that fails prints the release's endpoint and tips, leaves the provision hook unrun, and names the way on: `kubectl rollout restart <every workload reading them> --namespace NS --context C` once it can start, then `k8s provision`. `upgrade --version` refuses `--given` (`--given with --version: …`, naming the two steps and the bootstrap script of that version's installer): the installer it fetches may not take it, and standard input is read once. `upgrade --version` to the release that runs applies no input given, says so, and exits 0. Secrets outlive helm: a failed upgrade helm rolls back, or a `k8s rollback`, keeps the values given in the Secrets. `--set` and `--answers` on an upgrade keep their rule: only an input the release adds, the refusal naming `--given FILE` when the key is an input it could replace.
+- `--given FILE|-` takes what another install gives, in the format of `install --given` (`project`, `inputs`, `tls`; at most 1 MiB, strict, refused when encrypted, for another project or holding nothing). Its inputs are taken as an answers file's, so `--set`, an exported variable and `--answers` win. An input the project declares but not on Kubernetes (another `shapes`, a `when`) is left out and logged (`--given: KEY left out: not an input on Kubernetes`), one it does not declare is refused (`--given: <project> <version> declares no input KEY`), and a `tls` section is left out and logged (`--given: tls left out: on Kubernetes the chart's ingress owns the certificate`): a project that hands a certificate to a chart declares it as file inputs. On `k8s upgrade` the given inputs replace the recorded values, each logged (`changing KEY: <old> → <new>`, a secret `<redacted>`, a file by its digest), and once helm has settled the release the installer restarts each Deployment, StatefulSet and DaemonSet of the release reading a key given (`kubectl rollout restart`, then `rollout status --timeout`; a file input's readers include what mounts the files Secret), as helm rolls only what its templates change. The same value given again restarts them too. `--dry-run` prints the restart and does none. A restart that fails prints the release's endpoint and tips, leaves the provision hook unrun, and names the way on: `kubectl rollout restart <every workload reading them> --namespace NS --context C` once it can start, then `k8s provision`. `upgrade --version` refuses `--given` (`--given with --version: …`, naming the two steps and the bootstrap script of that version's installer): the installer it fetches may not take it, and standard input is read once. `upgrade --version` to the release that runs applies no input given, says so, and exits 0. Secrets outlive helm: a failed upgrade helm rolls back, or a `k8s rollback`, keeps the values given in the Secrets. `--set`, `--set-file` and `--answers` replace a recorded input on an upgrade the same way: logged, its readers restarted, changed or not. A flag wins over an exported variable, which wins over `--answers`, then `--given`; an exported variable alone never changes a recorded input. A key no input of the release has is refused (`no input of this release on Kubernetes is named KEY (inputs: …)`, exit 3), a secret the installer generates among them, whose own route the refusal names: `k8s secrets rotate KEY`, for one with `rotation: true`. A value whose form, text or file, is not the recorded one's is refused, as `--given`'s is. `reset-db --new-baseline` takes only an input the release adds.
 - `--kit FILE|-` and `--kit-code-file FILE` take a handoff kit (its format, its code's sources and its refusals under the Docker shape's `--kit`), which then goes as `--given` does here, on an install and an upgrade: what it logs says `--kit:`, one left with nothing once its other-shape inputs and `tls` are left out is refused, as is `--given`'s (`--kit: nothing in the file is for this install: …`), and `upgrade --version` refuses it the same way (`--kit with --version: …`).
 - `--unsafe-sysctls` gives the release's pods the network profile's settings of "Network
   tuning" (whatever the release's `tune.profile`, which Kubernetes does not read) whose
@@ -213,7 +213,7 @@ the current directory. A release with no chart (published without the shape) is 
   forgets it: a merge patch of `<release>-stowage-provision` from a private file (never a command
   line), before the Job runs, which hands it to the hook. Any other key is refused, as is one the
   release's Secret, a safe default or the chart's ConfigMap `<release>-stowage-provision` holds:
-  on Kubernetes `--set` never changes a recorded input. A failed hook's message names
+  a recorded input is `k8s upgrade --set`'s to change. A failed hook's message names
   `k8s provision --set` and the keys it returned or declares.
 - `upgrade`, run by the new release's installer, requires the release in the namespace, refuses
   one helm is still working on (`pending-…`), one in a status but `deployed`, `failed`,
@@ -228,7 +228,15 @@ the current directory. A release with no chart (published without the shape) is 
   names `rollback`; a `command` scheme is not ordered), and one running another schema baseline
   (see "Schema baselines" ([installer](installer.md)); it names `reset-db --new-baseline`). The same release is applied again: that is
   how values change (`--values`). It adds to the Secret the secrets and inputs the release adds
-  (asked as on an install; `--set` of a recorded value is refused, as on Docker), then runs helm
+  (asked as on an install), takes `--set`, `--set-file`, `--answers` and `--given` over the recorded
+  inputs (above) — an advanced input given empty is recorded no more, back to the chart's own default
+  (`removing KEY`, and `KEY removed` under `--dry-run`), a required one given empty is refused (`KEY is
+  required`), and an input never given, holding its default that names another (`${KEY}`), follows
+  that one, all as on a Docker re-run: its default, as the new release words it, expanded again,
+  logged (`changing KEY: old → new`), what reads it restarted. The upgrade alone keeps its value. The
+  release's Secret lists those inputs in its annotation `stowage.dev/derived`; on a Secret written
+  before it had one, a value equal to the expansion of the running release's default or of the new
+  one's reads as such; `k8s secrets rotate` leaves the list as it is —, then runs helm
   as `install` does, with `--reset-then-reuse-values`: the new chart's values, then every value
   given at earlier runs (the installer's and the operator's `--values`), then this run's. By
   default the chart and the images come from the registry the release was installed from. An
@@ -254,8 +262,8 @@ the current directory. A release with no chart (published without the shape) is 
   installer into `./.stowage-next-<random>/` and runs its `k8s upgrade` with the other flags given.
 - From the bootstrap script, whose release the operator did not choose, `k8s upgrade` without
   `--version`, given a change to the release that runs (`--values`, `--given`, `--kit`,
-  `--unsafe-sysctls`, `--registry-login-file`, `--image-pull-login`, `--image-registry`), refuses
-  (exit 3) when the
+  `--unsafe-sysctls`, `--registry-login-file`, `--image-pull-login`, `--image-registry`, or a
+  recorded input by `--set`, `--set-file` or `--answers`), refuses (exit 3) when the
   cluster runs another release than the script's, rather than move it there with the change:
   `release R in NS runs <name> <version> (revision N), and this installer carries <version>
   (revision M): an upgrade with <flags> would move it to <version> as well. To change the release
@@ -269,8 +277,10 @@ the current directory. A release with no chart (published without the shape) is 
   `--image-registry`, `--registry-ca`, `--registry-login-file` and `--image-pull-login` the run
   was given). A flag given its default value (`--image-pull-login=false`, `--image-registry=`),
   `--image-registry` naming the registry the release records, and `--unsafe-sysctls` giving the
-  settings the release has are no change: such an upgrade chooses the script's release, checked
-  against its channel as any.
+  settings the release has are no change, nor is an input the script's release adds, which its Secret
+  may hold already once such an upgrade failed (the running release's own list of inputs, read from its
+  installer, decides; when it cannot be read, what the Secret holds): such an upgrade
+  chooses the script's release, checked against its channel as any.
   This holds for the channel's latest script too. An installer run otherwise (fetched by
   `--version`, or saved), or a script run with `STOWAGE_PINNED` set (a tool that chose the
   release, as the OpenTofu provider), moves it with the change. The other verbs acting on the release that runs (`provision`, `reset-db`,
@@ -401,8 +411,9 @@ the current directory. A release with no chart (published without the shape) is 
   refused, and its `tls` and the file's `front` section are left out and said (a section left with
   nothing is skipped, never refused). An export over the 1 MiB `--secrets` takes is refused as on
   Docker, its fix naming `<short>-stow k8s upgrade --given FILE` for an input and `<short>-stow k8s
-  provision --set KEY=VALUE` for a provision value, with the release's flags. The export leaves out an input whose recorded value is its
-  default naming other inputs, expanded, as the release made again derives it again. Refused
+  provision --set KEY=VALUE` for a provision value, with the release's flags. The export leaves out an input holding its
+  default that names other inputs (as `k8s upgrade` tells it, above) when the release installed
+  still words it so that it gives the value recorded: the release made again derives it again. Refused
   before the cluster changes: a file still encrypted, one of another project, an unknown field,
   over 1 MiB, a provision value that is no variable name or that a variable cannot hold, provision
   values, a `front_ca`, a `given` or a `front` section in a file without `export: true` (a new install's secrets, not an export), a `given` section `--given` would refuse, beside

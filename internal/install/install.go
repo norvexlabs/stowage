@@ -257,9 +257,12 @@ type Installer struct {
 	keptSpecs *sync.Map
 	// k8sHeld is what the release's Secret and its secret files' one held when k8sRecorded read them.
 	k8sHeld struct {
-		env   map[string]bool
-		files map[string]string
+		env     map[string]bool
+		files   map[string]string
+		derived derivedList // the inputs derivedAnnotation lists; not known on a Secret without it
 	}
+	// k8sRuns is the spec of the release a Kubernetes upgrade replaces, once read; nil otherwise.
+	k8sRuns *spec.Spec
 	// hosts are the VM's host records once read (hostsRead): vmHosts.
 	hosts     []string
 	hostsRead bool
@@ -292,6 +295,9 @@ type Installer struct {
 	// readiness judged and its front started whatever the marker says; unjudged: the start under way does not
 	// judge the stack's readiness (up), nor a start-first service's new container (startFirst).
 	endingWait, unjudged bool
+	// follows are the inputs of a Kubernetes release that hold their default naming another input
+	// (k8sEnv).
+	follows map[string]bool
 	// derived are the inputs the last inputs() gave their default naming another input (DerivedVar).
 	derived map[string]bool
 	// again: this run is a re-run of an install.
@@ -1062,7 +1068,7 @@ func (in *Installer) decide(ctx context.Context, dir, mode string, pub publish, 
 		prefix = strings.TrimSuffix(o.Registry, "/")
 	}
 	env := NewEnvFile()
-	env.Set("COMPOSE_PROJECT_NAME", projectName(s.Name, dir))
+	env.Set(projectVar, projectName(s.Name, dir))
 	env.Set("STOWAGE_NAME", s.Name)
 	env.Set("STOWAGE_SHORT_NAME", s.Short())
 	env.Set("STOWAGE_PROJECT_VERSION", in.R.Manifest.ProjectVersion)
@@ -1869,7 +1875,7 @@ func (in *Installer) up(ctx context.Context, env *EnvFile) (err error) {
 			return err
 		}
 		mode, _ := env.Get("STOWAGE_TLS_MODE")
-		hn.domains = hostDomains(in.R.Spec.Front, mode, get)
+		hn.domains = hostDomains(in.R.Spec.Front, in.R.Spec.L4.Routes, mode, get)
 		if err := in.writeContent(ctx, m, env, environ, hn); err != nil {
 			return err
 		}
@@ -3657,8 +3663,8 @@ func (in *Installer) resolve(list []input, given, answers map[string]string) (ma
 	var missing []string
 	for _, i := range list {
 		v, ok := given[i.Key]
-		if !ok && i.Advanced {
-			continue // recorded only when given: the compose file's default otherwise
+		if i.Advanced && v == "" {
+			continue // recorded only when given a value: the compose file's default otherwise
 		}
 		if !ok {
 			v = answers[i.Key]

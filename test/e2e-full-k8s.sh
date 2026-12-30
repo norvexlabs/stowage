@@ -13,7 +13,8 @@
 # password are secret inputs, given in the operator's environment; the search extension's URL
 # given at the install), the hook's API key recorded, the endpoint printed → `k8s upgrade` of the
 # same release, the key handed back to the hook → `k8s upgrade --given`: a file input and a recorded
-# value replaced, the api restarted on them, the hook reading the file, its tls left out → the app's users revoke
+# value replaced, the api restarted on them, the hook reading the file, its tls left out → an advanced input given, then
+# given empty, leaves the Secret → the app's users revoke
 # the key, ship .2 (a migration) → `k8s upgrade --version`: the release runs .2, its hook fails
 # naming `k8s provision --set`, which mints another key; `k8s provision` again keeps it → its
 # record lost, `k8s provision --set ADMIN_API_KEY=<key>` gives the key the hook never returned (the
@@ -231,6 +232,13 @@ grep -qF -- '--given: tls left out' "$WORK/given.log" || { cat "$WORK/given.log"
 grep -qF 'certificates in /run/stowage/inputs/API_CA_BUNDLE: 1' "$WORK/given.log" || { cat "$WORK/given.log"; fail "the provision hook did not read the file given"; }
 hook_ran "$WORK/given.log" "$key"
 ! grep -qF "$(base64 -w0 "$OP/upstream-ca.pem")" "$WORK/given.log" || fail "the file given reached a log"
+
+step "k8s upgrade --set gives an advanced input, and given empty takes it out of the Secret"
+ctl v1.sh k8s upgrade --set LOG_LEVEL=debug --no-input --timeout 5m >"$WORK/level.log" 2>&1 || { cat "$WORK/level.log"; cluster_logs >&2; fail "k8s upgrade --set LOG_LEVEL=debug"; }
+[[ $(k8s_get atlas-stowage LOG_LEVEL) == debug ]] || { cat "$WORK/level.log"; fail "the Secret does not hold the LOG_LEVEL given"; }
+ctl v1.sh k8s upgrade --set LOG_LEVEL= --no-input --timeout 5m >"$WORK/level-out.log" 2>&1 || { cat "$WORK/level-out.log"; cluster_logs >&2; fail "k8s upgrade --set LOG_LEVEL="; }
+kubectl get secret -n "$NS" atlas-stowage -o json | jq -e '.data | length > 0 and (has("LOG_LEVEL") | not)' >/dev/null || { cat "$WORK/level-out.log"; fail "the Secret still holds LOG_LEVEL"; }
+grep -qF 'removing LOG_LEVEL' "$WORK/level-out.log" || { cat "$WORK/level-out.log"; fail "the removal was not logged"; }
 
 step "k8s kit create and k8s upgrade --kit, replacing a recorded value; k8s kit check"
 SEARCH3=http://atlas-api.$NS.svc.cluster.local:9090

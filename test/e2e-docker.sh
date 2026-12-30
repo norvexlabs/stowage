@@ -8,7 +8,7 @@
 # installs it → a re-run changes nothing → `--given` replaces an input, a kit issued and taken by --kit too → backups to a WebDAV server through the release's
 # runner (the dump and the uploads volume's archive), and a restore that brings both back → a backup pulled as
 # a tool over SSH would (`backup run --output -` with no settings, given back with `restore --input -`;
-# cut short, refused; without its record, proven by its seal; another install's, --unrecorded) and one kept on the host, exported and restored → a machine made again
+# cut short, refused; without its record, proven by its seal; another install's, --unrecorded) and one kept on the host, exported, restored and removed (`backup remove`, one in the destination too) → a machine made again
 # (secrets export, install --secrets awaiting its restore, restore proven by the seal and running the hook) → ship 2.0.0 (a migration) → `notes-stow upgrade --version
 # 2.0.0` fetches its installer and upgrades → the dump it took is restored (`restore --input`) →
 # rollback is allowed (1.0.0 reads the newer schema) →
@@ -356,12 +356,28 @@ kept=$("${CTL[@]}" backup list --dir "$D" | awk '/local: kept on the host/ {prin
 docker exec "$(pg)" psql -U notes -d notes -c 'INSERT INTO e2e_backup VALUES (5)' >/dev/null || fail "a row after the kept backup"
 "${CTL[@]}" restore "$kept" --dir "$D" --identity "$AGE_KEY" --yes >"$WORK/keep-restore.txt" 2>&1 || { cat "$WORK/keep-restore.txt"; fail "restore of a backup kept on the host"; }
 [[ $(docker exec "$(pg)" psql -U notes -d notes -tAc 'SELECT count(*) FROM e2e_backup') == 1 ]] || fail "the restore of a backup kept on the host did not bring its data back"
+# Removed: the only one left only with --last, its objects gone, and nothing of it found again.
+rc=0; "${CTL[@]}" backup remove "$kept" --dir "$D" --yes >"$WORK/keep-remove.txt" 2>&1 || rc=$?
+[[ $rc == 3 && -f $D/backups/$kept ]] && grep -q -- '--last removes it all the same' "$WORK/keep-remove.txt" || { cat "$WORK/keep-remove.txt"; fail "backup remove of the last backup was not refused ($rc)"; }
+"${CTL[@]}" backup remove "$kept" --dir "$D" --last --dry-run >"$WORK/keep-remove.txt" 2>&1 && [[ -f $D/backups/$kept ]] && grep -q 'dry run: nothing removed' "$WORK/keep-remove.txt" || { cat "$WORK/keep-remove.txt"; fail "backup remove --dry-run"; }
+"${CTL[@]}" backup remove "$kept" --dir "$D" --last --yes >"$WORK/keep-remove.txt" 2>&1 || { cat "$WORK/keep-remove.txt"; fail "backup remove of a backup kept on the host"; }
+[[ -z $(find "$D/backups" -maxdepth 1 -name "${kept%.pgdump.age}.*") ]] || { ls -la "$D/backups"; fail "backup remove left an object of the backup kept on the host"; }
+jq -r 'keys[]' "$D/backup-digests.json" | lacks -q "^local:${kept%.pgdump.age}\." || fail "backup remove left the backup's recorded digests"
+rc=0; "${CTL[@]}" backup remove "$kept" --dir "$D" --yes >"$WORK/keep-remove.txt" 2>&1 || rc=$?
+[[ $rc == 3 ]] && grep -q 'is not in ' "$WORK/keep-remove.txt" || { cat "$WORK/keep-remove.txt"; fail "backup remove of a backup removed was not refused ($rc)"; }
 running 1.0.0 1
 
 step "a machine made again: secrets export and a backup, a new install given --secrets awaits the restore, which loads it and runs the hook"
 docker exec "$(pg)" psql -U notes -d notes -c 'INSERT INTO e2e_backup VALUES (6)' >/dev/null || fail "a row before the last backup"
 "${CTL[@]}" backup config --dir "$D" --destination dav:backups --rclone-config "$DAV_CONF" --recipient "$AGE_RECIPIENT" >/dev/null 2>&1 || fail "backup config back to WebDAV"
 "${CTL[@]}" backup run --dir "$D" >"$WORK/again-run.txt" 2>&1 || { cat "$WORK/again-run.txt"; fail "backup run before the machine is made again"; }
+# The oldest one goes from the destination, dump, archives and seal; the one just taken stays.
+backups=("$WORK"/dav/backups/notes-full-*-1.0.0-r1.pgdump.age)
+old=${backups[0]##*/}
+[[ ${#backups[@]} -ge 2 ]] || { ls -la "$WORK/dav/backups"; fail "want two backups in the destination"; }
+"${CTL[@]}" backup remove "$old" --dir "$D" --yes --json >"$WORK/dav-remove.json" 2>"$WORK/dav-remove.log" || { cat "$WORK/dav-remove.log"; fail "backup remove from the destination"; }
+jq -e --arg o "$old" '.object == $o and .removed and .recorded and (.last | not) and .where == "dav:backups" and .objects[0].name == $o and (.objects | length) >= 3' "$WORK/dav-remove.json" >/dev/null || { cat "$WORK/dav-remove.json"; fail "backup remove --json"; }
+[[ -z $(find "$WORK/dav/backups" -name "${old%.pgdump.age}.*") && -f ${backups[-1]} ]] || { ls -la "$WORK/dav/backups"; fail "backup remove left an object in the destination, or took another backup"; }
 backups=("$WORK"/dav/backups/notes-full-*-1.0.0-r1.pgdump.age)
 last=${backups[-1]##*/}
 "${CTL[@]}" secrets export --dir "$D" --recipient "$AGE_RECIPIENT" --output "$WORK/again-secrets.age" >/dev/null 2>&1 || fail "secrets export"

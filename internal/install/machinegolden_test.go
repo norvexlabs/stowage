@@ -45,6 +45,7 @@ var machineObjects = map[string]any{
 	"backup-status":     BackupStatus{},
 	"backup-settings":   BackupSettings{},
 	"backup-list":       []BackupObject{},
+	"backup-remove":     BackupRemoval{},
 	"schema":            SchemaReport{},
 }
 

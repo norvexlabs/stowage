@@ -55,11 +55,6 @@ const (
 // mode. The host side comes from .env, so changing a port never changes these files.
 func frontPort(i int) int { return 10000 + i }
 
-// frontL4Port is the port the front's container listens on for the L4 route of index i among the
-// spec's, when it terminates its TLS: a range of its own, apart from 80, 443 and the loopback
-// routes' (frontPort), whatever host port publishes it.
-func frontL4Port(i int) int { return 20000 + i }
-
 // recordedPortOf reads a recorded TCP port: a number in 1..65535 written as the installer writes
 // it (strconv.Itoa: no sign, no leading zero), else 0 and false. Whatever reads a port .env records takes it by this
 // rule.
@@ -137,7 +132,7 @@ func loopbackCaddyfile(f spec.Front, l4 []spec.L4Route, get func(string) string,
 	var b strings.Builder
 	b.WriteString("# Written by the installer from the project's front routes; rewritten on every run.\n")
 	b.WriteString("{\n\tadmin off\n\tauto_https off\n\tpersist_config off\n")
-	layer4(&b, l4, get, func(spec.L4Route) string { return "" }, false, false)
+	layer4(&b, l4, get, func(spec.L4Route) string { return "" }, "", false, false)
 	b.WriteString("}\n")
 	for i, r := range f.Routes {
 		fmt.Fprintf(&b, "\n# %s\nhttp://:%d {\n", r.Name, frontPort(i))
@@ -337,7 +332,11 @@ func (in *Installer) warnIPv6Allowlists(get func(string) string, gw netip.Addr) 
 // frontGateway is the IPv4 gateway of the stack's default network, the front's, once it exists;
 // invalid when it cannot be read.
 func (in *Installer) frontGateway(ctx context.Context, environ []string) netip.Addr {
-	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"network", "ls", "--quiet", "--filter", "label=com.docker.compose.project=" + environLookup(environ)("COMPOSE_PROJECT_NAME"), "--filter", "label=com.docker.compose.network=default"}})
+	own, err := projectFilter(environLookup(environ)(projectVar))
+	if err != nil {
+		return netip.Addr{}
+	}
+	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"network", "ls", "--quiet", "--filter", own, "--filter", "label=com.docker.compose.network=default"}})
 	ids := strings.Fields(string(out))
 	if err != nil || len(ids) != 1 {
 		return netip.Addr{}
@@ -566,8 +565,9 @@ func frontCompose(f spec.Front, l4 []spec.L4Route, get func(string) string, mode
 	}
 	// Each route's domain names the front on the stack's network too: a service reaching a route
 	// as its clients do (an issuer's URL) reaches the front, not the address the name has outside,
-	// on the port its URL names (443 in the container, or the site's other address).
-	if aliases := routeAliases(f, mode, get); len(aliases) > 0 {
+	// on the port its URL names (443 in the container, or the site's other address); so does the
+	// domain of an L4 route the front terminates TLS on, at the route's port (spec.FrontL4Inside).
+	if aliases := routeAliases(f, l4, mode, get); len(aliases) > 0 {
 		service["networks"] = map[string]any{"default": map[string]any{"aliases": aliases}}
 	}
 	services := map[string]any{FrontService: service}
@@ -601,7 +601,7 @@ func frontCompose(f spec.Front, l4 []spec.L4Route, get func(string) string, mode
 			// The front's own port: it terminates TLS there and forwards the plaintext stream,
 			// filtering the sources itself. In loopback mode, plaintext on the loopback address
 			// alone: TLS is what is in front of the install's.
-			port := map[string]any{"target": frontL4Port(i), "published": strconv.Itoa(r.Port), "protocol": "tcp"}
+			port := map[string]any{"target": spec.FrontL4Port(i), "published": strconv.Itoa(r.Port), "protocol": "tcp"}
 			switch a := bindAddr(r, get); {
 			case mode == Loopback:
 				port["host_ip"] = "${STOWAGE_LOOPBACK_ADDRESS}"
@@ -654,29 +654,33 @@ func frontCompose(f spec.Front, l4 []spec.L4Route, get func(string) string, mode
 }
 
 // hostDomains are the routes' domains a service on the host's network reaches the front by at the
-// loopback: only where the front publishes the port the routes' URLs name (acme's URLs keep 443
-// when its host port moves, which nothing on the host holds).
-func hostDomains(f spec.Front, mode string, get func(string) string) []string {
-	if publicHTTPSPort(mode, get(HTTPSPortVar)) != get(HTTPSPortVar) {
-		return nil
+// loopback: the front's routes' only where the front publishes the port their URLs name (acme's
+// URLs keep 443 when its host port moves, which nothing on the host holds); an L4 route's it
+// terminates TLS on where every one of the domain's is published at the loopback, bound to no
+// other address.
+func hostDomains(f spec.Front, l4 []spec.L4Route, mode string, get func(string) string) []string {
+	bound := func(d string) bool {
+		return slices.ContainsFunc(l4, func(r spec.L4Route) bool {
+			return r.Terminated() && get(r.TLS.DomainInput) == d && bindAddr(r, get) != ""
+		})
 	}
-	return routeAliases(f, mode, get)
+	served := publicHTTPSPort(mode, get(HTTPSPortVar)) == get(HTTPSPortVar)
+	routes := routeAliases(f, nil, mode, get)
+	return slices.DeleteFunc(routeAliases(f, l4, mode, get), func(d string) bool {
+		if slices.Contains(routes, d) {
+			return !served
+		}
+		return bound(d)
+	})
 }
 
-// routeAliases are the front's routes' domains in a TLS mode, sorted, each once: the names the
-// stack's services reach the front by. None in loopback mode, which serves no domain.
-func routeAliases(f spec.Front, mode string, get func(string) string) []string {
+// routeAliases are the domains the stack's services reach the front by in a TLS mode
+// (spec.FrontNames); none in loopback mode, which serves no domain.
+func routeAliases(f spec.Front, l4 []spec.L4Route, mode string, get func(string) string) []string {
 	if mode == Loopback {
 		return nil
 	}
-	var aliases []string
-	for _, r := range f.Routes {
-		if d := get(r.DomainInput); d != "" && !slices.Contains(aliases, d) {
-			aliases = append(aliases, d)
-		}
-	}
-	slices.Sort(aliases)
-	return aliases
+	return spec.FrontNames(f, l4, publicHTTPSPort(mode, get(HTTPSPortVar)), get)
 }
 
 // The lines frontUserShell prints for what the front's user cannot fix itself, which
@@ -735,7 +739,7 @@ if %[3]t; then rm -f %[4]s/.ca.crt; chown %[1]d:%[1]d %[4]s; fi
 // frontVolumes are the front's volume and the published CA's (empty without publish_ca) as the
 // engine holds them (m names them, else compose's <project>_<key>).
 func (in *Installer) frontVolumes(env *EnvFile, m *composeModel) (data, ca string, err error) {
-	project, _ := env.Get("COMPOSE_PROJECT_NAME")
+	project, _ := env.Get(projectVar)
 	volume := func(key string) string {
 		if n := m.Volumes[key].Name; n != "" {
 			return n
@@ -908,9 +912,12 @@ func (in *Installer) prepareFront(ctx context.Context, env *EnvFile, m *composeM
 // frontRunsAsAnother reports whether the stack's running front runs as another user than uid (an
 // older release's ran as root): it writes files the front's user may not, so it is stopped first.
 func (in *Installer) frontRunsAsAnother(ctx context.Context, env *EnvFile, m *composeModel, uid int) (bool, error) {
-	project, _ := env.Get("COMPOSE_PROJECT_NAME")
-	project = cmp.Or(m.Name, project)
-	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"ps", "-q", "--filter", "label=com.docker.compose.project=" + project, "--filter", "label=com.docker.compose.service=" + FrontService}})
+	project, _ := env.Get(projectVar)
+	own, err := projectFilter(cmp.Or(m.Name, project))
+	if err != nil {
+		return false, err
+	}
+	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"ps", "-q", "--filter", own, "--filter", "label=com.docker.compose.service=" + FrontService}})
 	if err != nil {
 		return false, fmt.Errorf("the front's container: %w", err)
 	}

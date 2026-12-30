@@ -92,7 +92,7 @@ func (in *Installer) adopted(ctx context.Context, vol, project string, mounted b
 		}
 		return false, err
 	}
-	if owner := strings.TrimSpace(string(out)); owner != "" && owner != "<no value>" && owner != project {
+	if owner := strings.TrimSpace(string(out)); owner != "" && owner != "<no value>" && !ownsLabel(project, owner) {
 		return false, fmt.Errorf("it belongs to the Compose project %s, not %s: not deleted", owner, project)
 	}
 	if !mounted {
@@ -259,8 +259,12 @@ func (in *Installer) wipeVolumes(ctx context.Context, env *EnvFile, wipe []strin
 	if err != nil {
 		return err
 	}
+	own, err := projectFilter(project)
+	if err != nil {
+		return err
+	}
 	// The volumes the stack's containers mount, read before `down` removes them.
-	mounts, err := o.Docker.Run(ctx, Cmd{Args: []string{"ps", "--all", "--filter", "label=com.docker.compose.project=" + project, "--format", "{{.Mounts}}"}})
+	mounts, err := o.Docker.Run(ctx, Cmd{Args: []string{"ps", "--all", "--filter", own, "--format", "{{.Mounts}}"}})
 	if err != nil {
 		return fmt.Errorf("listing the stack's containers: %w", err)
 	}
@@ -274,7 +278,7 @@ func (in *Installer) wipeVolumes(ctx context.Context, env *EnvFile, wipe []strin
 	}
 	// One listing of the project's volumes, each with its compose key; a volume never created
 	// (its service never ran) has nothing to delete.
-	out, err := o.Docker.Run(ctx, Cmd{Args: []string{"volume", "ls", "--filter", "label=com.docker.compose.project=" + project,
+	out, err := o.Docker.Run(ctx, Cmd{Args: []string{"volume", "ls", "--filter", own,
 		"--format", `{{.Name}} {{.Label "com.docker.compose.volume"}}`}})
 	if err != nil {
 		return fmt.Errorf("listing the volumes: %w (the stack is stopped: reset-db again finishes the reset)", err)
@@ -313,15 +317,6 @@ func (in *Installer) wipeVolumes(ctx context.Context, env *EnvFile, wipe []strin
 		}
 	}
 	return nil
-}
-
-// composeProject is the Compose project env records, whose volumes reset-db finds by its label.
-func (in *Installer) composeProject(env *EnvFile) (string, error) {
-	project, _ := env.Get("COMPOSE_PROJECT_NAME")
-	if project == "" {
-		return "", fmt.Errorf("%s records no COMPOSE_PROJECT_NAME: its volumes cannot be found", in.path(envName))
-	}
-	return project, nil
 }
 
 // crossing is the release a reset-db --new-baseline confirmed wiping: the upgrade it runs wipes

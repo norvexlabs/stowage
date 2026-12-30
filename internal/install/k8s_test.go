@@ -1059,7 +1059,7 @@ func TestK8sUpgradeRefusals(t *testing.T) {
 		{"another project", func(e *kubeEnv, _ *Options) {
 			e.f.values["stowage"].(map[string]any)["release"].(map[string]any)["name"] = "other"
 		}, `runs "other", not "notes"`},
-		{"recorded input", func(_ *kubeEnv, o *Options) { o.Set = map[string]string{"ADMIN_EMAIL": "b@example.org"} }, "ADMIN_EMAIL: recorded at the install, and an upgrade keeps it"},
+		{"an invalid recorded input", func(_ *kubeEnv, o *Options) { o.Set = map[string]string{"ADMIN_EMAIL": "a\nb"} }, "ADMIN_EMAIL"},
 	} {
 		e := newKubeEnv(t, spec.Provider{Name: "none"})
 		e.runs("0.9.0", 1)

@@ -2,6 +2,7 @@ package install
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -201,7 +202,15 @@ func TestUninstallOnDocker(t *testing.T) {
 	if err := e.installer(func(o *Options) { o.Prompt = &fakePrompter{answers: map[string]string{"confirm": "no"}} }).Uninstall(ctx, false); !errors.Is(err, ErrAborted) || down(e) != "" {
 		t.Fatalf("answered no: %v", err)
 	}
-	if err := e.installer(func(o *Options) { o.Yes, o.DryRun = true, true }).Uninstall(ctx, true); err != nil || down(e) != "" {
+	// The backups kept on the host are in the directory: what deletes it says so.
+	if err := os.MkdirAll(LocalBackupsDir(e.dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(LocalBackupsDir(e.dir), oldBackup+".pgdump.age"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const kept = ", with the backups kept on the host (1)"
+	if err := e.installer(func(o *Options) { o.Yes, o.DryRun = true, true }).Uninstall(ctx, true); err != nil || down(e) != "" || !strings.Contains(e.log.String(), e.dir+kept) {
 		t.Fatalf("--dry-run: %v", err)
 	}
 	// The install's timers on the host, as `backup config` and the disk-pressure watch write them.
@@ -224,13 +233,13 @@ func TestUninstallOnDocker(t *testing.T) {
 	}
 	e.docker.calls = nil
 	p := &fakePrompter{answers: map[string]string{"confirm": "delete"}}
-	if err := e.installer(func(o *Options) { o.Prompt = p }).Uninstall(ctx, false); err != nil || !e.docker.composed(" down --remove-orphans --volumes") {
+	if err := e.installer(func(o *Options) { o.Prompt = p }).Uninstall(ctx, false); err != nil || down(e) != "down --remove-orphans" || len(e.docker.ran("volume ls")) != 1 {
 		t.Fatalf("answered delete: %v %q", err, down(e))
 	}
 	if _, err := os.Stat(e.dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the install directory is left: %v", err)
 	}
-	if len(p.forms) != 1 || len(p.forms[0].Questions[0].Choices) != 3 {
+	if len(p.forms) != 1 || len(p.forms[0].Questions[0].Choices) != 3 || p.forms[0].Questions[0].Choices[2].Label != "Yes, and delete the data"+kept || !strings.Contains(e.log.String(), "deleting "+e.dir+kept) {
 		t.Errorf("the question: %+v", p.forms)
 	}
 	if err := e.installer(func(o *Options) { o.Yes = true }).Uninstall(ctx, false); err == nil || !strings.Contains(err.Error(), "holds no install") {
@@ -883,10 +892,9 @@ func TestUninstallDataDeletesInOrder(t *testing.T) {
 		"the readers":       {"ps --all --filter label=com.docker.compose.project=", false, "engine gone"},
 		"down":              {" down --remove-orphans", false, "engine gone"},
 		"the networks":      {"network ls --quiet", false, "engine gone"},
-		"the volumes":       {" down --remove-orphans --volumes", true, "engine gone"},
+		"a volume":          {"volume rm v_postgres", true, "engine gone"},
 		"an anonymous one":  {"volume rm " + anon, true, "engine gone"},
-		"the volumes' list": {"volume ls --format {{.Name}}", true, "engine gone"},
-		"a volume in use":   {"in use", true, "the volume v_postgres is still there"},
+		"the volumes' list": {"volume ls --format", true, "engine gone"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -910,14 +918,6 @@ func TestUninstallDataDeletesInOrder(t *testing.T) {
 				case strings.HasSuffix(a, " down --remove-orphans"):
 					containers = false
 					return nil, true, nil
-				case strings.HasSuffix(a, " down --remove-orphans --volumes"):
-					containers = false
-					if c.fails == "in use" && !failed {
-						failed = true // Compose says so, and exits 0
-						return nil, true, nil
-					}
-					drop("v_postgres")
-					return nil, true, nil
 				case strings.HasPrefix(a, "volume rm "):
 					v := strings.TrimPrefix(a, "volume rm ")
 					if !slices.Contains(volumes, v) {
@@ -925,7 +925,7 @@ func TestUninstallDataDeletesInOrder(t *testing.T) {
 					}
 					drop(v)
 					return nil, true, nil
-				case a == "volume ls --format {{.Name}}":
+				case strings.HasPrefix(a, "volume ls --format "):
 					return []byte(strings.Join(volumes, "\n") + "\n"), true, nil
 				}
 				return nil, false, nil
@@ -946,6 +946,192 @@ func TestUninstallDataDeletesInOrder(t *testing.T) {
 			}
 			if err != nil || !slices.Equal(volumes, []string{"site"}) || fileExists(e.dir) {
 				t.Errorf("%v, volumes %v, the directory there: %v", err, volumes, fileExists(e.dir))
+			}
+		})
+	}
+}
+
+// A dry run lists the anonymous volumes too, those an uninstall cut off recorded with them, and
+// writes nothing.
+func TestUninstallDryRunListsTheAnonymousVolumes(t *testing.T) {
+	t.Parallel()
+	held, cut := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	for name, recorded := range map[string]string{"none recorded": "", "one recorded": cut + "\n"} {
+		e := installed(t)
+		e.docker.model = `{"name": "notes", "volumes": {"postgres": {"name": "v_postgres"}}}`
+		file := filepath.Join(e.dir, anonymousFile)
+		want := "(v_postgres, and the anonymous " + held + ")"
+		if recorded != "" {
+			if err := os.WriteFile(file, []byte(recorded), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			want = "(v_postgres, and the anonymous " + held + ", " + cut + ")"
+		}
+		e.docker.answer = func(a string) ([]byte, bool, error) {
+			switch {
+			case strings.HasPrefix(a, "ps --all --quiet --no-trunc --filter label=com.docker.compose.project="):
+				return []byte("c1\n"), true, nil
+			case strings.HasPrefix(a, "inspect --type container --format {{range .Mounts}}"):
+				return []byte("v_postgres " + held + " \n"), true, nil
+			case strings.HasPrefix(a, "volume ls --format "):
+				return []byte("v_postgres\n"), true, nil
+			}
+			return nil, false, nil
+		}
+		if err := e.installer(func(o *Options) { o.DryRun = true }).Uninstall(context.Background(), true); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := os.ReadFile(file)
+		if !strings.Contains(e.log.String(), want) || string(raw) != recorded || fileExists(file) != (recorded != "") || len(e.docker.ran("volume rm")) != 0 {
+			t.Errorf("%s: record %q\n%s", name, raw, e.log)
+		}
+	}
+}
+
+// Compose sees the services of the active profiles alone, so its down leaves the volumes and networks
+// of a profile turned off since, or of an earlier release: uninstall removes those labelled with the
+// install's project, with --data alone the volumes. Never one the compose files say is external, its
+// service off or none, though the project's label is on it (an earlier release made it); nor
+// another project's, though the compose file names it as the stack's; each that stays is said. What
+// the files leave unknown keeps every one Compose does not name. No render turns every profile on.
+func TestUninstallRemovesWhatADroppedProfileLeft(t *testing.T) {
+	t.Parallel()
+	const (
+		vols = "abroad= archive=p other_v=other p_db=p p_relay=p p_stowage-update-db=p site=p taken=other"
+		nets = "bridge p_default p_old p_out"
+		file = `
+services:
+  db: { image: x, volumes: [db:/db, taken:/t] }
+  relay: { image: x, profiles: [relay], volumes: [relay:/r] }
+volumes:
+  db: {}
+  relay: {}
+  taken: { name: taken }
+  shared: { name: "${SITE:-site}", external: true }
+  archive: { external: true }
+networks:
+  out: { name: "${COMPOSE_PROJECT_NAME}_out", external: true }
+`
+	)
+	for name, c := range map[string]struct {
+		data, dry bool
+		front     string // the front's overlay, when another
+		fails     string // the call that fails, once
+		out       string // printed at the end; "" for a run that deletes no data
+		err       string // what the run that fails says
+		log       []string
+		volumes   string // left at the end
+		networks  string
+	}{
+		"kept": {volumes: "abroad archive other_v p_db p_relay p_stowage-update-db site taken", networks: "bridge p_out"},
+		"--data": {data: true, volumes: "abroad archive other_v site taken", networks: "bridge p_out",
+			out: "its data deleted\n",
+			log: []string{"deleting the volume p_db\n", "deleting the volume p_stowage-update-db\n", "deleting the volume p_relay, the stack's, which no service it runs now names", "note: the volume archive stays (`docker volume rm archive` deletes it): the compose files say it is not the stack's (external)", "note: the volume site stays", "note: the volume taken stays (`docker volume rm taken` deletes it): it is the Compose project other's"}},
+		"--dry-run": {dry: true, volumes: "abroad archive other_v p_db p_relay p_stowage-update-db site taken", networks: nets},
+		"--dry-run --data": {data: true, dry: true, volumes: "abroad archive other_v p_db p_relay p_stowage-update-db site taken", networks: nets,
+			log: []string{"and delete its volumes (p_db, p_relay, p_stowage-update-db) and ", "note: the volume site stays"}},
+		"in use": {data: true, fails: "volume rm p_relay", volumes: "abroad archive other_v site taken", networks: "bridge p_out",
+			err: "not all its data deleted (uninstall --data again finishes): the volume p_relay (`docker ps --all --filter volume=p_relay` lists the containers using it): engine gone"},
+		"not listed": {data: true, fails: "volume ls --format", err: "listing the volumes: engine gone", volumes: "abroad archive other_v site taken", networks: "bridge p_out"},
+		"a network that stays": {data: true, fails: "network rm p_old", log: []string{"warning: the network p_old stays (`docker network rm p_old` removes it): engine gone"},
+			volumes: "abroad archive other_v site taken", networks: "bridge p_old p_out"},
+		"external in the front's file": {data: true, front: "volumes: { relay: { name: p_relay, external: \"yes\" } }\n", volumes: "abroad archive other_v p_relay site taken", networks: "bridge p_out"},
+		"external's old form":          {data: true, front: "volumes: { old: { external: { name: p_relay } } }\n", volumes: "abroad archive other_v p_relay site taken", networks: "bridge p_out"},
+		"external: false":              {data: true, front: "volumes: { relay: { name: p_relay, external: false } }\n", volumes: "abroad archive other_v site taken", networks: "bridge p_out"},
+		"a name not known": {data: true, front: "volumes: { x: { name: \"${NOWHERE:?}\", external: true } }\nnetworks: { y: { name: \"${NOWHERE}\", external: true } }\n", volumes: "abroad archive other_v p_relay site taken", networks: "bridge p_old p_out",
+			out: "is uninstalled, its data deleted but for 1 volume that may not be its own\nkept: p_relay: `docker volume rm p_relay` deletes it\n",
+			log: []string{"note: the volume p_relay stays (`docker volume rm p_relay` deletes it): it may be one the compose files say is not the stack's: the name of volumes.x is not known (${NOWHERE:?})", "warning: the network p_old stays (`docker network rm p_old` removes it): it may be one"}},
+		"a file included": {data: true, front: "include: [other.yaml]\n", volumes: "abroad archive other_v p_relay site taken", networks: "bridge p_old p_out", out: "\nkept: p_relay: `docker volume rm p_relay` deletes it\n", log: []string{"includes other files"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := installed(t)
+			project := get(e.readEnv(), "COMPOSE_PROJECT_NAME")
+			for f, text := range map[string]string{"compose.yaml": strings.ReplaceAll(file, "${COMPOSE_PROJECT_NAME}", "p"), FrontCompose: cmp.Or(c.front, "services: {}\n")} {
+				if err := os.WriteFile(filepath.Join(e.dir, f), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			volumes := map[string]string{} // its project's label
+			for _, v := range strings.Fields(vols) {
+				n, owner, _ := strings.Cut(v, "=")
+				if owner == "p" {
+					owner = project
+				}
+				volumes[n] = owner
+			}
+			networks := map[string]bool{}
+			for _, n := range strings.Fields(nets) {
+				networks[n] = true
+			}
+			failed, down := false, false
+			e.docker.answer = func(a string) ([]byte, bool, error) {
+				if c.fails != "" && !failed && strings.HasPrefix(a, c.fails) {
+					failed = true
+					return nil, true, errors.New("engine gone")
+				}
+				switch {
+				case strings.Contains(a, " --profile "):
+					t.Errorf("a render of a profile that is off: %s", a)
+				case strings.HasSuffix(a, " config --format json"):
+					return []byte(`{"name": "p", "volumes": {"db": {"name": "p_db"}, "taken": {"name": "taken"}}, "networks": {"default": {"name": "p_default"}}}`), true, nil
+				case strings.HasSuffix(a, " down --remove-orphans"):
+					down = true
+					delete(networks, "p_default")
+					return nil, true, nil
+				case strings.HasPrefix(a, "network ls --quiet --filter label=com.docker.compose.project="+project):
+					var out string
+					for _, n := range sortedKeys(networks) {
+						if n != "bridge" {
+							out += n + "\n"
+						}
+					}
+					return []byte(out), true, nil
+				case strings.HasPrefix(a, "network inspect ") && strings.Contains(a, ".Containers"):
+					_, ids, _ := strings.Cut(a, "{{end}} ")
+					return []byte(strings.ReplaceAll(ids, " ", "\n") + "\n"), true, nil
+				case strings.HasPrefix(a, "network rm "):
+					delete(networks, strings.TrimPrefix(a, "network rm "))
+					return nil, true, nil
+				case a == `volume ls --format {{.Name}} {{.Label "com.docker.compose.project"}}`:
+					var out string
+					for _, v := range sortedKeys(volumes) {
+						out += v + " " + volumes[v] + "\n"
+					}
+					return []byte(out), true, nil
+				case strings.HasPrefix(a, "volume rm "):
+					if !down {
+						t.Errorf("%s before the stack is down", a)
+					}
+					delete(volumes, strings.TrimPrefix(a, "volume rm "))
+					return nil, true, nil
+				}
+				return nil, false, nil
+			}
+			run := func() error {
+				return e.installer(func(o *Options) { o.Yes, o.DryRun = true, c.dry }).Uninstall(context.Background(), c.data)
+			}
+			err := run()
+			if c.err != "" {
+				if err == nil || !strings.Contains(err.Error(), c.err) || !fileExists(filepath.Join(e.dir, envName)) {
+					t.Fatalf("%v, .env there: %v", err, fileExists(filepath.Join(e.dir, envName)))
+				}
+				err = run()
+			}
+			v, n := strings.Join(sortedKeys(volumes), " "), strings.Join(sortedKeys(networks), " ")
+			if err != nil || v != c.volumes || n != c.networks {
+				t.Errorf("%v, volumes %s, networks %s\n%s", err, v, n, e.log)
+			}
+			for _, want := range c.log {
+				if !strings.Contains(e.log.String(), want) {
+					t.Errorf("no %q in\n%s", want, e.log)
+				}
+			}
+			if out := e.out.String(); !strings.HasSuffix(out, c.out) {
+				t.Errorf("printed %q", out)
+			}
+			if fileExists(e.dir) != (c.dry || !c.data) {
+				t.Errorf("the directory there: %v", fileExists(e.dir))
 			}
 		})
 	}

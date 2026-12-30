@@ -427,13 +427,13 @@ type madeErr struct{ error }
 
 func (e madeErr) Unwrap() error { return e.error }
 
-// startsJob reports a request that starts a job: a backup, a verify, a restore.
+// startsJob reports a request that starts a job: a backup, a verify, a removal, a restore.
 func startsJob(r *http.Request) bool {
 	if r.Method != http.MethodPost {
 		return false
 	}
 	switch r.URL.Path {
-	case "/v1/backup", "/v1/backup/verify", "/v1/restore", "/v1/restore/input":
+	case "/v1/backup", "/v1/backup/verify", "/v1/backup/remove", "/v1/restore", "/v1/restore/input":
 		return true
 	}
 	return false
@@ -526,7 +526,7 @@ func dockerHostCommands(in *Installer, prepare func() error, dirFlag func(*cobra
 	}
 	var out []*cobra.Command
 	if providers.RunsBackups(in.R.Spec) {
-		b := backupCommand(c, name, stdout, stderr)
+		b := backupCommand(c, name, stdout, stderr, terminal)
 		for _, cmd := range b.Commands() {
 			dirFlag(cmd)
 			ended(cmd)

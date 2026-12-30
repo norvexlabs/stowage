@@ -52,7 +52,11 @@ func readerKilled(err error) bool {
 // removeReaders removes the readers of the Compose project, running or not: every one, or with
 // ended those past their time alone. One gone meanwhile is removed.
 func (in *Installer) removeReaders(ctx context.Context, project string, ended bool) error {
-	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"ps", "--all", "--filter", "label=com.docker.compose.project=" + project, "--filter", "label=" + ReaderLabel,
+	own, err := projectFilter(project)
+	if err != nil {
+		return err
+	}
+	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"ps", "--all", "--filter", own, "--filter", "label=" + ReaderLabel,
 		"--format", `{{.ID}} {{.Label "` + ReaderLabel + `"}}`}})
 	if err != nil {
 		return fmt.Errorf("listing the containers reading the stack: %w", err)
@@ -76,7 +80,7 @@ func (in *Installer) removeReaders(ctx context.Context, project string, ended bo
 // sweepReaders removes what killed readers left: their containers past their time, and their
 // compose files. What cannot be removed is a warning: the next run tries again.
 func (in *Installer) sweepReaders(ctx context.Context, env *EnvFile) {
-	project, _ := env.Get("COMPOSE_PROJECT_NAME")
+	project, _ := env.Get(projectVar)
 	if err := in.removeReaders(ctx, project, true); err != nil {
 		in.O.logf("warning: what a run cut off may have left stays: %v", err)
 	}
@@ -103,7 +107,7 @@ const downTries = 3
 // both: an error when must, the names of the networks what follows needs gone, lists it, else a warning. One that stays with no container (an earlier release's) changes nothing.
 // args never delete a volume (--volumes): that is its caller's, once down returned nil.
 func (in *Installer) down(ctx context.Context, environ, must []string, args ...string) error {
-	project := environLookup(environ)("COMPOSE_PROJECT_NAME")
+	project := environLookup(environ)(projectVar)
 	for try := 1; ; try++ {
 		if err := in.removeReaders(ctx, project, false); err != nil {
 			return err
@@ -177,7 +181,7 @@ func (in *Installer) onNetworks(ctx context.Context, c Cmd) ([]byte, error) {
 		return out, err
 	}
 	in.O.logf("a network of the stack was in use as it was made again: removing the containers reading the stack, then once more")
-	if rerr := in.removeReaders(ctx, environLookup(c.Env)("COMPOSE_PROJECT_NAME"), false); rerr != nil {
+	if rerr := in.removeReaders(ctx, environLookup(c.Env)(projectVar), false); rerr != nil {
 		return out, errors.Join(err, rerr)
 	}
 	out, _, err = run()
@@ -191,7 +195,11 @@ func (n networkLeft) String() string { return n.name + " is held by " + n.by }
 
 // networksLeft lists the networks of the Compose project that are still there.
 func (in *Installer) networksLeft(ctx context.Context, project string) ([]networkLeft, error) {
-	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"network", "ls", "--quiet", "--filter", "label=com.docker.compose.project=" + project}})
+	own, err := projectFilter(project)
+	if err != nil {
+		return nil, err
+	}
+	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"network", "ls", "--quiet", "--filter", own}})
 	if err != nil {
 		return nil, fmt.Errorf("the stack is stopped, but listing its networks: %w", err)
 	}

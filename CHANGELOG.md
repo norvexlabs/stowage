@@ -14,8 +14,24 @@ follow [SemVer](https://semver.org/).
   the command that does. On Docker, `restore` no longer needs a declared backup. A
   dump whose file differs from its record is refused, `--unrecorded` or not.
 
+- `<short>-stow backup remove OBJECT` deletes one backup, kept on the host or in the destination, with its
+  volume archives, its seal and its recorded digests (Docker and VM). Unless another one this install recorded
+  restores onto the running release, it needs `--last`;
+  `--dry-run` shows what would go. `describe` names it (`backup-remove`).
+- `hooks.provision.network` names the compose network the provision hook runs on (`default` without it).
+
 ### Changed
 
+- An install whose `.env` does not name its Compose project (`COMPOSE_PROJECT_NAME` missing, empty, or set
+  twice to different names) is refused by every verb that reads it, `status` included, with the line to put
+  back.
+- The domain of an L4 route with `tls` names the front on the stack's network, on the route's port, so a
+  service dialing it no longer leaves by the host's public address. An `allow_input` then judges that
+  service's own address on the stack's network: add the network to a list that must let it in. Lint refuses
+  a service alias that would clash with the domain.
+- `k8s upgrade --set` and `--answers` replace a recorded input, as a Docker or VM re-run does; an
+  input whose default names it follows, and an advanced one given empty goes back to its default.
+- `upgrade --version` checks a version's unsigned revisions several at a time.
 - The dump an upgrade takes of the database is encrypted to the backup recipients when the install has
   some; without, it stays plain and the upgrade warns. Recipients that do not read stop the upgrade before
   anything changes.
@@ -38,6 +54,9 @@ follow [SemVer](https://semver.org/).
 
 ### Fixed
 
+- `uninstall --data` also deletes the volumes and networks of a compose profile turned off since, never
+  one declared `external` or another project's, and says when backups kept on the host go with it. A volume it
+  cannot tell is the stack's stays, named with the command that deletes it; `--dry-run` lists every one.
 - `schema` and a lifecycle run at once no longer share one container, where each could end the other's check.
 - Two changes of one nftables set at once under `flush_conntrack` each end, and count, their own elements'
   flows.
@@ -55,6 +74,8 @@ follow [SemVer](https://semver.org/).
   names one too, instead of leaving the network behind.
 - `uninstall --data` deletes the volumes only once the stack's networks are gone, and names a volume still in
   use instead of leaving it behind.
+- `secrets export` carries the recorded value of an input whose default the release has reworded, instead of
+  leaving it out.
 - `secrets export` fails when another run cuts it, instead of leaving out the front's CA.
 - A run through `sudo` no longer leaves a lock file the install's own user cannot open.
 - A VM's upgrade check leaves a release published by another build of the same Stowage version to the boot,

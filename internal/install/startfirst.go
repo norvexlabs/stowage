@@ -76,7 +76,7 @@ func (in *Installer) startFirst(ctx context.Context, environ []string, m *compos
 	// Before the first `up`: Compose stops the containers on a network it makes again, then fails,
 	// the stack stopped, on a reader still there.
 	if in.networksChanged(run, sortedKeys(run.networks)) != "" {
-		if err := in.removeReaders(ctx, environLookup(environ)("COMPOSE_PROJECT_NAME"), false); err != nil {
+		if err := in.removeReaders(ctx, environLookup(environ)(projectVar), false); err != nil {
 			return err
 		}
 	}
@@ -651,6 +651,9 @@ func (e *engineRead) imageID(ctx context.Context, ref string) (string, error) {
 func (e *engineRead) list(ctx context.Context) error {
 	if e.listed {
 		return nil
+	}
+	if e.m.Name == "" {
+		return errNoProject // an empty name would match a container without the label
 	}
 	format := `{{.ID}}|{{if and (.Label "` + hashLabel + `") (eq (.Label "com.docker.compose.project") ` + strconv.Quote(e.m.Name) + `)}}{{.Label "com.docker.compose.service"}}{{end}}`
 	out, err := e.in.O.Docker.Run(ctx, Cmd{Args: []string{"ps", "--all", "--no-trunc", "--format", format}})

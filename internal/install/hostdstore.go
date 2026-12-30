@@ -245,7 +245,58 @@ func (s rcloneStore) prune(ctx context.Context, profile string) error {
 	}
 	// Orphan archives and seals go whatever the retention and the volumes now listed: a failed backup whose
 	// cleanup failed left them, or retention took a dump an earlier release archived volumes with.
-	return s.h.pruneParts(ctx, s.in, s.conf, s.dest, profile)
+	return s.pruneParts(ctx, profile)
+}
+
+// entries lists the profile's backups' last objects and parts in the destination, each timed as the
+// destination says it was written.
+func (s rcloneStore) entries(ctx context.Context, profile string) ([]storeEntry, error) {
+	name := s.h.R.Spec.Name
+	out, err := s.h.rclone(ctx, s.in, s.conf, nil, "lsjson", "--files-only", "--no-mimetype", "--max-depth", "1", "--include", ownBackups(name, profile), "--include", ownParts(name, profile), s.dest)
+	if err != nil {
+		return nil, err
+	}
+	var found []struct {
+		Name    string
+		Size    int64
+		ModTime time.Time
+	}
+	if err := json.Unmarshal(out, &found); err != nil {
+		return nil, fmt.Errorf("the destination's list: %w", err)
+	}
+	var list []storeEntry
+	for _, f := range found {
+		list = append(list, storeEntry{f.Name, f.Size, f.ModTime})
+	}
+	return list, nil
+}
+
+// pruneParts deletes the profile's archives and seals whose dump is gone: retention goes by the
+// dump's age, as an archive, uploaded before its dump, is older than it. One younger than
+// a backup's limit may be a backup's still running (another install's, in a shared
+// destination): it stays.
+func (s rcloneStore) pruneParts(ctx context.Context, profile string) error {
+	found, err := s.entries(ctx, profile)
+	if err != nil {
+		return err
+	}
+	var dumps []string
+	for _, f := range found {
+		if base, ok := backupBase(f.name); ok {
+			dumps = append(dumps, base+".")
+		}
+	}
+	var errs []error
+	for _, f := range found {
+		if !isPart(f.name) || time.Since(f.at) < 2*backupTimeout ||
+			slices.ContainsFunc(dumps, func(d string) bool { return strings.HasPrefix(f.name, d) }) {
+			continue
+		}
+		if _, err := s.h.rclone(ctx, s.in, s.conf, nil, "deletefile", s.shown(f.name)); err != nil && !rcloneNotFound(err) {
+			errs = append(errs, fmt.Errorf("%s: %w", f.name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // localStore is a directory of the install's on the host: dir holds the objects, 0600 in a 0700
@@ -423,16 +474,16 @@ func openRegular(path string) (*os.File, error) {
 	return f, nil
 }
 
-// localEntry is one of the project's objects in a local store.
-type localEntry struct {
+// storeEntry is one of the project's objects in a store.
+type storeEntry struct {
 	name string
 	size int64
-	at   time.Time // the backup's time, as its name gives it
+	at   time.Time // on the host, the backup's time, as its name gives it; in a destination, when it was written
 }
 
 // entries lists the project's objects in the directory (none when it does not exist): the
 // backups' last objects (last), and their parts (isPart).
-func (s localStore) entries() (last, parts []localEntry, err error) {
+func (s localStore) entries() (last, parts []storeEntry, err error) {
 	des, err := os.ReadDir(s.dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, nil
@@ -453,7 +504,7 @@ func (s localStore) entries() (last, parts []localEntry, err error) {
 		if !ok {
 			continue
 		}
-		e := localEntry{n, fi.Size(), at}
+		e := storeEntry{n, fi.Size(), at}
 		switch {
 		case matchesOwnBackup(s.name, n):
 			last = append(last, e)
@@ -509,7 +560,7 @@ func (s localStore) prune(_ context.Context, profile string) error {
 			errs = append(errs, err)
 		}
 	}
-	var mine []localEntry
+	var mine []storeEntry
 	for _, e := range last {
 		if backupProfile(s.name, e.name) == profile {
 			mine = append(mine, e)
@@ -573,7 +624,7 @@ func sweepPartial(dir string) {
 // localObjects is the objects of the backup obj in s, as an archive of it carries them: its seal,
 // the volumes' archives (those of the release's volumes in their order, then any other the store
 // holds, by name), then obj itself, so an archive cut short never ends on a whole backup.
-func (s localStore) localObjects(obj string, pg *providers.AgeRclone) ([]localEntry, error) {
+func (s localStore) localObjects(obj string, pg *providers.AgeRclone) ([]storeEntry, error) {
 	base, ok := backupBase(obj)
 	if !ok {
 		return nil, fmt.Errorf("%s is no backup's last object", obj)
@@ -582,7 +633,7 @@ func (s localStore) localObjects(obj string, pg *providers.AgeRclone) ([]localEn
 	if err != nil {
 		return nil, err
 	}
-	var mine []localEntry
+	var mine []storeEntry
 	for _, a := range parts {
 		if strings.HasPrefix(a.name, base+".") {
 			mine = append(mine, a)
@@ -610,7 +661,7 @@ func (s localStore) localObjects(obj string, pg *providers.AgeRclone) ([]localEn
 		return nil, err
 	}
 	at, _ := backupTime(s.name, obj)
-	return append(mine, localEntry{obj, size, at}), nil
+	return append(mine, storeEntry{obj, size, at}), nil
 }
 
 // writeArchive writes the backup obj of s to w as one tar (ustar where the names fit): its

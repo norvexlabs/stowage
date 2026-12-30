@@ -465,6 +465,61 @@ const NoALPNMark = "stowage-no-alpn"
 // reached by the front.
 func (r L4Route) Terminated() bool { return r.TLS != nil }
 
+// FrontL4Port is the port the front's container listens on for the L4 route of index i among the
+// spec's, when it terminates its TLS: a range of its own, apart from 80, 443 and the loopback
+// routes', whatever host port publishes it.
+func FrontL4Port(i int) int { return 20000 + i }
+
+// FrontL4Inside reports whether the front listens in its container, in a TLS mode, on the port the
+// clients of the L4 route i of l4 dial, beside the route's own (FrontL4Port): not on one it holds
+// there already (80, 443, the public HTTPS port its sites answer on, another route's own).
+func FrontL4Inside(l4 []L4Route, i int, public string) bool {
+	p := l4[i].Port
+	if p == 80 || p == 443 || strconv.Itoa(p) == public {
+		return false
+	}
+	for j, r := range l4 {
+		if r.Terminated() && p == FrontL4Port(j) {
+			return false
+		}
+	}
+	return true
+}
+
+// FrontNames are the domains that name the front on the stack's network in a TLS mode, sorted, each
+// once, get giving an input's value and public the HTTPS port clients reach: its routes', and those
+// of the L4 routes it terminates TLS on that it answers at the ports their clients dial
+// (FrontL4Inside). An L4 domain with a port it does not answer inside is left to the name's own
+// address, which has it: a route's the front cannot listen on, or one passed through to its
+// service, whose clients are given the domain as its address.
+func FrontNames(f Front, l4 []L4Route, public string, get func(string) string) []string {
+	var names []string
+	for _, r := range f.Routes {
+		if d := get(r.DomainInput); d != "" && !slices.Contains(names, d) {
+			names = append(names, d)
+		}
+	}
+	elsewhere := map[string]bool{}
+	for i, r := range l4 {
+		switch {
+		case !r.Terminated():
+			elsewhere[get(r.AddressInput)] = true
+		case !FrontL4Inside(l4, i, public):
+			elsewhere[get(r.TLS.DomainInput)] = true
+		}
+	}
+	for _, r := range l4 {
+		if !r.Terminated() {
+			continue
+		}
+		if d := get(r.TLS.DomainInput); d != "" && !elsewhere[d] && !slices.Contains(names, d) {
+			names = append(names, d)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
 // RouteDomain is a route served on a domain and the input holding it.
 type RouteDomain struct{ Route, Input string }
 

@@ -123,6 +123,28 @@ func TestADollarInTheHooksCmdStaysLiteral(t *testing.T) {
 	}
 }
 
+// The hook joins the network it names, and the default one, unsaid as Compose gives it, without.
+func TestTheHookJoinsItsNetwork(t *testing.T) {
+	t.Parallel()
+	for network, want := range map[string][]string{"": nil, "data": {"data"}} {
+		out, err := provisionCompose(&providers.ProvisionHook{Image: "api", Cmd: []string{"true"}, Network: network}, "", nil, nil, nil, spec.FileVar)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Services map[string]struct {
+				Networks []string `yaml:"networks"`
+			} `yaml:"services"`
+		}
+		if err := yaml.Unmarshal(out, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if got := doc.Services[ProvisionService].Networks; !slices.Equal(got, want) || (want == nil) == strings.Contains(string(out), "networks") {
+			t.Errorf("network %q: %q\n%s", network, got, out)
+		}
+	}
+}
+
 // On the VM, a service Stowage runs on demand reaches the L4 routes' services, on the host's
 // network, by name at the host's gateway; on Docker they are on the stack's network.
 func TestOnDemandServicesReachTheVMsL4ServicesByName(t *testing.T) {

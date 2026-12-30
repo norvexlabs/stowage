@@ -152,7 +152,7 @@ func startThree(t *testing.T, e *stackEngine) (string, error) {
 	first := *e
 	first.ids, first.rows, first.removed, first.noImage = map[string][]string{}, map[string]string{}, nil, ""
 	in.O.Docker = &first
-	if err := in.startFirst(context.Background(), nil, &m, nil); err != nil {
+	if err := in.startFirst(context.Background(), []string{"COMPOSE_PROJECT_NAME=p"}, &m, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := in.recordNetworks(); err != nil {
@@ -162,7 +162,7 @@ func startThree(t *testing.T, e *stackEngine) (string, error) {
 		t.Fatal(err)
 	}
 	in.O.Docker = e
-	err := in.startFirst(context.Background(), nil, &m, nil)
+	err := in.startFirst(context.Background(), []string{"COMPOSE_PROJECT_NAME=p"}, &m, nil)
 	return log.String(), err
 }
 

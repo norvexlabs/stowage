@@ -17,7 +17,8 @@
 # database → an install of 0.9.0, which the last release's stowage (built from its tag by that
 # tree's own recipe, prev_stowage) shipped before 1.0.0, upgrades to 1.0.1 with this one's, and a rollback goes back to it with its own
 # installer → 1.0.2 adds a front terminating the L4 route's TLS alone (no HTTP route, no portal),
-# installed with --tls internal (no ALPN protocol selected), then re-run with --tls byo, its CA
+# installed with --tls internal (no ALPN protocol selected; its domain names the front on the
+# stack's network, on the route's port), then re-run with --tls byo, its CA
 # published into a volume, then with --tls acme against an ACME server (Pebble, its DNS stub
 # answering for the domain): the certificate issued and renewed for the L4 route alone (a site
 # answering 404, its challenge on the front's HTTP port) → 1.0.3 adds an HTTP route on that
@@ -244,6 +245,14 @@ for _ in $(seq 30); do published_ca >"$WORK/internal-ca.crt" 2>/dev/null && brea
 alpn=$(timeout 10 openssl s_client -connect "127.0.0.1:$PORT" -servername lookup.test -CAfile "$WORK/internal-ca.crt" -alpn h2,http/1.1 </dev/null 2>&1) || true
 grep -q '^No ALPN negotiated' <<<"$alpn" && grep -q 'Verify return code: 0 (ok)' <<<"$alpn" ||
 	{ echo "$alpn" >&2; fail "the front's handshake on the L4 route failed, or selected an ALPN protocol for a route declaring none"; }
+# On the stack's network the domain names the front, which serves the route there on the port a
+# client dials: the server resolves it to the front's own address, where that port answers.
+front_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' \
+	"$(docker ps --quiet --filter "label=com.docker.compose.project=$(project)" --filter label=com.docker.compose.service=stowage-front)")
+[[ -n $front_ip ]] || fail "the front's address on the stack's network"
+docker exec "$(server)" nslookup lookup.test 2>&1 | drained -qF "$front_ip" || fail "lookup.test does not name the front ($front_ip) on the stack's network"
+[[ $(curl -sf --max-time 10 --cacert "$WORK/internal-ca.crt" --resolve "lookup.test:$PORT:$front_ip" "https://lookup.test:$PORT/") == secure ]] ||
+	{ stack_logs >&2; fail "the front does not serve the L4 route on its port $PORT on the stack's network"; }
 # byo: a CA of the test's own and its certificate for the domain.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=lookup-e2e-ca \
 	-keyout "$WORK/byo-ca.key" -out "$WORK/byo-ca.crt" 2>/dev/null || fail "a byo CA"

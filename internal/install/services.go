@@ -12,7 +12,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/norvexlabs/stowage/internal/lint"
 	"github.com/norvexlabs/stowage/internal/ui"
+	"go.yaml.in/yaml/v3"
 )
 
 // maxLogTail bounds `logs --tail`, as the VM's daemon does.
@@ -223,7 +225,11 @@ func (in *Installer) Uninstall(ctx context.Context, data bool) (err error) {
 		return err
 	}
 	dir := in.O.Dir
-	project, _ := env.Get("COMPOSE_PROJECT_NAME")
+	project, err := in.composeProject(env)
+	if err != nil {
+		return err
+	}
+	kept := keptBackups(name, dir)
 	what := fmt.Sprintf("uninstall %s %s from %s (Compose project %s)", name, version, dir, project)
 	// The gateway's record, read before anything goes: one that does not read refuses.
 	gwRec, gwErr := in.readGateway()
@@ -238,7 +244,31 @@ func (in *Installer) Uninstall(ctx context.Context, data bool) (err error) {
 		}
 		in.O.logf("a run would %s: %s", what, removes)
 		if data {
-			in.O.logf("and delete its volumes and %s%s", dir, heldBeside(dir))
+			environ := env.Environ(in.O.environ())
+			m, err := in.model(ctx, environ)
+			if err != nil {
+				return err
+			}
+			vols, err := in.stackVolumes(ctx, m, project, in.externals(environ))
+			if err != nil {
+				return err
+			}
+			found, err := in.foundAnonymous(ctx, project)
+			if err != nil {
+				return err
+			}
+			names := slices.Clone(vols.delete)
+			if len(found) > 0 {
+				found[0] = "the anonymous " + found[0]
+				if len(names) > 0 {
+					found[0] = "and " + found[0]
+				}
+				names = append(names, found...)
+			}
+			in.O.logf("and delete its volumes%s and %s%s", listed(names), dir, heldBeside(dir)+kept)
+			for _, k := range vols.keep {
+				in.O.logf("note: %s", k)
+			}
 		} else {
 			in.O.logf("and keep its volumes and %s", dir)
 		}
@@ -249,9 +279,9 @@ func (in *Installer) Uninstall(ctx context.Context, data bool) (err error) {
 	case in.O.Prompt == nil:
 		return refuse("--yes (with --data to delete the data)", "uninstall asks first, and there is no terminal to answer: give --yes (with --data to delete the data)")
 	default:
-		choices := []Choice{{"no", "No"}, {"keep", "Yes, and keep the data"}, {"delete", "Yes, and delete the data"}}
+		choices := []Choice{{"no", "No"}, {"keep", "Yes, and keep the data"}, {"delete", "Yes, and delete the data" + kept}}
 		if data {
-			choices = []Choice{{"no", "No"}, {"delete", "Yes, and delete the data"}}
+			choices = []Choice{{"no", "No"}, {"delete", "Yes, and delete the data" + kept}}
 		}
 		a, err := in.O.Prompt.Ask(ctx, Form{
 			Questions: []Question{{Title: strings.ToUpper(what[:1]) + what[1:] + "?", Key: "confirm", Choices: choices}},
@@ -303,6 +333,7 @@ func (in *Installer) Uninstall(ctx context.Context, data bool) (err error) {
 			must = append(must, cmp.Or(m.Networks[n].Name, project+"_"+n))
 		}
 	}
+	external := in.externals(environ)
 	var anonymous []string
 	if data {
 		if anonymous, err = in.anonymousVolumes(ctx, project); err != nil {
@@ -313,8 +344,10 @@ func (in *Installer) Uninstall(ctx context.Context, data bool) (err error) {
 	if err := in.down(ctx, environ, must); err != nil {
 		return err
 	}
+	in.leftNetworks(ctx, project, external)
+	var unjudged []string // the volumes that stay as they may not be the stack's
 	if data {
-		if err := in.deleteVolumes(ctx, environ, m, anonymous); err != nil {
+		if unjudged, err = in.deleteVolumes(ctx, m, project, external, anonymous); err != nil {
 			return fmt.Errorf("the stack is down, but not all its data deleted (uninstall --data again finishes): %w", err)
 		}
 	}
@@ -333,6 +366,9 @@ func (in *Installer) Uninstall(ctx context.Context, data bool) (err error) {
 	}
 	if data {
 		unlock()
+		if kept != "" {
+			in.O.logf("deleting %s%s", dir, kept)
+		}
 		if err := os.RemoveAll(dir); err != nil {
 			return fmt.Errorf("the stack is down and its volumes deleted, but %s: %w", dir, err)
 		}
@@ -340,7 +376,14 @@ func (in *Installer) Uninstall(ctx context.Context, data bool) (err error) {
 		if err := os.Remove(registryLoginFile(dir)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("the stack is down and its data deleted, but its login %s: %w", registryLoginFile(dir), err)
 		}
-		fmt.Fprintf(in.O.Out, "%s in %s is uninstalled, its data deleted\n", name, dir)
+		if len(unjudged) == 0 {
+			fmt.Fprintf(in.O.Out, "%s in %s is uninstalled, its data deleted\n", name, dir)
+			return nil
+		}
+		fmt.Fprintf(in.O.Out, "%s in %s is uninstalled, its data deleted but for %d volume%s that may not be its own\n", name, dir, len(unjudged), map[bool]string{true: "s"}[len(unjudged) > 1])
+		for _, v := range unjudged {
+			fmt.Fprintf(in.O.Out, "kept: %s: `docker volume rm %s` deletes it\n", v, v)
+		}
 		return nil
 	}
 	fmt.Fprintf(in.O.Out, "%s in %s is uninstalled\nkept: its volumes and %s (its secrets): `%s --dir %s` installs it again on them, `%s uninstall --data --dir %s` deletes them\n",
@@ -354,16 +397,19 @@ const anonymousFile = ".stowage-uninstall-volumes"
 
 var anonymousVolume = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// anonymousVolumes are the anonymous volumes (an image's VOLUME) the containers of the Compose
-// project mount, with those an uninstall cut off recorded (anonymousFile), where they are recorded
-// before the containers go.
-func (in *Installer) anonymousVolumes(ctx context.Context, project string) ([]string, error) {
+// foundAnonymous are the anonymous volumes (an image's VOLUME) the containers of the Compose
+// project mount, with those an uninstall cut off recorded (anonymousFile), sorted.
+func (in *Installer) foundAnonymous(ctx context.Context, project string) ([]string, error) {
 	raw, err := os.ReadFile(in.path(anonymousFile))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		in.O.logf("warning: the volumes an uninstall cut off recorded do not read: %v", err)
 	}
 	found := strings.Fields(string(raw))
-	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"ps", "--all", "--quiet", "--no-trunc", "--filter", "label=com.docker.compose.project=" + project}})
+	own, err := projectFilter(project)
+	if err != nil {
+		return nil, err
+	}
+	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"ps", "--all", "--quiet", "--no-trunc", "--filter", own}})
 	if err != nil {
 		return nil, fmt.Errorf("listing the stack's containers: %w", err)
 	}
@@ -372,8 +418,14 @@ func (in *Installer) anonymousVolumes(ctx context.Context, project string) ([]st
 	}
 	found = slices.DeleteFunc(append(found, strings.Fields(string(out))...), func(v string) bool { return !anonymousVolume.MatchString(v) })
 	slices.Sort(found)
-	if found = slices.Compact(found); len(found) == 0 {
-		return nil, nil
+	return slices.Compact(found), nil
+}
+
+// anonymousVolumes is foundAnonymous, recorded in anonymousFile before the containers go.
+func (in *Installer) anonymousVolumes(ctx context.Context, project string) ([]string, error) {
+	found, err := in.foundAnonymous(ctx, project)
+	if err != nil || len(found) == 0 {
+		return nil, err
 	}
 	// The record serves a run cut off alone: a full disk, which this run is to free, does not stop it.
 	if err := writePrivate(in.path(anonymousFile), []byte(strings.Join(found, "\n")+"\n")); err != nil {
@@ -382,29 +434,235 @@ func (in *Installer) anonymousVolumes(ctx context.Context, project string) ([]st
 	return found, nil
 }
 
-// deleteVolumes deletes the volumes of the stack m, down already: those its compose files name but
-// the external ones, as `docker compose down --volumes` does, and anonymous. Compose leaves a volume
-// a container still uses, and exits 0: one still there is an error naming it.
-func (in *Installer) deleteVolumes(ctx context.Context, environ []string, m *composeModel, anonymous []string) error {
-	if _, err := in.O.Docker.Run(ctx, Cmd{Args: append(in.composeBase(), "down", "--remove-orphans", "--volumes"), Env: environ, Stream: in.O.Log}); err != nil {
-		return err
+// externals are the engine's names of the volumes and networks the stack's compose files say are not
+// its own (external), whether or not a service names them: Compose renders those of the services it
+// runs alone. unsureVolumes and unsureNetworks say why others may be external too, one the files'
+// text does not name for certain: nothing is then removed on its label alone.
+type externals struct {
+	volumes, networks             []string
+	unsureVolumes, unsureNetworks []string
+}
+
+// externals reads the top-level volumes and networks of each compose file the stack runs with, their
+// values interpolated as Compose does from environ.
+func (in *Installer) externals(environ []string) externals {
+	var x externals
+	var docs []map[string]any
+	args := in.composeFiles(true)
+	for i, a := range args {
+		if a != "-f" {
+			continue
+		}
+		var doc map[string]any
+		raw, err := os.ReadFile(args[i+1])
+		if err == nil {
+			err = yaml.Unmarshal(raw, &doc)
+		}
+		switch _, include := doc["include"]; {
+		case err != nil:
+			err = fmt.Errorf("%s does not read: %w", args[i+1], err)
+		case include:
+			err = fmt.Errorf("%s includes other files", args[i+1])
+		}
+		if err != nil {
+			x.unsureVolumes, x.unsureNetworks = append(x.unsureVolumes, err.Error()), append(x.unsureNetworks, err.Error())
+			continue
+		}
+		docs = append(docs, doc)
 	}
+	x.volumes, x.unsureVolumes = externalNames(docs, "volumes", environ, x.unsureVolumes)
+	x.networks, x.unsureNetworks = externalNames(docs, "networks", environ, x.unsureNetworks)
+	return x
+}
+
+// externalNames are the engine's names of the external entries of section (volumes, networks) in
+// docs, compose files merged in order; unsure gains each entry whose text leaves it unknown.
+func externalNames(docs []map[string]any, section string, environ, unsure []string) ([]string, []string) {
+	get := environSet(environ)
+	external, names := map[string]bool{}, map[string][]string{}
+	for _, doc := range docs {
+		all, ok := doc[section].(map[string]any)
+		if !ok && doc[section] != nil {
+			unsure = append(unsure, section+" is no mapping")
+		}
+		for _, key := range sortedKeys(all) {
+			entry, ok := all[key].(map[string]any)
+			if !ok && all[key] != nil {
+				unsure = append(unsure, section+"."+key+" is no mapping")
+			}
+			name := func(v any) {
+				if v == nil {
+					return
+				}
+				s, ok := v.(string)
+				var err error
+				if ok {
+					s, err = lint.Expand(s, get)
+				}
+				if !ok || err != nil || s == "" {
+					unsure = append(unsure, fmt.Sprintf("the name of %s.%s is not known (%v)", section, key, v))
+					return
+				}
+				names[key] = append(names[key], s)
+			}
+			switch e := entry["external"].(type) {
+			case nil:
+			case bool:
+				external[key] = external[key] || e
+			case string:
+				// One that is not plainly false is taken as external: nothing of it is removed.
+				v, err := lint.Expand(e, get)
+				external[key] = external[key] || err != nil || !slices.Contains([]string{"false", "no", "off", "n", "0"}, strings.ToLower(v))
+			case map[string]any:
+				external[key] = true
+				name(e["name"])
+			default:
+				external[key] = true
+			}
+			name(entry["name"])
+		}
+	}
+	var out []string
+	for _, key := range sortedKeys(external) {
+		if external[key] {
+			if len(names[key]) == 0 {
+				names[key] = []string{key}
+			}
+			out = append(out, names[key]...)
+		}
+	}
+	return out, unsure
+}
+
+// leftNetworks removes the networks labelled with the Compose project that a down left with no
+// container on them: `docker compose down` removes those of the services it sees alone, so one of a
+// profile turned off since, or of an earlier release, stays. One it cannot remove is a warning
+// naming it: it holds no data, and nothing after needs it gone. One a container is on, down said.
+func (in *Installer) leftNetworks(ctx context.Context, project string, x externals) {
+	left, err := in.networksLeft(ctx, project)
+	if err != nil {
+		in.O.logf("warning: %v", err)
+		return
+	}
+	for _, n := range left {
+		if n.by != "" || slices.Contains(x.networks, n.name) {
+			continue
+		}
+		if len(x.unsureNetworks) > 0 {
+			in.O.logf("warning: the network %s stays (`docker network rm %s` removes it): it may be one the compose files say is not the stack's: %s", n.name, n.name, strings.Join(x.unsureNetworks, "; "))
+			continue
+		}
+		if _, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"network", "rm", n.name}}); err != nil {
+			in.O.logf("warning: the network %s stays (`docker network rm %s` removes it): %v", n.name, n.name, err)
+		}
+	}
+}
+
+// stackVolumes are the volumes `uninstall --data` deletes, sorted, and why each other one of the
+// stack's stays.
+type stackVolumes struct {
+	delete []string
+	unseen []string // of delete, those no service the stack runs names
+	keep   []string
+	// unjudged are the ones kept that may be the stack's: the compose files leave unknown which are not.
+	unjudged []string
+}
+
+// stackVolumes finds the volumes of the stack m, the Compose project's: those m names, those the
+// installer made (updateVolumeName), and those that carry the project's label, which Compose made for
+// it and sees no more (a profile turned off since, an earlier release's). Never an external one (x),
+// nor another Compose project's, whose label tells it though m names it.
+func (in *Installer) stackVolumes(ctx context.Context, m *composeModel, project string, x externals) (stackVolumes, error) {
+	var s stackVolumes
+	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"volume", "ls", "--format", `{{.Name}} {{.Label "com.docker.compose.project"}}`}})
+	if err != nil {
+		return s, fmt.Errorf("listing the volumes: %w", err)
+	}
+	named, external := map[string]bool{}, map[string]bool{}
+	for _, v := range x.volumes {
+		external[v] = true
+	}
+	for _, v := range m.Volumes {
+		if v.External {
+			external[v.Name] = true
+		} else {
+			named[v.Name] = true
+		}
+	}
+	for _, line := range slices.Sorted(strings.Lines(string(out))) {
+		v, owner, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if ownsLabel(project, owner) && strings.HasPrefix(v, updateVolumeName(m.Name, "")) {
+			named[v] = true // the installer's own, which the content file alone declares
+		}
+		stays := func(why string) {
+			s.keep = append(s.keep, fmt.Sprintf("the volume %s stays (`docker volume rm %s` deletes it): %s", v, v, why))
+		}
+		switch {
+		case v == "" || !named[v] && !ownsLabel(project, owner):
+		case external[v]:
+			stays("the compose files say it is not the stack's (external)")
+		case named[v] && owner != "" && !ownsLabel(project, owner):
+			stays("it is the Compose project " + owner + "'s")
+		case named[v]:
+			s.delete = append(s.delete, v)
+		case len(x.unsureVolumes) > 0:
+			s.unjudged = append(s.unjudged, v)
+			stays("it may be one the compose files say is not the stack's: " + strings.Join(x.unsureVolumes, "; "))
+		default:
+			s.delete, s.unseen = append(s.delete, v), append(s.unseen, v)
+		}
+	}
+	return s, nil
+}
+
+// listed is names in parentheses, after a space; empty without any.
+func listed(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(names, ", ") + ")"
+}
+
+// deleteVolumes deletes the volumes of the stack m, down already: anonymous, then its own
+// (stackVolumes), each by its name, saying which stay, and returns those that may be its own
+// (unjudged). One a container still uses is an error naming it.
+func (in *Installer) deleteVolumes(ctx context.Context, m *composeModel, project string, x externals, anonymous []string) ([]string, error) {
 	for _, v := range anonymous {
 		if _, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"volume", "rm", v}}); err != nil && !noSuchVolume(err) {
-			return fmt.Errorf("volume %s: %w", v, err)
+			return nil, fmt.Errorf("volume %s: %w", v, err)
 		}
 	}
-	out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"volume", "ls", "--format", "{{.Name}}"}})
+	vols, err := in.stackVolumes(ctx, m, project, x)
 	if err != nil {
-		return fmt.Errorf("listing the volumes: %w", err)
+		return nil, err
 	}
-	there := strings.Fields(string(out))
-	for _, k := range sortedKeys(m.Volumes) {
-		if v := m.Volumes[k]; !v.External && slices.Contains(there, v.Name) {
-			return fmt.Errorf("the volume %s is still there: a container uses it (`docker ps --all --filter volume=%s`): remove that container", v.Name, v.Name)
+	for _, k := range vols.keep {
+		in.O.logf("note: %s", k)
+	}
+	for _, v := range vols.delete {
+		what := "the volume " + v
+		if slices.Contains(vols.unseen, v) {
+			what += ", the stack's, which no service it runs now names"
+		}
+		in.O.logf("deleting %s", what)
+		if _, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"volume", "rm", v}}); err != nil && !noSuchVolume(err) {
+			return nil, fmt.Errorf("the volume %s (`docker ps --all --filter volume=%s` lists the containers using it): %w", v, v, err)
 		}
 	}
-	return nil
+	return vols.unjudged, nil
+}
+
+// keptBackups names, for what `uninstall --data` deletes, the backups of name kept on the host, which
+// are in the install directory dir; empty when there is none.
+func keptBackups(name, dir string) string {
+	last, _, err := localStore{name: name, dir: LocalBackupsDir(dir)}.entries()
+	switch {
+	case err != nil:
+		return ", with the backups kept on the host"
+	case len(last) == 0:
+		return ""
+	}
+	return fmt.Sprintf(", with the backups kept on the host (%d)", len(last))
 }
 
 // heldBeside names, for a dry run, the login beside the install directory dir that `uninstall

@@ -41,7 +41,7 @@ differ from what this release prints, indentation included:
 `vm-host-key`, `vm-vsphere-power`, `kit-create`, `health`, `schema`, and the VM's `vm-ssh-allow` (`ssh-allow --json`),
 `vm-network` (`network --json`), `vm-uplinks` (`uplinks --json`; `status --json` holds it as `uplinks`), `vm-lan` (`lan --json`; `status --json` holds its list as `lans`), `vm-ps` (`ps --json`), `vm-event` (one line of `events --json`,
 compact, as each entry is printed), `backup-status`, `backup-settings` and `backup-list`
-(`backup list --json`). A list holds one element. The audit's report is not among them:
+(`backup list --json`), `backup-remove` (`backup remove --json`). A list holds one element. The audit's report is not among them:
 `audit --json` is described with `audit` in [installer](installer.md) and [publisher](publisher.md). Every key is there, each with a
 value of its type (a string holds its own key's name, a number `1`, a list one element, a map one
 key `key`): what a program's fake installer answers, and what its reader is tested against. A
@@ -217,6 +217,7 @@ real `describe --json`, of [examples/full](../examples/full), is
     `ssh-allow` verb in 0.50.0, so an OS from 0.50.0 to 0.57.x behaves so without naming it: on a
     running VM, the verb answering is the test. `backup-open` (from 0.77.0; the flags are 0.74.0's): this
     installer's `backup config` takes `--open` and `--close`, and its `--json` says `open`.
+    `backup-remove` (from 0.77.0): this installer has `backup remove`, on a release that takes backups.
     `upgrade-metered` (from 0.77.0; the flag is 0.74.0's): a VM of this release upgrades over a
     metered uplink with `upgrade --metered`. `vsphere-power` (from 0.61.0): this installer
     runs `vm vsphere power` — given by the operator's installer of a release with a `kairos`
@@ -676,7 +677,7 @@ never the text; the text it may still read (a script's `grep`) is the plain text
   probe gives no answer (it timed out, did not start, or exited otherwise than 1) fails (`1`);
   one that carries another release, or carries none, or exits 1 on reading its own, is refused. The refusals (each exits 3): a
   release needing a feature this installer lacks ([A release's needs](#a-releases-needs)); the
-  directory holds no install (`upgrade`, `rollback`, `uninstall`, `status`, `secrets export`), or another project's install, or one kept by another installer name; another
+  directory holds no install (`upgrade`, `rollback`, `uninstall`, `status`, `secrets export`), or another project's install, or one whose `.env` does not name its Compose project (`COMPOSE_PROJECT_NAME` missing, empty, or set twice to different names), or one kept by another installer name; another
   lifecycle run holds the install's lock, or a hook's or a check's container an earlier run left
   is there (a refused first install may leave the directory it made, empty but for its lock
   file, `.stowage.lock`, which the next install takes); a restore left the volumes
@@ -691,7 +692,7 @@ never the text; the text it may still read (a script's `grep`) is the plain text
   one pass; `secrets set` of a key without `settable: true`, or a value it cannot record (empty,
   over 4096 bytes, a quote or a line break), or with no terminal to ask it on and nothing piped;
   `secrets show` to no terminal; `secrets export` without `--recipient`, or with one that is not an age public key; `backup run --output` with no
-  recipient given or set, `backup export` of a backup the host does not keep; `backup run` while the install awaits its data (made again by `--secrets`, not restored); `restore` of a backup not of the project,
+  recipient given or set, `backup export` of a backup the host does not keep; `backup remove` of a name that is no backup of the project or is not there, of the last backup without `--last`, with neither a terminal nor `--yes`, or while an export streams it; `backup run` while the install awaits its data (made again by `--secrets`, not restored); `restore` of a backup not of the project,
   not taken from the release installed or of a profile leaving rows out, a release confirmed that
   is not the one installed, an identity that is not one, and `restore --input` of an archive
   that is not exactly one whole backup of the release installed, or of a dump recorded from a later
@@ -714,7 +715,7 @@ never the text; the text it may still read (a script's `grep`) is the plain text
   and a timer or the network declarations that take root to remove. On Kubernetes: a release
   that exists (install) or does not (upgrade, rollback, `--version`), one helm is working on
   (`pending-*`), one not installed from this project's chart, an older release, another schema
-  baseline, an unknown or recorded input, the pull account's password missing, Pod Security
+  baseline, an unknown input (or a secret given as one), the pull account's password missing, Pod Security
   refusing `--unsafe-sysctls`, `--given` with `--version`, keys the release trusts this
   installer does not carry, a release without a chart, `--revision` under 1, no revision to roll
   back to, the schema refusing a rollback, and on `uninstall` a release not from this project's

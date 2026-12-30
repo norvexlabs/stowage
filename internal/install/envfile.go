@@ -22,6 +22,8 @@ const maxEnvLine = 1 << 20
 type EnvFile struct {
 	keys []string
 	vals map[string]string
+	// projectTwice: the file read sets projectVar twice, to different names (checkProject).
+	projectTwice bool
 }
 
 // NewEnvFile returns an empty file.
@@ -126,7 +128,11 @@ func parseEnv(path string, raw []byte) (*EnvFile, error) {
 		if !ok || !providers.EnvName.MatchString(k) || len(v) < 2 || v[0] != '\'' || v[len(v)-1] != '\'' {
 			return nil, fmt.Errorf("%s:%d: not KEY='value'", path, n)
 		}
-		e.Set(k, v[1:len(v)-1])
+		v = v[1 : len(v)-1]
+		if was, ok := e.vals[k]; ok && k == projectVar && was != v {
+			e.projectTwice = true
+		}
+		e.Set(k, v)
 	}
 	return e, sc.Err()
 }

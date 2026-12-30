@@ -246,7 +246,7 @@ func TestAuditOfflineAndProject(t *testing.T) {
 	if err := os.MkdirAll(e.dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(e.dir, envName), []byte("STOWAGE_NAME='atlas'\nSTOWAGE_PROJECT_VERSION='1'\nSTOWAGE_REVISION='1'\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(e.dir, envName), []byte("STOWAGE_NAME='atlas'\nSTOWAGE_PROJECT_VERSION='1'\nSTOWAGE_REVISION='1'\nCOMPOSE_PROJECT_NAME='atlas-1'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := in.Audit(context.Background(), AuditOptions{}); err == nil || !strings.Contains(err.Error(), `holds an install of "atlas"`) {

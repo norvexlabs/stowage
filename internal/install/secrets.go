@@ -114,19 +114,11 @@ func (in *Installer) exportSecrets(ctx context.Context, env *EnvFile) (*SecretsF
 }
 
 // exportGiven is what the Docker or VM install recorded in env was given beyond its secrets, as
-// --given reads it; nil when nothing. Its inputs (exportedInputs) but one whose default named
-// another input, which the install made again derives again; in the byo mode the certificate, its
+// --given reads it; nil when nothing. Its inputs (exportedInputs); in the byo mode the certificate, its
 // key and CA the front serves; in any mode the client CA. A file that cannot be read is a warning,
 // the export going out without it, as the secrets go out whatever the front's state.
 func (in *Installer) exportGiven(env *EnvFile) *Given {
-	derived := derivedInputs(env)
-	g := &Given{Project: in.R.Spec.Name, Inputs: in.exportedInputs(func(k string) string {
-		if derived[k] {
-			return ""
-		}
-		v, _ := env.Get(k)
-		return v
-	})}
+	g := &Given{Project: in.R.Spec.Name, Inputs: in.exportedInputs(env.Get, derivedInputs(env))}
 	var t GivenTLS
 	read := func(name string, to *string) {
 		raw, err := os.ReadFile(in.path(name))
@@ -183,8 +175,9 @@ func (in *Installer) exportFront(env *EnvFile) *ExportFront {
 // exportedInputs are the inputs value records that a secrets export gives as --given would: each
 // one the release declares, but a secret input (the export's secrets hold it), and on Docker and
 // the VM each route's domain and the ACME contact, that is not empty; a file input in its recorded
-// form, stowage-file:<base64>, which --given reads. Nil when none.
-func (in *Installer) exportedInputs(value func(key string) string) map[string]string {
+// form, stowage-file:<base64>, which --given reads. One of derived whose value this release's default
+// gives (derivedValue) is left out: the install made again derives it again. Nil when none.
+func (in *Installer) exportedInputs(get func(key string) (string, bool), derived map[string]bool) map[string]string {
 	var keys []string
 	for _, i := range in.R.Spec.Inputs {
 		if !i.Secret && !in.secretKey(i.Key) {
@@ -197,7 +190,10 @@ func (in *Installer) exportedInputs(value func(key string) string) map[string]st
 	}
 	var out map[string]string
 	for _, k := range keys {
-		if v := value(k); v != "" {
+		if i, ok := in.R.Spec.Input(k); ok && derived[k] && derivedValue(i, get) {
+			continue
+		}
+		if v, _ := get(k); v != "" {
 			if out == nil {
 				out = map[string]string{}
 			}
@@ -502,13 +498,13 @@ func largestValues(f *SecretsFile, n int) string {
 // exportShrink is how the operator makes an export over maxSecretsFile smaller on this install's
 // shape, the commands as typed there: on Docker and the VM (O.Preloaded) a re-run of the install
 // changes an input or the TLS material and provision --set a provision value; on Kubernetes, which
-// exports no TLS material, k8s upgrade --given replaces a recorded input and k8s provision --set a
-// provision value.
+// exports no TLS material, k8s upgrade --set or --set-file replaces a recorded input and k8s
+// provision --set a provision value.
 func (in *Installer) exportShrink() string {
 	var input, tls, provision string
 	switch {
 	case in.kube:
-		input = fmt.Sprintf("an input by `%s` (a file holding `project: %s` and `inputs: {KEY: value}`, a file input's value as `stowage-file:<base64>`)", in.k8sCtl("upgrade --given FILE"), in.R.Spec.Name)
+		input = fmt.Sprintf("an input by `%s` or `%s`", in.k8sCtl("upgrade --set-file KEY=PATH"), in.k8sCtl("upgrade --set KEY=VALUE"))
 		provision = fmt.Sprintf("a provision value by `%s`", in.k8sCtl("provision --set KEY=VALUE"))
 		return fmt.Sprintf("make the largest values smaller — %s, %s — then export again", input, provision)
 	case in.O.Preloaded:

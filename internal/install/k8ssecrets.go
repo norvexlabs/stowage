@@ -39,14 +39,7 @@ func (in *Installer) K8sExportSecrets(ctx context.Context, recipients []string) 
 	}
 	// Its other inputs too; no TLS material: the chart's ingress owns the certificate, and the
 	// client CA is the Docker front's alone.
-	// One whose recorded value is its default naming other inputs, expanded, is left out: the
-	// release made again derives it again (Kubernetes records no DerivedVar).
-	if inputs := in.exportedInputs(func(k string) string {
-		if i, ok := in.R.Spec.Input(k); ok && refInDefault.MatchString(i.Default) && rec[k] == expandDefault(i.Default, func(n string) string { return rec[n] }) {
-			return ""
-		}
-		return rec[k]
-	}); inputs != nil {
+	if inputs := in.exportedInputs(func(k string) (string, bool) { v, ok := rec[k]; return v, ok }, in.k8sDerived(rec)); inputs != nil {
 		f.Given = &Given{Project: in.R.Spec.Name, Inputs: inputs}
 	}
 	outs, err := in.readSecret(ctx, in.O.K8s.provisionName())

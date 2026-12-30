@@ -524,12 +524,12 @@ func TestAnExportsShrinkFixIsItsShapes(t *testing.T) {
 	k := e.installer(func(o *Options) { o.K8s = K8sOptions{Namespace: "ns", Release: "rel"} })
 	k.kube = true
 	kube := k.exportShrink()
-	for _, want := range []string{"`notes-stow k8s upgrade --given FILE --namespace ns --release rel`", "`notes-stow k8s provision --set KEY=VALUE --namespace ns --release rel`"} {
+	for _, want := range []string{"`notes-stow k8s upgrade --set-file KEY=PATH --namespace ns --release rel`", "`notes-stow k8s upgrade --set KEY=VALUE --namespace ns --release rel`", "`notes-stow k8s provision --set KEY=VALUE --namespace ns --release rel`"} {
 		if !strings.Contains(kube, want) {
 			t.Errorf("k8s: no %q in %s", want, kube)
 		}
 	}
-	if strings.Contains(kube, "--cert") || strings.Contains(kube, "--set-file") {
+	if strings.Contains(kube, "--cert") {
 		t.Errorf("k8s names what it does not take: %s", kube)
 	}
 }

@@ -183,12 +183,10 @@ Cloud alone proven.
   in the OS bundle, on localhost, proxied by the front). Kubernetes: none (the cluster's own
   monitoring). Open: what emits the certificate gauge on both shapes (the front's image, or the
   VM's host daemon, which would not cover Docker).
-- **Removing backups kept on the host**: once `backup config` moves from `keep_local` to a
-  destination, the backups already kept stay in the install's directory, listed as `local`,
-  never pruned and with no verb to remove them, so they hold the data partition (and drive its
-  disk-pressure hook) until someone deletes files by hand. A `backup remove OBJECT` (a local one;
-  refused for a destination's) on Docker and the VM, or pruning the kept ones when the mode
-  changes, with `status` naming the space they take.
+- **Backups kept on the host after a change of destination**: once `backup config` moves from
+  `keep_local` to a destination, the ones already kept are never pruned, and hold the data partition
+  until `backup remove` deletes each. Prune them when the mode changes, or have `status` name the
+  space they take.
 - **Trusted Boot on bare metal**: signed UKIs booted by systemd-boot, the encryption key sealed to
   the measured boot. Replaces what the VM shape builds on GRUB — the health gate's boot assessment
   (systemd-boot's boot counting), `host.kernel_args` (in the signed command line), the recovery
@@ -353,9 +351,6 @@ Cloud alone proven.
   channel that may since have been pruned, and only an explicit `--channel` finds the next
   release. Same release (version, revision, digests) on C: record C, write no OS, no reboot.
 
-- **`k8s upgrade --set` on a recorded input**: `--set` and `--answers` take only the inputs the
-  release adds; a recorded one is replaced by `k8s upgrade --given FILE` alone, where a Docker or VM
-  re-run takes `--set`.
 - **The chart's Service of the endpoint**: `<short>-stow k8s` prints
   `http://<release>-<service>.<namespace>.svc:<port>` from the endpoint route's upstream, the
   chart's contract; nothing checks the chart keeps it. Lint could render the chart and warn when
@@ -473,11 +468,6 @@ Cloud alone proven.
   bound its own: caddy-l4 (v0.1.2) has no concurrency limit, only `throttle` (bandwidth); a
   handler of its own, or an upstream release that adds one.
 
-- **An L4 TLS route's domain names the front on the stack's network too**: a front route's domain
-  is an alias of the front (`routeAliases`), so a service dialing it reaches the front; an
-  `l4.routes[].tls` domain is not, so a service of the stack dialing `<domain>:<port>` leaves
-  through the host's public address (hairpin NAT) rather than straight to the front.
-
 - **Images from packages** (a project hand-writes the Dockerfile stage today, which works): a project that ships Debian packages — software its
   operators install on a host, whose stack runs the same packages one service per container —
   hand-writes a Dockerfile today that repeats what Stowage could own, and gets it subtly wrong:
@@ -590,10 +580,6 @@ Cloud alone proven.
   it beside the host (the same compose network, namespace or VM) and set the host's input from the
   endpoint it recorded. Today the operator runs the extension's installer and gives the endpoint
   (the tip a host install ends with names both steps).
-- **A verb deleting the backups of a dropped profile**: retention never prunes the backups of a
-  profile the release no longer declares (`backup list` marks them); the operator deletes them
-  with the destination's own tools. `backup delete <name>` (the dump, or the manifest, with its
-  volume archives) would do it through the daemon's rclone config.
 
 - **Reset extras**: a `seed` provider (a project's dataset loaded after a reset, beyond what the
   provision hook creates); the spec's `keep_on_reset` on Kubernetes, where the chart's own
@@ -611,14 +597,9 @@ Cloud alone proven.
   them as this Stowage writes them, not as the older one did. Equal while the front's format does
   not change; render through the kept installer when it does.
 
-- **Provision hook networks**: the hook joins the project's `default` network only; a stack whose
-  services live on named networks only would need `hooks.provision` to name one.
 - **Yank freshness**: a yank writes a new signed manifest, but the earlier, un-yanked one stays
   validly signed, so someone with registry write access and without the key can re-tag it back.
   Needs a signed, expiring channel record (TUF-style timestamp) that installs check.
-- **Unsigned revisions slow `upgrade --version`**: an unsigned revision of V with unreadable
-  signatures stops `upgrade --version` (fail closed), and V's revisions are checked one at a time,
-  newest first, so many unsigned revisions make it slow: check them concurrently (bounded).
 - `docker save` writes gzip layers that `ship` decompresses and recompresses: export as OCI and
   push the layers as they are.
 - `ship` compresses each platform's installer layer on every run (in parallel) only to compare the

@@ -16,6 +16,8 @@ var capabilityList = []capability{
 	// This installer's `backup config` takes --open and --close, and its --json says `open`: what
 	// the app socket may change of the settings.
 	{"backup-open", func(*Release) bool { return true }},
+	// This installer's `backup` has remove, on a release that takes backups.
+	{"backup-remove", func(*Release) bool { return true }},
 	// A VM of this release keeps the SSH sources `ssh-allow set` gave over its seed's at every
 	// boot (its OS has the record and the boot step that reads it). Given whatever shapes the
 	// release declares: it says what a VM of it would do.

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -351,6 +352,48 @@ func derivedInputs(env *EnvFile) map[string]bool {
 		}
 	}
 	return out
+}
+
+// derivedAnnotation lists, on a Kubernetes release's Secret, what DerivedVar lists in a .env.
+const derivedAnnotation = "stowage.dev/derived"
+
+// derivedList is the inputs of a Kubernetes release that hold their default naming others. The zero
+// value is a list not known, which is no list of none: applySecrets keeps the Secret's then.
+type derivedList struct {
+	known bool
+	keys  map[string]bool
+}
+
+// listDerived is the list of the keys of derived that are true.
+func listDerived(derived map[string]bool) derivedList { return derivedList{true, derived} }
+
+// k8sDerived is the inputs of rec, a Kubernetes release's values, that hold their default naming
+// others: those its Secret lists (derivedAnnotation). On a Secret without the list, those whose value
+// is that default expanded (derivedValue), as this release words it or as the one it replaces does
+// (k8sRuns).
+func (in *Installer) k8sDerived(rec map[string]string) map[string]bool {
+	if in.k8sHeld.derived.known {
+		return maps.Clone(in.k8sHeld.derived.keys)
+	}
+	out := map[string]bool{}
+	for _, s := range []*spec.Spec{in.R.Spec, in.k8sRuns} {
+		if s == nil {
+			continue
+		}
+		for _, i := range s.Inputs {
+			if derivedValue(i, func(k string) (string, bool) { v, ok := rec[k]; return v, ok }) {
+				out[i.Key] = true
+			}
+		}
+	}
+	return out
+}
+
+// derivedValue reports whether what get reads as recorded holds i's default naming other inputs, expanded over them: a
+// value given that is the same reads as it.
+func derivedValue(i spec.Input, get func(string) (string, bool)) bool {
+	v, ok := get(i.Key)
+	return ok && refInDefault.MatchString(i.Default) && v == expandDefault(i.Default, func(k string) string { x, _ := get(k); return x })
 }
 
 // recordDerived sets DerivedVar in env to the keys of derived env records; none, no variable.

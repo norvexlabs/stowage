@@ -873,6 +873,99 @@ func Interpolations(s string) ([]VarRef, error) {
 	return out, nil
 }
 
+// wholly names the variables whose value s may be as it stands: s is one interpolation and nothing
+// beside it, of that variable, or of another whose word is (`${A:-${B}}` names both). None for one
+// that does not parse, which the file's load refuses.
+func wholly(s string) []string {
+	if len(s) < 2 || s[0] != '$' {
+		return nil
+	}
+	body := s[1:]
+	if body[0] == '{' {
+		end, err := closingBrace(s, 2)
+		if err != nil || end != len(s)-1 {
+			return nil
+		}
+		body = s[2:end]
+	} else if strings.ContainsFunc(body, func(r rune) bool { return r > 127 || !isNameChar(byte(r)) }) {
+		return nil // text after the name
+	}
+	ref, _, err := braced(body)
+	if err != nil {
+		return nil
+	}
+	switch ref.Op {
+	case ":-", "-":
+		return append([]string{ref.Name}, wholly(ref.Default)...)
+	case ":+", "+":
+		return wholly(ref.Default)
+	}
+	return []string{ref.Name}
+}
+
+// Expand is s as compose interpolates it, get giving a variable's value and whether it is set (an
+// unset one is empty). What compose would refuse is an error: a malformed interpolation, a lone
+// dollar, a required variable (`:?`, `?`) without a value.
+func Expand(s string, get func(string) (string, bool)) (string, error) {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '$' {
+			b.WriteByte(s[i])
+			continue
+		}
+		switch {
+		case i+1 < len(s) && s[i+1] == '$':
+			b.WriteByte('$')
+			i++
+		case i+1 < len(s) && isNameStart(s[i+1]):
+			j := i + 1
+			for j < len(s) && isNameChar(s[j]) {
+				j++
+			}
+			v, _ := get(s[i+1 : j])
+			b.WriteString(v)
+			i = j - 1
+		case i+1 < len(s) && s[i+1] == '{':
+			end, err := closingBrace(s, i+2)
+			if err != nil {
+				return "", err
+			}
+			ref, _, err := braced(s[i+2 : end])
+			if err != nil {
+				return "", err
+			}
+			v, set := get(ref.Name)
+			if strings.HasPrefix(ref.Op, ":") {
+				set = v != ""
+			}
+			switch strings.TrimPrefix(ref.Op, ":") {
+			case "?":
+				if !set {
+					return "", fmt.Errorf("%s has no value in %q", ref.Name, s)
+				}
+			case "-":
+				if !set {
+					if v, err = Expand(ref.Default, get); err != nil {
+						return "", err
+					}
+				}
+			case "+":
+				v = ""
+				if set {
+					if v, err = Expand(ref.Default, get); err != nil {
+						return "", err
+					}
+				}
+			}
+			b.WriteString(v)
+			i = end
+		default:
+			return "", fmt.Errorf("a lone $ in %q", s)
+		}
+	}
+	return b.String(), nil
+}
+
 // closingBrace finds the '}' closing a `${` whose body starts at from, counting nested `${`.
 func closingBrace(s string, from int) (int, error) {
 	depth := 0

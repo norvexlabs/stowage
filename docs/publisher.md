@@ -1423,8 +1423,9 @@ sign, `Not signed (no signing): an install trusts whatever the registry serves.`
 docker run --rm <prefix>/<name>-installer@sha256:… > <name>.sh`.
 Among a version's revisions, `upgrade --version` takes the latest one signed by a trusted key: one
 pushed without the key is passed over, its yank not believed; one whose signatures cannot be read
-stops it (an older revision never stands in for it). Each revision passed over is logged
-(`passed over: …`). `updates` (every shape) and the VM's `upgrade` without a version refuse a channel pointer on a
+stops it (an older revision never stands in for it). When the latest is not signed, the others are
+checked eight at a time and judged in the same order, the latest first. Each revision passed over
+is logged (`passed over: …`). `updates` (every shape) and the VM's `upgrade` without a version refuse a channel pointer on a
 yanked release, or on a publication its tag no longer holds (`the channel C's pointer names T,
 which its tag no longer holds`). A signature only counts as one made
 by `cosign sign` (an attestation the key made over the same digest does not), checked with the

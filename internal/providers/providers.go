@@ -504,7 +504,13 @@ type ProvisionHook struct {
 	// a route's domain input.
 	Returns []string `yaml:"returns"`
 	Outputs string   `yaml:"outputs"` // the file in the install directory the hook's outputs are copied to
+	// Network is the compose file's network the hook runs on, on Docker and the VM; empty is the
+	// project's default one. The spec's linter checks the compose file declares it.
+	Network string `yaml:"network"`
 }
+
+// NetworkName is a key of a compose file's networks.
+var NetworkName = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
 // Keys are the recorded keys the hook declares it reads.
 func (h *ProvisionHook) Keys() []string {
@@ -556,6 +562,9 @@ func DecodeProvision(short string, p *spec.Provider, images map[string]spec.Imag
 			return nil, fmt.Errorf("container: returns: %s is a value the install records (STOWAGE_*, COMPOSE_*), not one a hook returns", k)
 		}
 		seen[k] = true
+	}
+	if c.Network != "" && !NetworkName.MatchString(c.Network) {
+		return nil, fmt.Errorf("container: network %q is not a compose network's name", c.Network)
 	}
 	if c.Outputs != "" {
 		if err := OutputsFile(short, c.Outputs); err != nil {

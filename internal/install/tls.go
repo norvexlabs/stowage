@@ -628,7 +628,7 @@ func tlsCaddyfile(f spec.Front, l4 []spec.L4Route, mode string, domains map[stri
 		// (localSignSnippet) is there.
 		fmt.Fprintf(&b, "\tcert_issuer internal {\n\t\timport %s\n\t}\n\tskip_install_trust\n", localSignGlob)
 	}
-	layer4(&b, l4, get, func(r spec.L4Route) string { return domains[r.Name] }, clientCA, true)
+	layer4(&b, l4, get, func(r spec.L4Route) string { return domains[r.Name] }, public, clientCA, true)
 	b.WriteString("}\n")
 	// One site per domain, in the order of its first route.
 	var order []string
@@ -741,14 +741,15 @@ func l4Closed(r spec.L4Route, get func(string) string, domain string, clientCA, 
 }
 
 // layer4 writes the global layer4 block serving the L4 routes the front terminates TLS on, each
-// on its port in the front's container (frontL4Port, by its index among l4): a source its allowlist does not hold is closed before any
+// on its port in the front's container (spec.FrontL4Port, by its index among l4), and in a TLS mode on
+// the one its clients dial where the front can (spec.FrontL4Inside; public, the HTTPS port they reach): a source its allowlist does not hold is closed before any
 // handshake (everyone while the list is empty); then, given a domain (a TLS mode), TLS with the
 // certificate Caddy holds for it — a client sending no server name given it too — and a client
 // certificate chaining to the install's client CA when the route asks one (everyone closed while
 // none was given); then the plaintext stream to the upstream. Without a domain (loopback mode) the
 // stream passes as it is, and a route asking for a client certificate closes everyone: plain TCP
 // carries none. Nothing is written without such a route.
-func layer4(b *strings.Builder, l4 []spec.L4Route, get func(string) string, domain func(spec.L4Route) string, clientCA, tls bool) {
+func layer4(b *strings.Builder, l4 []spec.L4Route, get func(string) string, domain func(spec.L4Route) string, public string, clientCA, tls bool) {
 	if !slices.ContainsFunc(l4, spec.L4Route.Terminated) {
 		return
 	}
@@ -758,7 +759,12 @@ func layer4(b *strings.Builder, l4 []spec.L4Route, get func(string) string, doma
 			continue
 		}
 		d := domain(r)
-		fmt.Fprintf(b, "\t\t# %s, host port %d\n\t\t:%d {\n", r.Name, r.Port, frontL4Port(i))
+		fmt.Fprintf(b, "\t\t# %s, host port %d\n\t\t:%d", r.Name, r.Port, spec.FrontL4Port(i))
+		if tls && spec.FrontL4Inside(l4, i, public) {
+			// The port the stack's services dial by the domain, which names the front there.
+			fmt.Fprintf(b, " :%d", r.Port)
+		}
+		b.WriteString(" {\n")
 		// In loopback mode the route takes no allowlist: it is published on the loopback address
 		// alone, and the front would see every client as the stack network's gateway.
 		var sources []string

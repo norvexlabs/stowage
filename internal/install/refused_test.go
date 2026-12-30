@@ -446,7 +446,7 @@ func TestTheVerbsTakeJSON(t *testing.T) {
 	}
 	// A Docker install of another project: refused before Docker is asked anything.
 	dir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(dir, envName), []byte("STOWAGE_NAME='atlas'\nSTOWAGE_PROJECT_VERSION='3.0.0'\nSTOWAGE_REVISION='2'\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, envName), []byte("STOWAGE_NAME='atlas'\nSTOWAGE_PROJECT_VERSION='3.0.0'\nSTOWAGE_REVISION='2'\nCOMPOSE_PROJECT_NAME='atlas-1'\n"), 0o600)
 	out.Reset()
 	cmd = newCommand(e.release, "notes-stow", &out, &log, tools, func(bool) Prompter { return nil })
 	cmd.SetArgs([]string{"uninstall", "--json", "--dir", dir})

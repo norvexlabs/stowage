@@ -1,0 +1,15 @@
+{
+  "object": "object",
+  "where": "where",
+  "local": true,
+  "objects": [
+    {
+      "name": "name",
+      "size": 1
+    }
+  ],
+  "bytes": 1,
+  "last": true,
+  "recorded": true,
+  "removed": true
+}
