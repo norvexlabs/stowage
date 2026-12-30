@@ -20,7 +20,7 @@ Cloud alone proven.
    ships. Each is a stopgap that must give way to the upstream's own fix as soon as it is released.
    - Go modules forced over a release's own `go.mod` (`make self-audit` prints each one as
      `override:`): the front over Caddy 2.11.9 (golang.org/x/net 0.65.0 over its 0.60.0, go-jose/v4
-     4.1.7 over 4.1.6, klauspost/compress 1.20.2 over 1.20.1, go-chi/chi/v5 5.5.0 over 5.4.0,
+     4.1.9 over 4.1.6, klauspost/compress 1.20.2 over 1.20.1, go-chi/chi/v5 5.5.0 over 5.4.0,
      GO-2026-6824; go.opentelemetry.io/otel/sdk/log 1.47.0 over its 0.22.0, which brings otel,
      otel/sdk and otel/trace to 1.47.0 with it, GHSA-q7gw-24fr-5p69 and GO-2026-6975), the scanner over grype 0.124.0
      (x/net 0.65.0 over 0.63.0) and the backup runner over rclone 1.76.1 (x/net 0.65.0 over
@@ -184,10 +184,6 @@ Cloud alone proven.
   in the OS bundle, on localhost, proxied by the front). Kubernetes: none (the cluster's own
   monitoring). Open: what emits the certificate gauge on both shapes (the front's image, or the
   VM's host daemon, which would not cover Docker).
-- **Backups kept on the host after a change of destination**: once `backup config` moves from
-  `keep_local` to a destination, the ones already kept are never pruned, and hold the data partition
-  until `backup remove` deletes each. Prune them when the mode changes, or have `status` name the
-  space they take.
 - **Trusted Boot on bare metal**: signed UKIs booted by systemd-boot, the encryption key sealed to
   the measured boot. Replaces what the VM shape builds on GRUB — the health gate's boot assessment
   (systemd-boot's boot counting), `host.kernel_args` (in the signed command line), the recovery
@@ -345,12 +341,12 @@ Cloud alone proven.
   is the host's own global address (smoke-install), which crosses Docker's DNAT as an outside one
   does; a host without a global IPv6 address skips the check.
 
-- **VM: move an install to another channel carrying its release**: `upgrade --channel C` refuses
-  when C's release is the one the OS runs ("no upgrade on C") — the normal case after `promote`,
-  or a release shipped to two channels from one commit (identical digests). The install keeps
-  its recorded channel, so `status`, the host daemon's update check and a plain `upgrade` read a
-  channel that may since have been pruned, and only an explicit `--channel` finds the next
-  release. Same release (version, revision, digests) on C: record C, write no OS, no reboot.
+- **The channel a VM follows, changed after its install**: it is recorded at the first install and
+  first-install only (DESIGN § 13, docs/vm.md), `--channel` on `updates` and `upgrade` naming
+  another for one run. A VM moved to a channel for good (`promote`, the old one pruned) gives
+  `--channel` each time, and its `status` and a plain `upgrade` still read the recorded one. A
+  deliberate change of the setting, by the re-run that changes the others, would record it; never a
+  side effect of `upgrade`.
 
 - **The chart's Service of the endpoint**: `<short>-stow k8s` prints
   `http://<release>-<service>.<namespace>.svc:<port>` from the endpoint route's upstream, the
@@ -404,11 +400,6 @@ Cloud alone proven.
   reports the top CHANGELOG version, so it passes the pin with another installer or front. An
   immutable channel still refuses those changed inputs under an existing tag; pinning the
   embedded installer's and front recipe's digests too would close it on mutable channels.
-
-- **Offline archives across image stores**: an archive `docker save`d on a classic-store host and
-  loaded on a containerd-store host gets a regenerated manifest digest the release does not record,
-  so the right image is refused (the README tells operators to keep the stores alike). Compare the
-  loaded image's layer diff IDs with the release's config instead.
 
 - **A mirror's CA changes**: `--registry-ca` is recorded at the first install; a mirror that
   moves to another CA needs `<dir>/registry-ca.pem` and the Docker daemon's `ca.crt` replaced by
@@ -466,7 +457,7 @@ Cloud alone proven.
   upload. Skip the upload module when the image module's state holds the imported snapshot.
 
 - **A bound on an L4 TLS route's connections** (`max_connections`), for an upstream that does not
-  bound its own: caddy-l4 (v0.1.2) has no concurrency limit, only `throttle` (bandwidth); a
+  bound its own: caddy-l4 (v0.1.3) has no concurrency limit, only `throttle` (bandwidth); a
   handler of its own, or an upstream release that adds one.
 
 - **Images from packages** (a project hand-writes the Dockerfile stage today, which works): a project that ships Debian packages — software its

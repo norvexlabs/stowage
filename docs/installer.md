@@ -582,10 +582,11 @@ check: each runs the release it carries by design.
   login, and the installer says so. The front's image is the release's own, pulled from the
   project registry (or the mirror) by digest like the others. `--offline` uses the images the operator loaded, by
   the release's tag (`docker load` keeps tags, not digests): each must have an ID the release
-  records (image, linux/amd64 manifest or config digest), and a tag is never pulled — on any later
-  run either. Each missing one is named. Make the archive on a host with the same image store as
-  the target (containerd → containerd keeps the registry digests; classic → classic keeps the
-  config digest), e.g. `docker pull` each image by digest, then `docker save`. Load the front,
+  records (image, linux/amd64 manifest or config digest), or the same layers, entrypoint, command,
+  environment, user, working directory, stop signal and health check as the config the release
+  names (`<image> is <ID>, not the release's image` otherwise), and a tag is never pulled — on any later
+  run either. Each missing one is named. Make the archive on any Docker host, whichever its image
+  store (containerd or classic; an installer built by a Stowage before 0.78.0 needs the target's), e.g. `docker pull` each image by digest, then `docker save`. Load the front,
   `<prefix>/<name>-front:<tag>`, too.
 - `.env` (0600) records every decision — every safe default included —
   as single-quoted values compose reads literally (a value with a `'`, a line break or a trailing
@@ -1442,7 +1443,8 @@ check: each runs the release it carries by design.
   negotiated them; a front terminating such a route starts from its Caddyfile adapted to JSON,
   where an empty list can be written: a front whose adapted configuration still names
   `stowage-no-alpn` stops with `stowage-no-alpn left in /tmp/stowage-caddy.json: the front's ALPN
-  cannot be cleared`, never serving it), requires with `client_auth` a client certificate
+  cannot be cleared`, never serving it), closes a client that has not ended its handshake in 60
+  seconds, requires with `client_auth` a client certificate
   the install's `--client-ca` issued (everyone closed while none was given), and forwards the
   plaintext stream to the upstream by its name (on the VM, the host's gateway). The domain is
   asked as a front route's (`Domain for <route>`); an upgrade to a release adding a route or its

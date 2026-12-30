@@ -82,6 +82,55 @@ func TestKeepLocalReplacesTheDestination(t *testing.T) {
 	}
 }
 
+// What earlier settings kept on the host is told with every later setting, as none prunes it, and
+// with none set; with keep_local, which prunes it, the JSON alone counts it.
+func TestTheSettingsTellWhatTheHostStillKeeps(t *testing.T) {
+	t.Parallel()
+	_, d, _, key := backupVM(t)
+	h, ctl := d.Handler(), d.R.Ctl()
+	shown := func() (BackupSettings, string) {
+		var st BackupStatus
+		if code := call(t, h, "GET", "/v1/backup/status", nil, &st); code != 200 {
+			t.Fatalf("%d", code)
+		}
+		var out bytes.Buffer
+		printBackupSettings(&out, ctl, st.Settings)
+		return st.Settings, out.String()
+	}
+	configure(t, d, validConfig(key))
+	if s, out := shown(); s.KeptOnHost != nil || strings.Contains(out, "on the host") {
+		t.Errorf("nothing kept: %+v\n%s", s.KeptOnHost, out)
+	}
+	dir := LocalBackupsDir(d.O.Dir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const base = "notes-full-20260103T000000Z-1.0.0-r1"
+	for n, size := range map[string]int{base + ".pgdump.age": 1000, base + ".uploads.tar.age": 200, base + ".seal.age": 30, "other-full-20260103T000000Z-1.0.0-r1.pgdump.age": 5} {
+		if err := os.WriteFile(filepath.Join(dir, n), make([]byte, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const line = "on the host  1 kept by earlier settings, 0.0 GiB: never pruned (`notes-stow backup list` marks each local, `notes-stow backup remove OBJECT` deletes one)\n"
+	want := KeptBackups{Backups: 1, Bytes: 1230}
+	if s, out := shown(); s.KeptOnHost == nil || *s.KeptOnHost != want || !strings.Contains(out, line) {
+		t.Errorf("a destination: %+v\n%s", s.KeptOnHost, out)
+	}
+	if s := configure(t, d, BackupConfigRequest{KeepLocal: ptr(3)}); s.KeptOnHost == nil || *s.KeptOnHost != want {
+		t.Errorf("the change's answer: %+v", s.KeptOnHost)
+	}
+	if _, out := shown(); strings.Contains(out, "earlier settings") {
+		t.Errorf("keep_local:\n%s", out)
+	}
+	var s BackupSettings
+	if code := call(t, h, "DELETE", "/v1/backup/config", nil, &s); code != 200 {
+		t.Fatalf("%d", code)
+	}
+	if s, out := shown(); s.Configured || s.KeptOnHost == nil || *s.KeptOnHost != want || !strings.Contains(out, line) {
+		t.Errorf("no settings: %+v\n%s", s.KeptOnHost, out)
+	}
+}
+
 // Kept on the host: each object 0600 in a 0700 directory of the install's, recorded, listed as
 // local, the profile's latest kept, an orphan archive pruned; restored with no destination.
 func TestABackupKeptOnTheHost(t *testing.T) {

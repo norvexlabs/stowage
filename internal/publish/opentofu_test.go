@@ -190,7 +190,7 @@ func TestAnOpenTofuPackageThatWouldDifferIsRefusedOnAnImmutableChannel(t *testin
 	// The manifest rewritten to name another package, with the installer that manifest makes.
 	m := *stable.Manifest
 	m.Artifacts.OpenTofu = stable.Manifest.Artifacts.Images["web"]
-	p, _ := e.publisher()
+	p := e.publisherOf(&m)
 	img, err := p.installerIndex(&m)
 	if err != nil {
 		t.Fatal(err)
@@ -283,7 +283,7 @@ func TestAMutableReleaseNamingAnotherPackageIsRepublished(t *testing.T) {
 	beta := e.mustShip("beta", 1)
 	m := *beta.Manifest
 	m.Artifacts.OpenTofu = beta.Manifest.Artifacts.Images["web"]
-	p, _ := e.publisher()
+	p := e.publisherOf(&m)
 	img, err := p.installerIndex(&m)
 	if err != nil {
 		t.Fatal(err)

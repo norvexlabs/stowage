@@ -4,13 +4,11 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -412,43 +410,21 @@ func (in *Installer) scannerImage(ctx context.Context, src *auditSource) (string
 	if err != nil {
 		return "", fmt.Errorf("the scanner: %w", err)
 	}
-	// What runs: the layers (an engine checks each against its diff ID), and how the image starts.
-	// The engine's config is read whole: a field the image leaves out is absent there, which a
-	// template naming it refuses.
-	type startConfig struct {
-		Entrypoint []string
-		Cmd        []string
-		Env        []string
-		WorkingDir string
-		User       string
-	}
-	type started struct {
-		ID     string
-		Layers []string
-		Config startConfig
-	}
-	c := cf.Config
-	want := started{Config: startConfig{c.Entrypoint, c.Cmd, c.Env, c.WorkingDir, c.User}}
-	for _, d := range cf.RootFS.DiffIDs {
-		want.Layers = append(want.Layers, d.String())
-	}
+	want := startedOf(cf)
 	// is reads the image local names: its ID when it is the release's scanner, "" when the engine
 	// holds none of the name.
 	is := func(local string) (string, error) {
-		out, err := in.O.Docker.Run(ctx, Cmd{Args: []string{"image", "inspect", "--format",
-			`{"ID":{{json .Id}},"Layers":{{json .RootFS.Layers}},"Config":{{json .Config}}}`, local}})
+		have, err := in.inspectStarted(ctx, local)
 		if err != nil {
 			if strings.Contains(strings.ToLower(err.Error()), "no such image") {
 				return "", nil
 			}
 			return "", fmt.Errorf("the scanner %s: %w", local, err)
 		}
-		var have started
-		if err := json.Unmarshal(out, &have); err != nil || have.ID == "" || !slices.Equal(have.Layers, want.Layers) {
+		if have.ID == "" || !have.sameLayers(want) {
 			return "", fmt.Errorf("%s is not the release's scanner: its layers are not %s's", local, ref)
 		}
-		h, w := have.Config, want.Config
-		if !slices.Equal(h.Entrypoint, w.Entrypoint) || !slices.Equal(h.Cmd, w.Cmd) || !slices.Equal(h.Env, w.Env) || h.WorkingDir != w.WorkingDir || h.User != w.User {
+		if !have.sameStart(want) {
 			return "", fmt.Errorf("%s is not the release's scanner: its layers or how it starts are not %s's", local, ref)
 		}
 		return have.ID, nil

@@ -818,7 +818,8 @@ release's signature covers), which an earlier installer ignores:
 - Each image has one layer (`application/vnd.oci.image.layer.v1.tar+gzip`) holding one regular
   file at its root, `<short>-stow` (mode 0755): that platform's static `<short>-stow`, followed by
   the release's payload (a tar of the release manifest less its installer digest and yank, the
-  runtime spec, the compose file, the trusted keys and the pull account; then the tar's length as
+  runtime spec, the compose file, the trusted keys, the pull account and, for a Docker shape, each
+  image's linux/amd64 config as `images/<image>.json`, the bytes the manifest's `configs` names; then the tar's length as
   8 bytes, big-endian; then `STOWAGE-PAYLOAD1`). The config's entrypoint is `/<short>-stow`, its
   command `script`, its label `org.opencontainers.image.version` the release tag.
 - To verify an image: check the release manifest `<prefix>/<name>-release:<tag>` against the
@@ -991,6 +992,10 @@ the projects a host ships that day with the same pins share them. What `ship` do
    publish a new revision (--revision N)`; a promotion whose tree makes another package is
    refused: `opentofu: no published package has these inputs (…); the tree differs from the
    release being promoted`;
+   a published release whose image is gone from the registry is refused on an immutable channel
+   before any write (`… one of its images is gone: image <k>: … no such manifest; publish a new
+   revision (--revision N)`), but one mirrored from upstream, read there and put back; a mutable
+   channel builds it again;
 5. the installer image `<prefix>/<name>-installer:<tag>` is made: an OCI index of one image per
    platform (linux/amd64, linux/arm64, darwin/amd64, darwin/arm64), each holding one file,
    `<short>-stow` built for that platform, with the release appended (the manifest less its own

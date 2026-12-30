@@ -11,6 +11,10 @@
     "schedule": "schedule",
     "profile": "profile",
     "keep_local": 1,
+    "kept_on_host": {
+      "backups": 1,
+      "bytes": 1
+    },
     "locked": true,
     "open": true,
     "profiles": [

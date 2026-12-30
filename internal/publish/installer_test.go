@@ -144,6 +144,45 @@ func TestTheShortNameNamesTheInstaller(t *testing.T) {
 	eq(t, "entrypoint", strings.Join(entry, " "), "/nt-stow")
 }
 
+// A published release's installer is made again with its images' configs: an image mirrored from
+// upstream and gone is read there and put back; a built one gone is built again on a mutable
+// channel, and on an immutable one refused, before anything is written.
+func TestAReshipWithAnImageGone(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ channel, image, want string }{
+		"mirrored, immutable": {"stable", "postgres", ""},
+		"mirrored, mutable":   {"beta", "postgres", ""},
+		"built, mutable":      {"beta", "api", ""},
+		"built, immutable":    {"stable", "api", "publish a new revision (--revision 2)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			r := e.mustShip(c.channel, 1)
+			d := r.Manifest.Artifacts.Images[c.image]
+			if err := e.reg.DeleteManifest(context.Background(), mustDigest(t, e, "notes-"+c.image, d)); err != nil {
+				t.Fatal(err)
+			}
+			again, err := e.ship(c.channel, 1)
+			if c.want != "" {
+				if err == nil || !strings.Contains(err.Error(), "image "+c.image) || !strings.Contains(err.Error(), c.want) {
+					t.Fatalf("%v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.image == "postgres" {
+				eq(t, "installer", again.Manifest.Artifacts.Installer, r.Manifest.Artifacts.Installer)
+			}
+			if m, err := e.reg.Get(context.Background(), mustDigest(t, e, "notes-"+c.image, again.Manifest.Artifacts.Images[c.image])); err != nil || m == nil {
+				t.Errorf("not put back: %v", err)
+			}
+		})
+	}
+}
+
 // An install keeps its installer under one name, so a release that renames it onto a channel
 // already holding a release is refused at ship; the same name ships.
 func TestARenamedInstallerIsRefusedAtShip(t *testing.T) {
@@ -182,6 +221,12 @@ func TestShipPublishesTheInstallerWithTheRelease(t *testing.T) {
 	if _, ok := files[payload.Spec]; !ok {
 		t.Fatal("no spec in the payload")
 	}
+	if len(r.Manifest.Artifacts.Configs) == 0 {
+		t.Fatal("no image in the release")
+	}
+	for k, want := range r.Manifest.Artifacts.Configs {
+		eq(t, "config of "+k, fmt.Sprintf("sha256:%x", sha256.Sum256(files[payload.ConfigsDir+k+".json"])), want)
+	}
 	if _, ok := files[payload.Pull]; ok {
 		t.Fatal("a project without a pull account has one baked in")
 	}
@@ -200,7 +245,7 @@ func TestTheSameInstallerIndexIsMadeOnce(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	r := e.mustShip("stable", 1)
-	p, _ := e.publisher()
+	p := e.publisherOf(r.Manifest)
 	first, err := p.installerIndex(r.Manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -242,7 +287,7 @@ func TestTheInstallerIndexKeepsNoExecutable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, _ := e.publisher()
+	p := e.publisherOf(r.Manifest)
 	p.Installer = set
 	idx, err := p.installerIndex(r.Manifest)
 	if err != nil {
@@ -340,7 +385,7 @@ func TestAnInstallerLayerIsReadAndCompressedOncePerRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, _ := e.publisher()
+	p := e.publisherOf(r.Manifest)
 	p.Installer = set
 	extra := map[string]int{} // reads beside the installer's, by platform
 	step := func(what string, want int, f func() error) {
@@ -409,7 +454,7 @@ func TestTheInstallerKeyHashesThePayloadShipped(t *testing.T) {
 	if !ok {
 		t.Fatal("the target image's file does not start with its executable")
 	}
-	p, _ := e.publisher()
+	p := e.publisherOf(r.Manifest)
 	if _, err := p.installerIndex(r.Manifest); err != nil {
 		t.Fatal(err)
 	}

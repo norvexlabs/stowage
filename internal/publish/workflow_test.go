@@ -136,7 +136,7 @@ func TestShipSignsWithTheWorkflow(t *testing.T) {
 	keys := chartValues(t, e.chartAt("stable", "0.1.0")).PublicKeys
 	eq(t, "the chart's trust", len(keys) == 1 && keys[0] == id, true)
 	pp, _ := j.publisher()
-	files, err := pp.installerFiles(r.Manifest)
+	files, err := withConfigs(t, pp, r.Manifest).installerFiles(r.Manifest)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3797,15 +3797,23 @@ type image struct {
 	// ids: the image digest and the linux/amd64 manifest digest (containerd store), the
 	// linux/amd64 config digest (classic store).
 	ids []string
+	// config is the linux/amd64 config the release names, which tells the image under any other ID
+	// (sameImage); nil when the installer carries none.
+	config []byte
 }
 
 // pinned reports whether the reference names its content by digest; otherwise it is a tag the
 // operator loaded (an offline install), whose content is checked against ids.
 func (im image) pinned() bool { return strings.Contains(im.ref, "@sha256:") }
 
+// releaseImage is the release's image key, taken from ref.
+func (in *Installer) releaseImage(ref, key string) image {
+	a := in.R.Manifest.Artifacts
+	return image{ref, []string{a.Images[key], a.Manifests[key], a.Configs[key]}, in.R.ImageConfigs[key]}
+}
+
 // stackImages lists the images the recorded file names that the install runs (runImages).
 func (in *Installer) stackImages(env *EnvFile) ([]image, error) {
-	a := in.R.Manifest.Artifacts
 	run, err := in.runImages(func(k string) string { v, _ := env.Get(k); return v })
 	if err != nil {
 		return nil, err
@@ -3813,20 +3821,20 @@ func (in *Installer) stackImages(env *EnvFile) ([]image, error) {
 	var out []image
 	for _, k := range run {
 		ref, _ := env.Get(ImageVar(k))
-		out = append(out, image{ref, []string{a.Images[k], a.Manifests[k], a.Configs[k]}})
+		out = append(out, in.releaseImage(ref, k))
 	}
 	// Stowage's own images the file records (the front, the volume helper, which a start runs to
 	// give new volumes their uid).
 	for _, o := range ownImages {
 		if ref, ok := env.Get(o.envVar); ok {
-			out = append(out, image{ref, []string{a.Images[o.key], a.Manifests[o.key], a.Configs[o.key]}})
+			out = append(out, in.releaseImage(ref, o.key))
 		}
 	}
 	// The backup runner, which no service runs: a Docker install's backups run it (the VM's OS
 	// bundle preloads it).
-	if a.Images[backup.Key] != "" && !in.O.Preloaded {
+	if in.R.Manifest.Artifacts.Images[backup.Key] != "" && !in.O.Preloaded {
 		prefix, _ := env.Get("STOWAGE_REGISTRY")
-		out = append(out, image{in.imageRef(prefix, backup.Key), []string{a.Images[backup.Key], a.Manifests[backup.Key], a.Configs[backup.Key]}})
+		out = append(out, in.releaseImage(in.imageRef(prefix, backup.Key), backup.Key))
 	}
 	return out, nil
 }
@@ -3875,7 +3883,7 @@ func (in *Installer) inspectImage(ctx context.Context, ref string) inspected {
 // fetchImages makes every image the recorded file names present. One pinned by digest that is
 // present is the right one, and only the missing ones are pulled. One recorded by tag (an offline
 // install) is never pulled — a tag can move — and must be the release's own image: its ID is one
-// the release manifest records. Which applies is decided by what was recorded at the first
+// the release manifest records, or it runs what the config the manifest names runs (sameImage). Which applies is decided by what was recorded at the first
 // install, not by this run's flags.
 func (in *Installer) fetchImages(ctx context.Context, env *EnvFile) error {
 	ims, err := in.stackImages(env)
@@ -3914,7 +3922,13 @@ func (in *Installer) fetchList(ctx context.Context, env *EnvFile, list []image, 
 		case err != nil:
 			unloaded = append(unloaded, im.ref)
 		case !im.pinned() && !slices.Contains(im.ids, id):
-			wrong = append(wrong, fmt.Sprintf("%s is %s, not the release's image", im.ref, id))
+			same, err := in.sameImage(ctx, im)
+			if err != nil {
+				return fmt.Errorf("the loaded image %s: %w", im.ref, err)
+			}
+			if !same {
+				wrong = append(wrong, fmt.Sprintf("%s is %s, not the release's image", im.ref, id))
+			}
 		}
 	}
 	if len(wrong) > 0 {

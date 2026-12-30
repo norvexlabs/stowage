@@ -42,6 +42,9 @@ type fakeDocker struct {
 	// exec, when set, runs a `compose exec`: it may write to the call's Stdout and Stream.
 	exec   func(c Cmd) error
 	loaded map[string]string // image reference → the ID `image inspect` reports
+	// runs is what the image a reference names runs, as `image inspect` tells it (inspectStarted);
+	// one not named there answers loaded's.
+	runs map[string]string
 	// loadedBytes is what `docker load` read; it loads loadAs, which `image inspect` then answers
 	// with loadInspect.
 	loadedBytes         int64
@@ -270,6 +273,8 @@ func (f *fakeDocker) Run(_ context.Context, c Cmd) ([]byte, error) {
 		return nil, err
 	case strings.HasPrefix(a, "image inspect --format {{.Config.User}} "):
 		return []byte(f.imageUsers[c.Args[len(c.Args)-1]] + "\n"), nil
+	case strings.HasPrefix(a, `image inspect --format {"ID"`) && f.runs[c.Args[len(c.Args)-1]] != "":
+		return []byte(f.runs[c.Args[len(c.Args)-1]]), nil
 	case strings.HasPrefix(a, "image inspect"):
 		if id, ok := f.loaded[c.Args[len(c.Args)-1]]; ok {
 			return []byte(id + "\n"), nil
@@ -694,6 +699,72 @@ func TestOfflineRunsTheLoadedImagesByTagAndNeverPulls(t *testing.T) {
 	f := e.readEnv()
 	if get(f, "STOWAGE_IMAGE_API") != "ghcr.io/acme/notes/notes-api:1.0.0" || get(f, FrontImageVar) != "ghcr.io/acme/notes/notes-front:1.0.0" {
 		t.Fatalf("%s %s", get(f, "STOWAGE_IMAGE_API"), get(f, FrontImageVar))
+	}
+}
+
+// An archive a classic image store saved, loaded in a containerd one, gets a manifest no registry
+// published: its ID is none the release records, and it is told by what its config runs.
+func TestAnOfflineArchiveOfTheOtherImageStoreIsTheReleases(t *testing.T) {
+	t.Parallel()
+	const (
+		l1 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+		l2 = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+		l3 = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	)
+	conf := []byte(`{"architecture":"amd64","os":"linux","config":{"Entrypoint":["/api"],"Env":["A=1"],"User":"10001","StopSignal":"SIGINT","Healthcheck":{"Test":["CMD","/api","ok"],"Interval":5000000000}},"rootfs":{"type":"layers","diff_ids":["` + l1 + `","` + l2 + `"]}}`)
+	named := fmt.Sprintf("sha256:%x", sha256.Sum256(conf))
+	e := newEnv(t)
+	e.r, e.self = testInstallerKeys(t, "1.0.0", 1, nil, func(m *release.Manifest) { m.Artifacts.Configs["api"] = named }, payload.Files{payload.ConfigsDir + "api.json": conf})
+	for _, k := range []string{"front", "chown", "web", "postgres"} {
+		e.docker.loaded["ghcr.io/acme/notes/notes-"+k+":1.0.0"] = manifest
+	}
+	const ref = "ghcr.io/acme/notes/notes-api:1.0.0"
+	const api = `{"ID":"sha256:made","Layers":["` + l1 + `","` + l2 + `"],"Config":{"Entrypoint":["/api"],"Env":["A=1"],"User":"10001","StopSignal":"SIGINT","Healthcheck":{"Test":["CMD","/api","ok"],"Interval":5000000000},"Labels":{"x":"y"}}}`
+	e.docker.loaded[ref] = "sha256:made"
+	offline := func(o *Options) { o.Offline = true }
+	for name, edit := range map[string][2]string{
+		"another layer":      {`"` + l2 + `"`, `"` + l3 + `"`},
+		"a layer less":       {`,"` + l2 + `"`, ``},
+		"another entrypoint": {`["/api"]`, `["/bin/sh"]`},
+		"another variable":   {`"A=1"`, `"A=2"`},
+		"another user":       {`"10001"`, `"0"`},
+		"another signal":     {`"SIGINT"`, `"SIGKILL"`},
+		"another check":      {`"ok"`, `"no"`},
+		"no check":           {`"Healthcheck":{"Test":["CMD","/api","ok"],"Interval":5000000000},`, ``},
+	} {
+		changed := strings.Replace(api, edit[0], edit[1], 1)
+		if changed == api {
+			t.Fatalf("%s: nothing changed", name)
+		}
+		e.docker.runs = map[string]string{ref: changed}
+		if err := e.install(offline); err == nil || !strings.Contains(err.Error(), "notes-api:1.0.0 is sha256:made, not the release's image") {
+			t.Errorf("%s: %v", name, err)
+		}
+		e.nothingWritten()
+	}
+	e.docker.runs = map[string]string{ref: api}
+	if err := e.install(offline); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(e.docker.ran("pull")); n != 0 {
+		t.Errorf("%d pulls offline", n)
+	}
+}
+
+// A config of the payload is the one the signed manifest names, or the installer is refused.
+func TestLoadRefusesAnImageConfigTheReleaseDoesNotName(t *testing.T) {
+	t.Parallel()
+	r, _ := testInstaller(t, "1.0.0")
+	man, err := r.Manifest.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, _ := json.Marshal(r.Spec)
+	for _, n := range []string{"api", "none"} {
+		_, err := Load(payload.Files{payload.Release: man, payload.Spec: view, payload.Compose: r.Compose, payload.ConfigsDir + n + ".json": []byte("{}")})
+		if err == nil || !strings.Contains(err.Error(), "images/"+n+".json is not the config the release manifest names") {
+			t.Errorf("%s: %v", n, err)
+		}
 	}
 }
 

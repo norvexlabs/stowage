@@ -547,7 +547,9 @@ The release manifest is an OCI artifact, media type `application/vnd.stowage.rel
     "images": { "admin-api": "sha256:…", "proxy": "sha256:…", "front": "sha256:…" }, // + the front
     "manifests": { "admin-api": "sha256:…", "proxy": "sha256:…", "front": "sha256:…" }, // linux/amd64 manifest digests
     "configs": { "admin-api": "sha256:…", "proxy": "sha256:…", "front": "sha256:…" },   // linux/amd64 config digests
-    // an offline install accepts a loaded image whose ID is its image, manifest or config digest
+    // an offline install accepts a loaded image whose ID is its image, manifest or config digest,
+    // or one that runs what the config named here runs (the payload carries each: an archive a
+    // classic image store saved gets a manifest, so an ID, of its own in a containerd one)
     "os": "sha256:…",
     "disks": { "qcow2": "sha256:…" },
     "chart": { "repository": "charts/atlas-stable", "version": "0.412.0", "digest": "sha256:…" },
@@ -1064,8 +1066,8 @@ versions; each row's probe was run on 2026-12-03.
    extracts the binary into a private directory under the current directory (not `/tmp`, often
    `noexec` on a hardened host), runs it with the script's arguments and removes it. The binary
    carries the operator docs (`docs`) and the release's payload — the manifest, the compose file,
-   the spec's runtime view and the trusted keys, appended to the executable — so an offline install
-   needs nothing else. First question: shape `docker | k8s | vm` (or `--shape`).
+   the spec's runtime view, the trusted keys and, for a Docker shape, each image's config, appended
+   to the executable — so an offline install needs nothing else. First question: shape `docker | k8s | vm` (or `--shape`).
    A script is kept and run again, and Docker keeps the image it printed it from unless told
    `--pull always`: an operator would get an earlier release's behaviour with no sign that a later
    one exists. So the extracted binary, and it alone, first reads its channel's signed pointer and
@@ -2055,7 +2057,8 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   the bridges alone; the front reaches it at the host's gateway. In loopback mode TLS is the
   outer proxy's, as for HTTP routes: the stream passes in the clear on the loopback address
   alone. On Kubernetes the chart owns ingress, so it gets the route's `tls` in its values and
-  terminates it (a Gateway's `TLSRoute`). Rejected: a terminator service Stowage would add per
+  terminates it (a Gateway's `TLSRoute`). A client that has not ended its handshake in 60 seconds is
+  closed (caddy-l4's own bound, kept). Rejected: a terminator service Stowage would add per
   route (a second certificate store and renewal), and the front exporting its leaf to the
   service (the key leaving the front, and the service's TLS stack judging it). Deferred: a
   connection bound (caddy-l4 has no concurrency limit) and the PROXY protocol to the upstream.

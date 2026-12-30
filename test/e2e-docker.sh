@@ -603,4 +603,44 @@ result "$WORK/uninstall.json" "done"
 [[ ! -e $D.registry-login.json ]] || fail "uninstall --data left the install's login"
 D=$D1 APP_PORT=$APP1 API_PORT=$API1
 
+step "--offline from archives of the classic image store's format: images no registry digest names, under a registry that does not exist; another image under a tag is refused"
+AWAY=stowage-e2e-$RUN.invalid/notes
+CLEANUP+=("docker images --format '{{.Repository}}:{{.Tag}}' | grep -F '$AWAY/' | xargs -r docker rmi >/dev/null 2>&1")
+loaded=0 renamed=0
+while read -r ref; do
+	k=${ref#"$REG/notes/"} k=${k%@*}
+	docker tag "$ref" "$AWAY/$k:3.0.0"
+	docker save --platform linux/amd64 -o "$WORK/$k.tar" "$AWAY/$k:3.0.0" || fail "docker save $k"
+	docker rmi "$AWAY/$k:3.0.0" >/dev/null
+	# What a classic store's save lacks: without them, the load makes a manifest of its own.
+	tar --delete -f "$WORK/$k.tar" index.json oci-layout
+	docker load -q -i "$WORK/$k.tar" >/dev/null || fail "docker load $k"
+	rm "$WORK/$k.tar"
+	loaded=$((loaded + 1))
+	[[ $(docker image inspect -f '{{.Id}}' "$AWAY/$k:3.0.0") == "$(docker image inspect -f '{{.Id}}' "$ref")" ]] || renamed=$((renamed + 1))
+done < <({
+	sed -n "s/^STOWAGE_\(IMAGE_[A-Z_]*\|FRONT_IMAGE\|CHOWN_IMAGE\)='\{0,1\}\([^']*\)'\{0,1\}\$/\2/p" "$D/.env"
+	# The backup runner, which .env does not record: the registry names it, as the engine lists one
+	# name of an image that has several.
+	echo "$REG/notes/notes-backup@$(digest_of notes/notes-backup:3.0.0)"
+} | sort -u)
+((loaded == 6)) || fail "$loaded images of the release archived, not 6: api, web, postgres, front, chown, backup"
+# On a containerd store, every ID is new: without one, this step would prove nothing.
+[[ $(docker info --format '{{.DriverStatus}}') != *io.containerd.snapshotter* ]] || ((renamed == loaded)) || fail "$renamed of $loaded loaded images have an ID of their own"
+D=$WORK/stowage-e2e-away
+CLEANUP+=('D=$WORK/stowage-e2e-away remove_install')
+APP_PORT=$(free_port)
+API_PORT=$(free_port)
+away() { "${OPERATOR[@]}" "$D1/notes-stow" --no-input --offline --dir "$D" --ports "app=$APP_PORT,api=$API_PORT" --set ADMIN_EMAIL=admin@notes.test --registry "$AWAY" >"$WORK/away.log" 2>&1; }
+docker tag "$AWAY/notes-api:3.0.0" "$AWAY/notes-api:kept"
+docker tag "$AWAY/notes-web:3.0.0" "$AWAY/notes-api:3.0.0"
+! away || fail "--offline took the web image under the api's tag"
+grep -q "$AWAY/notes-api:3.0.0 is sha256:[0-9a-f]*, not the release's image" "$WORK/away.log" || { cat "$WORK/away.log"; fail "--offline refused for another reason"; }
+[[ ! -e $D/.env ]] || fail "a refused --offline left an install"
+docker tag "$AWAY/notes-api:kept" "$AWAY/notes-api:3.0.0"
+away || { cat "$WORK/away.log"; fail "--offline from the archives"; }
+running 3.0.0 3
+"${OPERATOR[@]}" "$D/notes-stow" uninstall --dir "$D" --data --yes >"$WORK/away-down.log" 2>&1 || { cat "$WORK/away-down.log"; fail "uninstall of the offline install"; }
+D=$D1 APP_PORT=$APP1 API_PORT=$API1
+
 printf '\nPASS\n'

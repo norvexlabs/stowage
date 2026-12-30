@@ -475,6 +475,7 @@ func printBackupSettings(w io.Writer, ctl string, s BackupSettings) {
 	if !s.Configured {
 		fmt.Fprintf(w, "no backup is configured: `%s backup config --destination remote:path --rclone-config FILE --recipient age1…` sets one (or --keep-local N for none)\n", ctl)
 		fmt.Fprintf(w, "profiles     %s (default %s)\n", strings.Join(s.Profiles, ", "), s.Profile)
+		printKeptBackups(w, ctl, s)
 		return
 	}
 	rc := "not set"
@@ -494,6 +495,7 @@ func printBackupSettings(w io.Writer, ctl string, s BackupSettings) {
 		fmt.Fprintf(w, "destination  %s\n", s.Destination)
 		fmt.Fprintf(w, "rclone       %s\n", rc)
 	}
+	printKeptBackups(w, ctl, s)
 	fmt.Fprintf(w, "recipients   %s\n", strings.Join(s.Recipients, ", "))
 	if s.KeepLocal == 0 {
 		fmt.Fprintf(w, "retention    %s\n", keep)
@@ -506,6 +508,17 @@ func printBackupSettings(w io.Writer, ctl string, s BackupSettings) {
 	case s.Open:
 		fmt.Fprintln(w, "open         the app socket may change the destination, the recipients and the retention too (--close)")
 	}
+}
+
+// printKeptBackups says what earlier settings left on the host, which these never prune: they hold
+// the disk the stack's data shares until each is removed.
+func printKeptBackups(w io.Writer, ctl string, s BackupSettings) {
+	k := s.KeptOnHost
+	if k == nil || s.KeepLocal > 0 {
+		return
+	}
+	fmt.Fprintf(w, "on the host  %d kept by earlier settings, %s: never pruned (`%s backup list` marks each local, `%s backup remove OBJECT` deletes one)\n",
+		k.Backups, size(uint64(k.Bytes)), ctl, ctl)
 }
 
 func orNone(s string) string {

@@ -487,15 +487,24 @@ func (c *Client) Copy(ctx context.Context, src name.Reference, dst name.Referenc
 
 // PlatformImage returns the manifest and config digests of ref's image for platform (ImageFor).
 func (c *Client) PlatformImage(ctx context.Context, ref name.Digest, platform v1.Platform) (manifest, config v1.Hash, err error) {
+	manifest, config, _, err = c.PlatformConfig(ctx, ref, platform)
+	return manifest, config, err
+}
+
+// PlatformConfig is PlatformImage with the config itself, the bytes its digest names.
+func (c *Client) PlatformConfig(ctx context.Context, ref name.Digest, platform v1.Platform) (manifest, config v1.Hash, raw []byte, err error) {
 	img, err := c.ImageFor(ctx, ref, platform)
 	if err != nil {
-		return v1.Hash{}, v1.Hash{}, err
+		return manifest, config, nil, err
 	}
 	if manifest, err = img.Digest(); err != nil {
-		return v1.Hash{}, v1.Hash{}, err
+		return manifest, config, nil, err
 	}
-	config, err = img.ConfigName()
-	return manifest, config, err
+	if config, err = img.ConfigName(); err != nil {
+		return manifest, config, nil, err
+	}
+	raw, err = img.RawConfigFile()
+	return manifest, config, raw, err
 }
 
 // ImageFor reads the image ref names for platform (os/arch[/variant]): an index's first entry for
@@ -509,7 +518,7 @@ func (c *Client) ImageFor(ctx context.Context, ref name.Reference, platform v1.P
 		return nil, err
 	}
 	if d == nil {
-		return nil, fmt.Errorf("%s: no such manifest", ref)
+		return nil, fmt.Errorf("%s: %w", ref, ErrNoManifest)
 	}
 	var img v1.Image
 	if d.MediaType.IsIndex() {
@@ -547,6 +556,9 @@ func (c *Client) ImageFor(ctx context.Context, ref name.Reference, platform v1.P
 	}
 	return img, nil
 }
+
+// ErrNoManifest is ImageFor's refusal of a reference the registry holds nothing at.
+var ErrNoManifest = errors.New("no such manifest")
 
 // ErrNoPlatform is ImageFor's refusal of a reference holding no image for the platform asked.
 var ErrNoPlatform = errors.New("no image for this platform")

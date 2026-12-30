@@ -736,6 +736,22 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
+// publisherOf is publisher, the configs of m's images read as a ship of m reads them.
+func (e *env) publisherOf(m *release.Manifest) *Publisher {
+	e.t.Helper()
+	p, _ := e.publisher()
+	return withConfigs(e.t, p, m)
+}
+
+func withConfigs(t *testing.T, p *Publisher, m *release.Manifest) *Publisher {
+	t.Helper()
+	p.imageConfigs = map[string][]byte{}
+	if err := p.readImageConfigs(context.Background(), m, nil); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 func (e *env) publisher() (*Publisher, string) {
 	e.t.Helper()
 	p, err := project.Open(e.root, "")

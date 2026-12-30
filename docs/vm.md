@@ -1656,7 +1656,10 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   verb follows and waits for: done, it prints that the destination is reachable and writable;
   failed, it fails with the destination's reason; with `keep_local` settings it is refused (409,
   `the backups are kept on the host (keep_local): there is no destination to verify`). A release whose spec has no `pg-age-rclone` backup refuses every
-  `backup` verb (409), but the timer's run. `backup status` shows a backup running, the one an
+  `backup` verb (409), but the timer's run. `backup status` and `backup config` count what the host
+  keeps (`kept_on_host` in JSON, its `bytes` with the volumes' archives); under settings that keep
+  none there, or with none set, no setting prunes it, and they say so (`on the host  N kept by
+  earlier settings, SIZE: never pruned (…)`): `backup remove` deletes each. `backup status` shows a backup running, the one an
   `upgrade` takes first included.
 - `backup remove OBJECT` deletes one backup `backup list` names — of a profile the release dropped,
   kept on the host by settings changed since, or any other — for good: its dump (or manifest), its
@@ -2080,7 +2083,7 @@ showed another plan: look again`), `GET updates?channel=&version=` (`left_by_rol
   "dns", "revert_secs"}`; `ipv6` absent is off), `POST network/confirm`, `POST network/revert`, `POST network/reset`
   (`{"revert_secs"}`), each answering `{"message", "override", "pending"}`, `GET backup/config`
   (`{"configured", "destination", "rclone_config_set", "rclone_config_from" (`operator`, or `unknown`: not run), "recipients", "retention_days", "schedule",
-  "profile", "profiles", "locked", "open"}`), `POST backup/config` (`{"destination", "rclone_config", "recipients",
+  "profile", "profiles", "locked", "open"}`, and `kept_on_host`, `{"backups", "bytes"}`, when the host keeps any), `POST backup/config` (`{"destination", "rclone_config", "recipients",
   "retention_days", "schedule", "profile", "lock", "open"}`: a field left out, or an empty `recipients`, keeps its
   value; answers the settings; `lock`, which `backup config --lock` / `--unlock` set, and `open`,
   which `--open` / `--close` set, alone or with other settings, are the operator's: refused on the

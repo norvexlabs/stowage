@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +36,10 @@ type Release struct {
 	Nftables map[string][]byte
 	// NftByInput are the tables an input picks, by service, then by the input's value.
 	NftByInput map[string]map[string][]byte
+	// ImageConfigs are the linux/amd64 configs of the release's images, by image, each the one the
+	// manifest names by digest (artifacts.configs): what tells an image an operator loaded. None in
+	// an OS bundle's payload, nor in one an earlier Stowage made.
+	ImageConfigs map[string][]byte
 	// Pull is the project's pull account, baked in at ship time; nil when the project has none.
 	Pull *payload.Account
 	// Bootstrap: the run was started by the bootstrap script (FromBootstrap), so every verb
@@ -69,8 +74,16 @@ func Load(files payload.Files) (*Release, error) {
 		return nil, fmt.Errorf("payload: the spec's short name is %q, the release's %q", s.Short(), m.ShortName)
 	}
 	r := &Release{Manifest: m, Spec: &s, Compose: files[payload.Compose], Keys: payloadKeys(files),
-		Nftables: map[string][]byte{}, NftByInput: map[string]map[string][]byte{}}
+		Nftables: map[string][]byte{}, NftByInput: map[string]map[string][]byte{}, ImageConfigs: map[string][]byte{}}
 	for n, b := range files {
+		if k, ok := strings.CutPrefix(n, payload.ConfigsDir); ok {
+			k, _ = strings.CutSuffix(k, ".json")
+			if want := m.Artifacts.Configs[k]; want == "" || want != fmt.Sprintf("sha256:%x", sha256.Sum256(b)) {
+				return nil, fmt.Errorf("payload: %s is not the config the release manifest names for an image of its own (artifacts.configs)", n)
+			}
+			r.ImageConfigs[k] = b
+			continue
+		}
 		if t, ok := strings.CutPrefix(n, payload.NftablesDir); ok {
 			t, nft := strings.CutSuffix(t, ".nft")
 			name, value, picked := strings.Cut(t, "/")

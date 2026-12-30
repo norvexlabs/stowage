@@ -128,6 +128,9 @@ type Publisher struct {
 	marked []name.Tag
 	// snap is the tags a prune's removals judge holders by (nil: none, each untag reads them).
 	snap tagSnapshot
+	// imageConfigs are the linux/amd64 configs of the images of the release being shipped, by
+	// digest, which its installer carries (installerFiles).
+	imageConfigs map[string][]byte
 	// lastIndex is the installer index installerIndex made last, by what it was made of: a ship
 	// making the kept release's again has it.
 	lastIndex struct {
@@ -1103,6 +1106,37 @@ func (p *Publisher) planShip(ctx context.Context, o *ShipOptions) (*shipPlan, er
 	return sp, nil
 }
 
+// readImageConfigs reads into imageConfigs the config of each image of m, a published release: from
+// the registry, or for an image plans copies again (its tag gone), from where it is copied.
+func (p *Publisher) readImageConfigs(ctx context.Context, m *release.Manifest, plans []*imagePlan) error {
+	if p.Project.Spec.Shapes.Docker == nil {
+		return nil // its installer carries none (installerFiles)
+	}
+	platform, err := v1.ParsePlatform(graph.Platform)
+	if err != nil {
+		return err
+	}
+	for _, k := range slices.Sorted(maps.Keys(m.Artifacts.Images)) {
+		d, err := p.Registry.Digest(p.imageRepo(k), m.Artifacts.Images[k])
+		if err != nil {
+			return err
+		}
+		_, h, raw, err := p.Registry.PlatformConfig(ctx, d, *platform)
+		if errors.Is(err, registry.ErrNoManifest) {
+			if i := slices.IndexFunc(plans, func(pl *imagePlan) bool {
+				return pl.image == k && pl.action == actCopy && pl.from.DigestStr() == d.DigestStr()
+			}); i >= 0 {
+				_, h, raw, err = p.Upstream.PlatformConfig(ctx, plans[i].from, *platform)
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("image %s: %w", k, err)
+		}
+		p.imageConfigs[h.String()] = raw
+	}
+	return nil
+}
+
 // Ship publishes the project's current tree as a release of the channel.
 func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 	s := p.Project.Spec
@@ -1134,7 +1168,20 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 	// written: the same release makes the same installer, and on an immutable channel one that
 	// would differ is refused here.
 	var keptInstaller v1.ImageIndex
-	if existing != nil && existing.Manifest.Inputs == relNode.Inputs {
+	p.imageConfigs = map[string][]byte{}
+	readable := existing != nil && existing.Manifest.Inputs == relNode.Inputs
+	if readable {
+		err := p.readImageConfigs(ctx, existing.Manifest, plans)
+		switch gone := errors.Is(err, registry.ErrNoManifest); {
+		case gone && ch.Mutable:
+			readable = false // an image is gone: built again below, and the installer with it
+		case gone:
+			return nil, fmt.Errorf("%s %s is published on the immutable channel %s, and one of its images is gone: %w; publish a new revision (--revision %d)", s.Name, tag, o.Channel, err, o.Revision+1)
+		case err != nil:
+			return nil, err
+		}
+	}
+	if readable {
 		img, err := p.installerIndex(existing.Manifest)
 		if err != nil {
 			return nil, fmt.Errorf("installer: %w", err)
@@ -1209,11 +1256,12 @@ func (p *Publisher) Ship(ctx context.Context, o ShipOptions) (*Ref, error) {
 		if err != nil {
 			return nil, err
 		}
-		pm, pc, err := p.Registry.PlatformImage(ctx, d, *platform)
+		pm, pc, raw, err := p.Registry.PlatformConfig(ctx, d, *platform)
 		if err != nil {
 			return nil, fmt.Errorf("image %s: %w", pl.image, err)
 		}
 		manifests[pl.image], configs[pl.image] = pm.String(), pc.String()
+		p.imageConfigs[pc.String()] = raw
 		toSign = append(toSign, p.signImage(d, sbom.Platform, "image "+pl.image))
 	}
 	if p.signed() {

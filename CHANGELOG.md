@@ -3,6 +3,27 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.78.0]
+
+### Added
+
+- `backup status` and `backup config` say how many backups the host still keeps, and their size, once the
+  settings send backups elsewhere: no setting prunes those, and `backup remove` deletes each (Docker and VM;
+  `kept_on_host` in JSON).
+
+### Changed
+
+- The front takes caddy-l4 0.1.3: on an L4 route it terminates TLS on, a client that has not ended its
+  handshake in 60 seconds is closed, where it held its connection for as long as it liked.
+- The installer carries each image's config, for a project with a `docker` shape. A re-ship of a release on
+  an immutable channel whose image is gone from the registry is refused before anything is written, unless
+  the image is mirrored from upstream, which is put back.
+
+### Fixed
+
+- `--offline` accepts an image archive made on a Docker host with the other image store (classic or
+  containerd): the right image was refused as `not the release's image`.
+
 ## [0.77.0] - 2026-12-30
 
 ### Added

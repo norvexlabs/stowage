@@ -124,6 +124,10 @@ type BackupSettings struct {
 	// KeepLocal is how many of a profile's backups are kept on the host; 0: they go to the
 	// destination.
 	KeepLocal int `json:"keep_local,omitempty"`
+	// KeptOnHost is what the host keeps, whatever the settings (a backup of a KeepLocal since
+	// changed stays, and no setting prunes it); absent when it keeps none, or when its directory
+	// cannot be read, which `backup list` tells.
+	KeptOnHost *KeptBackups `json:"kept_on_host,omitempty"`
 	// Locked: the settings are the operator's; the app socket may not change them.
 	Locked bool `json:"locked"`
 	// Open: the operator lets the app socket change where the backups go, who decrypts them and
@@ -131,6 +135,26 @@ type BackupSettings struct {
 	Open bool `json:"open"`
 	// Profiles are the ones the release declares.
 	Profiles []string `json:"profiles"`
+}
+
+// KeptBackups are the backups kept on the host (LocalBackupsDir): how many, and the bytes they and
+// their volumes' archives hold.
+type KeptBackups struct {
+	Backups int   `json:"backups"`
+	Bytes   int64 `json:"bytes"`
+}
+
+// keptOnHost is what the host keeps, nil when nothing.
+func (h *Hostd) keptOnHost() *KeptBackups {
+	last, parts, err := (localStore{name: h.R.Spec.Name, dir: LocalBackupsDir(h.O.Dir)}).entries()
+	if err != nil || len(last)+len(parts) == 0 {
+		return nil
+	}
+	k := &KeptBackups{Backups: len(last)}
+	for _, e := range slices.Concat(last, parts) {
+		k.Bytes += e.size
+	}
+	return k
 }
 
 // BackupConfigRequest is POST /v1/backup/config's body: a field left out keeps its value
@@ -516,6 +540,7 @@ func (h *Hostd) backupSettings(c *BackupConfig, pg *providers.AgeRclone) BackupS
 		s = BackupSettings{Configured: true, Destination: c.Destination, RcloneConfigSet: c.RcloneConfig != "", RcloneConfigFrom: from, Recipients: c.Recipients,
 			RetentionDays: c.RetentionDays, Schedule: c.Schedule, Profile: c.Profile, KeepLocal: c.KeepLocal, Profiles: s.Profiles, Locked: locked, Open: open}
 	}
+	s.KeptOnHost = h.keptOnHost()
 	return s
 }
 

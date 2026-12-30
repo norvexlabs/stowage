@@ -131,7 +131,8 @@ func (p *Publisher) PullUnset() (string, error) {
 }
 
 // installerFiles is the payload the installer carries: the release manifest, the spec's runtime
-// view, the compose file, the trusted public keys and the pull account. The manifest is carried
+// view, the compose file, the trusted public keys, the pull account and, for a Docker shape, each
+// image's config, by which an offline install tells an image loaded from an archive. The manifest is carried
 // without the installer's own digest and without a yank, which is read from the registry: a yank
 // never changes the installer.
 func (p *Publisher) installerFiles(m *release.Manifest) (payload.Files, error) {
@@ -141,7 +142,18 @@ func (p *Publisher) installerFiles(m *release.Manifest) (payload.Files, error) {
 	if err != nil {
 		return nil, err
 	}
-	return p.payloadFiles(payload.Release, man, p.Project.Spec.RuntimeView())
+	files, err := p.payloadFiles(payload.Release, man, p.Project.Spec.RuntimeView())
+	if err != nil || p.Project.Spec.Shapes.Docker == nil {
+		return files, err
+	}
+	for _, k := range slices.Sorted(maps.Keys(m.Artifacts.Configs)) {
+		raw, ok := p.imageConfigs[m.Artifacts.Configs[k]]
+		if !ok {
+			return nil, fmt.Errorf("image %s: its config %s was not read", k, m.Artifacts.Configs[k])
+		}
+		files[payload.ConfigsDir+k+".json"] = raw
+	}
+	return files, nil
 }
 
 // payloadFiles is an installer's payload with the manifest man at file and the spec's view.

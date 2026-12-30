@@ -44,7 +44,10 @@ const (
 	// NftablesDir holds each service's nftables table (services.<name>.nftables) as <name>.nft,
 	// and a table an input picks as <name>/<value>.nft, a file by each value.
 	NftablesDir = "nftables/"
-	Pull        = "pull.json" // the project's pull account (Account), when registry.pull is a token
+	// ConfigsDir holds each image's linux/amd64 config, as published, as <image>.json: the bytes the
+	// release manifest's artifacts.configs names.
+	ConfigsDir = "images/"
+	Pull       = "pull.json" // the project's pull account (Account), when registry.pull is a token
 )
 
 // Account is a registry login baked into an installer: the project's read-only pull account.

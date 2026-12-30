@@ -199,7 +199,7 @@ func TestAChartThatWouldDifferIsRefusedOnAnImmutableChannel(t *testing.T) {
 			c.Digest = d
 			m.Artifacts.Chart = &c
 		}
-		p, _ := e.publisher()
+		p := e.publisherOf(&m)
 		img, err := p.installerIndex(&m)
 		if err != nil {
 			t.Fatal(err)
