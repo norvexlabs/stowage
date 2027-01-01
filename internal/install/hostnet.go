@@ -324,9 +324,10 @@ func (in *Installer) hostNetwork(ctx context.Context, m *composeModel, taken map
 			hn.open = append(hn.open, peerPort{n, "tcp"})
 		}
 	}
-	// The front's routes to a target, and the ports a target exposes, are reached from the stack.
-	for _, r := range in.R.Spec.Front.Routes {
-		name, port, _ := strings.Cut(r.Upstream, ":")
+	// What the front dials on a target (a route's upstream or authentication service), and the
+	// ports a target exposes, are reached from the stack.
+	for _, d := range in.R.Spec.Front.Dials() {
+		name, port, _ := strings.Cut(d, ":")
 		if n, err := strconv.Atoi(port); err == nil && hn.targets[name] {
 			hn.open = append(hn.open, peerPort{n, "tcp"})
 		}

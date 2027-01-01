@@ -526,20 +526,20 @@ func (in *Installer) frontVars(env *EnvFile, mode string, pub publish, domains m
 		env.Set(HTTPSPortVar, strconv.Itoa(pub.ports["https"]))
 	}
 	for _, r := range in.R.Spec.Front.Routes {
-		routeVars(env, mode, r, pub, domains[r.Name])
+		routeVars(env, in.R.Spec.L4.Routes, mode, r, pub, domains[r.Name])
 	}
 }
 
 // routeVars records route r's URL as the front serves it, and in loopback mode its port: in
 // loopback mode its port on pub's address; in a TLS mode its domain on the public HTTPS port.
-func routeVars(env *EnvFile, mode string, r spec.Route, pub publish, domain string) {
+func routeVars(env *EnvFile, l4 []spec.L4Route, mode string, r spec.Route, pub publish, domain string) {
 	if mode == Loopback {
 		env.Set(PortVar(r.Name), strconv.Itoa(pub.ports[r.Name]))
 		env.Set(spec.URLVar(r.Name), "http://"+urlHost(pub.addr)+":"+strconv.Itoa(pub.ports[r.Name])+r.Path)
 		return
 	}
 	port := ""
-	if p := publicHTTPSPort(mode, strconv.Itoa(pub.ports["https"])); p != "443" {
+	if p := spec.PublicHTTPSPort(l4, mode, strconv.Itoa(pub.ports["https"])); p != "443" {
 		port = ":" + p
 	}
 	env.Set(spec.URLVar(r.Name), "https://"+domain+port+r.Path)
@@ -547,13 +547,16 @@ func routeVars(env *EnvFile, mode string, r spec.Route, pub publish, domain stri
 
 // routePaths gives each route's recorded URL the release's domain and path, as the front serves
 // them: in a TLS mode its domain input's recorded value and the public HTTPS port; in loopback
-// mode the address and port the install chose, with the release's path.
+// mode the address and port the install chose, with the release's path. A public HTTPS port that
+// is no longer the recorded URLs' (an L4 route on TCP 443 added or dropped: spec.PublicHTTPSPort)
+// is said: what forwards to this host follows it.
 func (in *Installer) routePaths(env *EnvFile, mode string) error {
 	get := func(k string) string { v, _ := env.Get(k); return v }
 	port := ""
-	if p := publicHTTPSPort(mode, get(HTTPSPortVar)); p != "443" {
+	if p := spec.PublicHTTPSPort(in.R.Spec.L4.Routes, mode, get(HTTPSPortVar)); p != "443" {
 		port = ":" + p
 	}
+	moved := false
 	for _, r := range in.R.Spec.Front.Routes {
 		k := spec.URLVar(r.Name)
 		v, ok := env.Get(k)
@@ -561,6 +564,10 @@ func (in *Installer) routePaths(env *EnvFile, mode string) error {
 			continue
 		}
 		if mode != Loopback {
+			if u, err := url.Parse(v); err == nil && !moved && ":"+cmp.Or(u.Port(), "443") != cmp.Or(port, ":443") {
+				moved = true
+				in.O.logf("warning: the routes' URLs now name port %s, not %s: clients must reach the front there (this host's port %s)", cmp.Or(strings.TrimPrefix(port, ":"), "443"), cmp.Or(u.Port(), "443"), get(HTTPSPortVar))
+			}
 			env.Set(k, "https://"+get(r.DomainInput)+port+r.Path)
 			continue
 		}
@@ -575,7 +582,7 @@ func (in *Installer) routePaths(env *EnvFile, mode string) error {
 }
 
 // acmeForward reminds, when the front's ports change from was's (nil on a first install), that
-// Let's Encrypt's HTTP challenge reaches ports 80 and 443.
+// Let's Encrypt's challenges reach ports 80 and 443.
 func (in *Installer) acmeForward(was, env *EnvFile) {
 	get := func(f *EnvFile, k string) string { v, _ := f.Get(k); return v }
 	http, https := get(env, HTTPPortVar), get(env, HTTPSPortVar)
@@ -585,8 +592,12 @@ func (in *Installer) acmeForward(was, env *EnvFile) {
 	if was != nil && get(was, HTTPPortVar) == http && get(was, HTTPSPortVar) == https {
 		return
 	}
-	// The front serving L4 routes alone publishes its HTTP port alone: the HTTP-01 challenge's.
-	if _, served := frontServed(in.R.Spec.Front, in.R.Spec.L4.Routes, "acme"); !served {
+	// The front serving L4 routes alone publishes its HTTP port alone, and one beside an L4 route
+	// on 443 never gets that port: the HTTP-01 challenge's is the one Let's Encrypt reaches.
+	if _, served := frontServed(in.R.Spec.Front, in.R.Spec.L4.Routes, "acme"); !served || spec.L4HoldsHTTPS(in.R.Spec.L4.Routes) {
+		if served {
+			in.O.logf("the routes' URLs name port %s, as an L4 route holds 443: clients must reach it here", https)
+		}
 		if http != "80" {
 			in.O.logf("Let's Encrypt reaches each domain on port 80: forward it to %s here; IPv6 forwards no port, so a domain whose AAAA record names this host is reached on 80 itself", http)
 		}

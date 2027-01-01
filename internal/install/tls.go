@@ -558,16 +558,6 @@ var tlsModeInputs = []tlsModeInput{
 	{spec.Input{Key: CloudflareTokenVar, Prompt: "Cloudflare API token (Zone DNS Edit on each domain's zone)", Required: true, Secret: true}, checkCloudflareToken, []string{"dns-cloudflare"}},
 }
 
-// publicHTTPSPort is the HTTPS port clients reach: with acme always 443, which its challenge
-// needs public (moved host ports sit behind a forward); otherwise — dns-cloudflare's DNS challenge
-// needs no port — the host port.
-func publicHTTPSPort(mode, hostPort string) string {
-	if mode == "acme" {
-		return "443"
-	}
-	return hostPort
-}
-
 const hsts = `header Strict-Transport-Security "max-age=31536000; includeSubDomains"`
 
 // hstsOwn is the HSTS header binding a route's own name alone, for a front with
@@ -594,16 +584,16 @@ func hstsHeader(f spec.Front) string {
 // client certificate chaining to the install's client CA (clientCA: one was given), and refuses
 // everyone while none was.
 func tlsCaddyfile(f spec.Front, l4 []spec.L4Route, mode string, domains map[string]string, acme acmeIssuer, httpsPort string, clientCA bool, get func(string) string, logins map[string]login) string {
-	public := publicHTTPSPort(mode, httpsPort)
+	public := spec.PublicHTTPSPort(l4, mode, httpsPort)
 	var b strings.Builder
 	b.WriteString("# Written by the installer from the project's front routes; rewritten on every run.\n")
 	// HTTP/1.1 and HTTP/2 only: HTTP/3 would need UDP published, probed and forwarded too.
 	fmt.Fprintf(&b, "{\n\tadmin off\n\tpersist_config off\n\thttp_port 80\n\thttps_port 443\n\tservers {\n\t\tprotocols h1 h2\n\t}\n")
 	switch mode {
 	case "acme", "dns-cloudflare":
-		if _, https := frontServed(f, l4, mode); mode == "acme" && !https {
-			// The front publishes HTTP alone (frontServed): the TLS-ALPN challenge, on HTTPS,
-			// would fail before HTTP-01 is tried.
+		if _, https := frontServed(f, l4, mode); mode == "acme" && (!https || spec.L4HoldsHTTPS(l4)) {
+			// The front publishes HTTP alone (frontServed), or an L4 route holds 443: the TLS-ALPN
+			// challenge, on 443, would fail before HTTP-01 is tried.
 			b.WriteString("\tcert_issuer acme {\n\t\tdisable_tlsalpn_challenge\n\t}\n")
 		} else if mode == "acme" {
 			b.WriteString("\tcert_issuer acme\n")

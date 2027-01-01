@@ -657,6 +657,7 @@ func TestRoutesGivenOneDomainAreRefusedWhereTheyClash(t *testing.T) {
 		t.Errorf("a domain recorded empty: %v", err)
 	}
 	// An upgrade gives each recorded URL the release's path, its host and port kept.
+	in.O.Log = io.Discard
 	env := NewEnvFile()
 	env.Set("STOWAGE_URL_APP", "http://127.0.0.1:9090")
 	env.Set("STOWAGE_URL_IDP", "http://127.0.0.1:9092/old")
@@ -1115,11 +1116,77 @@ func TestARouteRefusesOtherSourcesThenStripsThenAsksTheAuthService(t *testing.T)
 	}
 	r.AllowInput, r.ForwardAuth.URIInput = "", ""
 	// Caddy requires a URI: / without one.
-	if got, want := body(map[string]string{"AUTH": "auth:4180", "AUTH_URI": "/ignored"}), "\troute {\n\t\t"+strips+"\t\tforward_auth auth:4180 {\n\t\t\turi /\n\t\t\tcopy_headers X-Auth-Request-User X-Auth-Request-Email\n\t\t}\n\t\treverse_proxy api:9090 {\n\t\t\tlb_try_duration 5s\n\t\t}\n\t}\n"; got != want {
+	if got, want := body(map[string]string{"AUTH": "auth:4180", "AUTH_URI": "/ignored"}), "\troute {\n\t\t"+strips+"\t\tforward_auth auth:4180 {\n\t\t\turi /?\n\t\t\tcopy_headers X-Auth-Request-User X-Auth-Request-Email\n\t\t}\n\t\treverse_proxy api:9090 {\n\t\t\tlb_try_duration 5s\n\t\t}\n\t}\n"; got != want {
 		t.Errorf("no allowlist, no URI input:\n%s\nwant\n%s", got, want)
 	}
 	if got, want := body(nil), "\trequest_header -X-Auth-Request-*\n\trequest_header -X-Auth-Request-User\n\trequest_header -X-Auth-Request-Email\n\treverse_proxy api:9090 {\n\t\tlb_try_duration 5s\n\t}\n"; got != want {
 		t.Errorf("forward auth off:\n%s\nwant\n%s", got, want)
+	}
+	// Required, an address not given refuses everyone; given, the service is asked.
+	r.ForwardAuth.Required = true
+	if got, want := body(nil), "\troute {\n\t\t"+strips+"\t\trespond 403\n\t\treverse_proxy api:9090 {\n\t\t\tlb_try_duration 5s\n\t\t}\n\t}\n"; got != want {
+		t.Errorf("required, no address:\n%s\nwant\n%s", got, want)
+	}
+	if got := body(map[string]string{"AUTH": "auth:4180"}); strings.Contains(got, "403") || !strings.Contains(got, "\t\tforward_auth auth:4180 {\n\t\t\turi /?\n") {
+		t.Errorf("required, an address:\n%s", got)
+	}
+	// The stack's own service is asked whatever the inputs hold, at the publisher's path, and
+	// waited for while it restarts.
+	r.ForwardAuth = &spec.ForwardAuth{Service: "identity:8080", URI: "/identity/web", CopyHeaders: []string{"X-User"}}
+	if got, want := body(nil), "\troute {\n\t\trequest_header -X-Auth-Request-*\n\t\trequest_header -X-User\n\t\tforward_auth identity:8080 {\n\t\t\turi /identity/web?\n\t\t\tlb_try_duration 5s\n\t\t\tcopy_headers X-User\n\t\t}\n\t\treverse_proxy api:9090 {\n\t\t\tlb_try_duration 5s\n\t\t}\n\t}\n"; got != want {
+		t.Errorf("the stack's service:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Beside an L4 route on TCP 443, an acme front is reached on its own host port: its URLs and its
+// redirect name it, its sites answer there inside, its certificates are proven over HTTP-01
+// alone, and a run says to forward port 80 alone. One on UDP 443 changes nothing.
+func TestAcmeBesideAnL4RouteOn443(t *testing.T) {
+	t.Parallel()
+	const noALPN = "disable_tlsalpn_challenge"
+	for proto, want := range map[string]struct{ url, log string }{
+		"tcp": {"https://a.example.com:8443", "on port 80: forward it to 8080 here"},
+		"udp": {"https://a.example.com", "on ports 80 and 443: forward them to 8080 and 8443 here"},
+	} {
+		f := spec.Front{TLSModes: []string{"acme"}, Routes: []spec.Route{{Name: "app", DomainInput: "APP", Upstream: "web:80"}}}
+		l4 := []spec.L4Route{{Name: "raw", Protocol: proto, Port: 443, Upstream: "raw:443"}}
+		var log bytes.Buffer
+		in := &Installer{R: &Release{Spec: &spec.Spec{Front: f, L4: spec.L4{Routes: l4}}}, O: Options{Log: &log}}
+		env := NewEnvFile()
+		env.Set("STOWAGE_TLS_MODE", "acme")
+		env.Set("APP", "a.example.com")
+		in.frontVars(env, "acme", publish{ports: map[string]int{"http": 8080, "https": 8443}}, map[string]string{"app": "a.example.com"})
+		get := func(k string) string { v, _ := env.Get(k); return v }
+		if got := get("STOWAGE_URL_APP"); got != want.url {
+			t.Errorf("%s: the install's URL %s, want %s", proto, got, want.url)
+		}
+		env.Set("STOWAGE_URL_APP", "https://old")
+		if err := in.routePaths(env, "acme"); err != nil || get("STOWAGE_URL_APP") != want.url {
+			t.Errorf("%s: an upgrade's URL %s (%v), want %s", proto, get("STOWAGE_URL_APP"), err, want.url)
+		}
+		// The recorded https://old names 443: the upgrade says the port its URLs move to, once moved.
+		if got := strings.Count(log.String(), "URLs now name port 8443, not 443"); got != map[string]int{"tcp": 1}[proto] {
+			t.Errorf("%s: an upgrade said %q", proto, log.String())
+		}
+		log.Reset()
+		if err := in.routePaths(env, "acme"); err != nil || log.Len() != 0 {
+			t.Errorf("%s: the next upgrade said %q (%v)", proto, log.String(), err)
+		}
+		in.acmeForward(nil, env)
+		if !strings.Contains(log.String(), want.log) || strings.Contains(log.String(), "URLs name port 8443") != (proto == "tcp") {
+			t.Errorf("%s: said %q, want %q", proto, log.String(), want.log)
+		}
+		cf := tlsCaddyfile(f, l4, "acme", map[string]string{"app": "a.example.com"}, acmeIssuer{}, "8443", false, get, nil)
+		moved := proto == "tcp"
+		for _, w := range []string{noALPN, "\na.example.com, a.example.com:8443 {\n", "redir https://a.example.com:8443{uri} 308"} {
+			if strings.Contains(cf, w) != moved {
+				t.Errorf("%s: %q in the Caddyfile: %v, want %v:\n%s", proto, w, !moved, moved, cf)
+			}
+		}
+		// The front publishes the port its URLs name: a service on the host's network reaches it.
+		if got := len(hostDomains(f, l4, "acme", get)) == 1; got != moved {
+			t.Errorf("%s: a service on the host's network reaches the route: %v, want %v", proto, got, moved)
+		}
 	}
 }
 
@@ -1468,7 +1535,7 @@ func TestTheValuesTheFrontReadsAreChecked(t *testing.T) {
 		{checkSources, []string{"", "10.0.0.0/8", "192.0.2.7, 2001:db8::/32 ::1", "0.0.0.0/0,::/0"}, []string{"10.0.0.0/33", "example.com", "10.0.0.1}", "1.2.3", "fe80::1%eth0"}},
 		{checkAuthAddress, []string{"", "auth:4180", "http://auth", "https://auth.example.com:443", "a", "[fd00::1]:9091", "http://[::1]:9091", "https://[2001:db8::7]"},
 			[]string{"auth:4180 {", "ftp://auth", "auth:", "-auth", "auth/path", "auth:123456", "[fd00::1", "[192.0.2.1]:9091", "[fe80::1%eth0]:9091", "[::1]:", "[::1]:9091/x", "[::1]x", "fd00::1:9091", "[]:9091", "http://https://[fd00::1]:9091", "[::1]:99999", "[::1]:0", "[::ffff:192.0.2.1]:9091"}},
-		{checkAuthURI, []string{"", "/", "/oauth2/auth?rd=x&y=%20"}, []string{"oauth2", "/a b", "/a{b}", `/a"`}},
+		{spec.CheckAuthURI, []string{"", "/", "/oauth2/auth?rd=x&y=%20"}, []string{"oauth2", "/a b", "/a{b}", `/a"`}},
 	} {
 		for _, v := range c.ok {
 			if err := c.check(v); err != nil {

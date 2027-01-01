@@ -87,7 +87,7 @@ by compose, a route or the `env` of the provision hook or a `command` provider (
 Kubernetes-only input is the chart's); that `env` names only inputs, secrets and safe defaults; every `safe_defaults` key appears in compose as
 `${KEY:-<value>}`; routes, the portal, the health and database services resolve to compose
 services; L4 routes resolve to compose services and take no port the front publishes by default
-over TCP (nor 80 and 443 while `acme` is offered); a service publishes no port of its own (an error
+over TCP (nor 80 while `acme` is offered); a service publishes no port of its own (an error
 with a `kairos` shape, a warning on `docker`); every compose profile is one an input turns on;
 image refs are pinned by digest; the current version validates under the scheme and has a
 changelog section; every built image starts from base images pinned by digest; spec paths are
@@ -1974,6 +1974,18 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   refuses everyone (fail closed); a rotated secret is refused, as the front holds one password;
   `forward_auth` beside it is refused, as both ask who the client is. A browser's prompt is the
   floor: a login page (a form and a session) is later work.
+- **An application that trusts identity headers is never served without its authentication** —
+  `forward_auth` took its address from an input alone, so the publisher could not make the
+  service part of the product, and an empty input served the route open: right for an optional
+  guard, an impersonation of anyone for an application that reads who the client is from a header.
+  `service` names the stack's own, with nothing to give or to clear, and `required` closes the route
+  while an operator's is not given, as an empty allowlist or password does. `uri` is the
+  publisher's beside `service`: which profile of the service a route asks is the product's, not
+  the operator's. The default of `address_input` stays open: an existing project's optional guard
+  does not become a refusal by an upgrade. `lint` warns of another route to the same upstream
+  that leaves a copied header in place, a fact of the spec alone. Rejected: warning of every
+  unguarded route to a guarded route's upstream — a public path beside a guarded one is the
+  publisher's choice, written in the same file, and the warning would teach to ignore it.
 - **The Docker install is judged by its services, not by `up --wait`'s exit code** — compose's
   `--wait` fails once a one-shot service no other service waits for exits, whatever its code, so
   that refusal — and that one alone, the last line of its output, which compose prints only once
@@ -2315,7 +2327,12 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
   and the cloud modules' `open_ports` alike, as a plaintext L4 route's port opens while its
   service runs (one the front terminates is the front's, a listener whatever its upstream). In
   `acme` mode a front publishing HTTP alone turns off the TLS-ALPN challenge, which would fail on
-  the unpublished HTTPS port before HTTP-01 is tried.
+  the unpublished HTTPS port before HTTP-01 is tried. So does one beside an L4 route on TCP 443,
+  where that challenge reaches the route's service. That route also settles which port clients
+  reach the front on: with `acme` a moved HTTPS port is taken to sit behind a forward of 443, which
+  cannot be when 443 is another service's, so the URLs name the moved port. The spec's route
+  decides it, read in one place (the URLs, the sites, the aliases, the redirect): no flag says
+  whether a forward exists.
   The ports are still recorded (a later release serving on them takes them back, checked free
   then): no second set of flags. Rejected: computing the front's ports apart in each place, which
   is how they had drifted.

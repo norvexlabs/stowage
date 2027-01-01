@@ -96,8 +96,9 @@ front:
       domain_input: API_DOMAIN
       upstream: api:9090
       strip_headers: [X-Auth-Request-*, X-Atlas-Tenant]
-      # Off while AUTH_ADDRESS is empty; the answer's user header reaches the api.
-      forward_auth: { address_input: AUTH_ADDRESS, uri_input: AUTH_URI, copy_headers: [X-Auth-Request-User] }
+      # An operator's service, off while AUTH_ADDRESS is empty (required: true would refuse everyone
+      # instead); the answer's user header reaches the api.
+      forward_auth: { address_input: AUTH_ADDRESS, required: false, uri_input: AUTH_URI, copy_headers: [X-Auth-Request-User] }
     - name: ingest
       domain_input: INGEST_DOMAIN
       upstream: ingest:8080
@@ -105,14 +106,22 @@ front:
     - name: ops
       domain_input: OPS_DOMAIN
       upstream: api:9090
+      strip_headers: [X-Auth-Request-*]                        # as every route to the api: the header says who the client is
       client_auth: true                                        # a certificate the install's --client-ca issued
       basic_auth: { user: ops, secret: OPS_PASSWORD }          # then a login (bcrypt in the front's configuration)
     - name: status
       domain_input: CONSOLE_DOMAIN                             # the console's domain, under its own path
       path: /api/v1/status                                     # kept in the request the api gets
       upstream: api:9090
+      strip_headers: [X-Auth-Request-*]
+    - name: account
+      domain_input: CONSOLE_DOMAIN
+      path: /api/v1/whoami
+      upstream: api:9090
+      # The stack's own authentication service, always asked: nobody reaches the route without its answer.
+      forward_auth: { service: api:9090, uri: /api/v1/auth, copy_headers: [X-Auth-Request-User] }
   portal: console
-  loopback_ports: { console: 3000, api: 9090, ingest: 8080, ops: 9091, status: 9092 }
+  loopback_ports: { console: 3000, api: 9090, ingest: 8080, ops: 9091, status: 9092, account: 9093 }
   loopback_env: { COOKIE_SECURE: "false", TRUSTED_PROXY_HOPS: "0" }
   publish_ca: { volume: ca }                                    # the internal CA, or byo's --ca
   http_port: 80                                                 # the defaults; an install's --http-port
@@ -249,7 +258,7 @@ shapes:
     postgres_modes: [embedded, external]
     schema: { url_env: DATABASE_URL, image: postgres }            # k8s upgrade records the schema, k8s rollback checks it
     unserved: [ingest]                                            # no route of the chart serves the ingest: its senders reach it their own way
-    guarded: [api, ops, echo-udp]                                 # the chart's ingress or the operator's asks for the login, the certificate and the authentication service; the cluster's firewall holds echo-udp's sources
+    guarded: [api, ops, account, echo-udp]                                 # the chart's ingress or the operator's asks for the login, the certificate and the authentication service; the cluster's firewall holds echo-udp's sources
   kairos:
     base: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     kairos_init: quay.io/kairos/kairos-init:v4.9.3@sha256:0fee48fe520f6ed5db04717765f72410830e331a3c0d83f79db8240dd75e0e21

@@ -1317,12 +1317,23 @@ check: each runs the release it carries by design.
     there.
   - `strip_headers` are removed, whatever the client sent, and so are the headers
     `forward_auth.copy_headers` lists (even while forward auth is off), so a client never forges
-    one.
-  - `forward_auth`: while the input `address_input` names is not empty, each request is first
-    sent to that service (`[http[s]://]host[:port]`, an IPv6 address bracketed, `[fd00::1]:9091`, neither zoned nor
+    one on that route. Another route to the same upstream strips only its own: `lint` warns of each
+    one that leaves such a header in place, and of a TCP L4 route there, which the front strips
+    nothing from.
+  - `forward_auth`: each request is first sent to an authentication service, which is one of:
+    - `service: <service>:<port>`, a service of the stack's the publisher names: always asked,
+      with no input, so no install serves the route without it; one that restarts is waited for
+      5 s, as an upstream is, and one that stays down is answered 502, never passed.
+    - `address_input`, an input the operator gives the address in. While it is empty the route is
+      served **without authentication**; with `required: true` it answers 403 to everyone instead
+      (the input is then not `advanced`).
+
+    It is asked at the path `uri` gives (`/identity/web`, the publisher's: one service tells
+    its routes apart by it), or beside `address_input` the one `uri_input`'s value gives, `/` with
+    neither, never with the client's own query (the service reads that in `X-Forwarded-Uri`). An address
+    given is (`[http[s]://]host[:port]`, an IPv6 address bracketed, `[fd00::1]:9091`, neither zoned nor
     IPv4-mapped — one outside the stack needs `--ipv6`, the front's network otherwise having no
-    IPv6; at the path `uri_input`'s value gives, `/`
-    when it is empty) with Caddy's `forward_auth`; its non-2xx answer is the client's, and on a
+    IPv6). Caddy's `forward_auth` asks it; its non-2xx answer is the client's, and on a
     2xx the headers `copy_headers` lists are taken from its answer onto the request.
   - The upstream serves. An upstream the front cannot reach is tried again for 5 s (Caddy's
     `lb_try_duration`), its name resolved at each try: a container that stops — a restart, a
@@ -1382,8 +1393,9 @@ check: each runs the release it carries by design.
   `127.0.0.1` instead (`extra_hosts: <domain>:127.0.0.1`), where the front publishes its ports
   (on every address: `services.<name>.front_hosts: host-gateway` maps them to Docker's
   `host-gateway` address instead, `none` maps none, as for a service of `host_network`);
-  with `acme` on a moved `--https-port` its URLs name 443, which nothing on the VM holds, so it
-  reaches a route by name only through the operator's forward.
+  with `acme` on a moved `--https-port` its URLs name 443, which nothing on the VM holds (unless an
+  L4 route does, the URLs then naming the moved port), so it reaches a route by name only through
+  the operator's forward.
   The domain of an L4 route the front terminates TLS on is an alias of the front too: the front
   also listens, in its container, on the route's own port, so a service dialing `<domain>:<port>`
   as the route's clients do reaches it straight, over the same TLS, its `allow_input` and
@@ -1648,8 +1660,8 @@ check: each runs the release it carries by design.
   <services>`: `up` would leave them running).
 - TLS mode: each route on its domain over HTTPS, only the HTTP and HTTPS ports published (80
   and 443 on every address, HTTP/1.1 and HTTP/2; `--http-port` / `--https-port` move them: with
-  `acme` the public ports stay 80 and 443, forwarded to them, otherwise the moved HTTPS port is the
-  public one, in the URLs and the redirect from plain HTTP; `--https-port 80` is refused, 80
+  `acme` the public ports stay 80 and 443, forwarded to them, unless an L4 route of the project
+  holds TCP 443 (below); otherwise the moved HTTPS port is the public one, in the URLs and the redirect from plain HTTP; `--https-port 80` is refused, 80
   being the front's plain HTTP in its container). An upgrade writes each route's URL again from
   the release's routes: its domain input's recorded value, the recorded port and its path (in
   loopback mode the recorded address and port, with its path); it refuses a release whose route
@@ -1678,7 +1690,13 @@ check: each runs the release it carries by design.
   certificate source per mode, never a fallback: `acme` (Let's Encrypt alone, or the CA `--acme-ca` names, below; HTTP-01 or
   TLS-ALPN, so ports 80 and 443 must reach the host — with moved ports, a run says to forward
   them, and that IPv6 forwards no port: a domain whose AAAA record names the host is reached on
-  80 and 443 themselves; `STOWAGE_ACME_EMAIL`, optional, is checked
+  80 and 443 themselves; beside an L4 route on TCP 443, the front moved off it
+  (`front.https_port`), HTTP-01 alone is used, so port 80 alone must reach the front for the
+  certificates, and the routes' URLs name the moved port, which clients dial as it is (a run says so, and an
+  upgrade whose release adds or drops such a route warns that the URLs' port changed: `the routes'
+  URLs now name port N, not M` — on the VM in the host daemon's log alone, neither in the
+  upgrade's output nor in its dry run's: read the release's changelog first);
+  `STOWAGE_ACME_EMAIL`, optional, is checked
   as an address), `byo` (`--cert` / `--key`, PEM: checked as a pair, unexpired and covering every
   domain, and its chain — without `--ca`, it must verify to a CA this host trusts with the
   intermediates the file holds, so a leaf given without its intermediate is refused, naming its

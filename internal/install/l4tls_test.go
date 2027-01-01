@@ -637,7 +637,7 @@ func TestL4TLSDomainNamesTheFrontInside(t *testing.T) {
 			t.Errorf("%s: %s, want %s", name, got, c.want)
 		}
 		var b strings.Builder
-		public := publicHTTPSPort(mode, vals[HTTPSPortVar])
+		public := spec.PublicHTTPSPort(c.l4, mode, vals[HTTPSPortVar])
 		layer4(&b, c.l4, get, func(r spec.L4Route) string { return get(r.TLS.DomainInput) }, public, false, mode != Loopback)
 		var listens []string
 		for l := range strings.Lines(b.String()) {

@@ -294,7 +294,11 @@ API it is set up through) packages without changing the software, through the co
 - **Ports clients dial as they are** are `l4` routes (see "Spec keys" ([spec](spec.md))), the endpoint the stack
   advertises given by the route's `address_input` (`STOWAGE_L4_<ROUTE>`), the sources the VM's
   firewall lets reach it by its `allow_input`. The front can move off 443 with
-  `front.https_port`, when a daemon owns it.
+  `front.https_port`, when a daemon owns it; `acme` still works there, over port 80 alone.
+- **An application that trusts a proxy's identity headers** (its "auth proxy" mode): its route's
+  `forward_auth` with `service`, the identity service of the stack, `uri` for what that route asks,
+  and `copy_headers` naming the headers, which the front strips from every client (see the front
+  ([installer](installer.md))). No other route may reach the same port without stripping them: `lint` warns.
 - **UDP, QUIC and tunnels at speed**: `tune.profile: network` — the containers get the network
   settings their namespace keeps of its own, and [`tune`](tuning.md)
   tunes the host (the socket buffers QUIC asks for, forwarded UDP kept batched, the ports and

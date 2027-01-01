@@ -1212,19 +1212,8 @@ func (l *linter) front() {
 			}
 		}
 		if a := r.ForwardAuth; a != nil {
-			if a.AddressInput == "" {
-				l.errf(w+".forward_auth.address_input", "is required: the input holding the authentication service's address")
-			} else {
-				l.frontInput(w+".forward_auth.address_input", a.AddressInput)
-			}
-			if a.URIInput != "" {
-				l.frontInput(w+".forward_auth.uri_input", a.URIInput)
-			}
-			for _, h := range a.CopyHeaders {
-				if !headerRe.MatchString(h) {
-					l.errf(w+".forward_auth.copy_headers", "%q is not a header name", h)
-				}
-			}
+			l.forwardAuth(w+".forward_auth", a)
+			l.copiedHeaders(w+".forward_auth.copy_headers", i)
 		}
 		if r.AllowInput != "" {
 			l.frontInput(w+".allow_input", r.AllowInput)
@@ -1300,6 +1289,89 @@ func (l *linter) front() {
 
 var headerRe = regexp.MustCompile(`^[A-Za-z0-9!#$%&'*+.^_|~-]+$`)
 
+// forwardAuth checks a route's authentication service: one of the stack's or an input's, and the
+// path it is asked at, each given one way.
+func (l *linter) forwardAuth(where string, a *spec.ForwardAuth) {
+	switch {
+	case a.Service != "" && a.AddressInput != "":
+		l.errf(where+".service", "and address_input both say which service is asked: keep one")
+	case a.Service != "" && a.Required:
+		l.errf(where+".required", "is for address_input, which may be empty: a service of the stack's is always asked; leave it out")
+	case a.Service != "":
+		if m := upstreamRe.FindStringSubmatch(a.Service); m == nil {
+			l.errf(where+".service", "%q must be <service>:<port>", a.Service)
+		} else if p, _ := strconv.Atoi(m[2]); p < 1 || p > 65535 {
+			l.errf(where+".service", "%s is not a port", m[2])
+		} else {
+			l.service(where+".service", m[1])
+		}
+	case a.AddressInput == "":
+		l.errf(where+".address_input", "is required: the input holding the authentication service's address, or give service, one of the stack's")
+	default:
+		l.frontInput(where+".address_input", a.AddressInput)
+		if in, ok := l.s.Input(a.AddressInput); ok && a.Required && in.Advanced {
+			l.errf(where+".address_input", "%s is advanced, never asked: the route, whose authentication is required, would refuse everyone until it is set", a.AddressInput)
+		}
+	}
+	switch {
+	case a.URIInput == "":
+	case a.Service != "":
+		l.errf(where+".uri_input", "is for address_input: where a service of the stack's is asked is the publisher's to say; give uri")
+	case a.URI != "":
+		l.errf(where+".uri", "and uri_input both say where the service is asked: keep one")
+	}
+	if err := spec.CheckAuthURI(a.URI); err != nil {
+		l.errf(where+".uri", "%v", err)
+	}
+	if a.URIInput != "" {
+		l.frontInput(where+".uri_input", a.URIInput)
+	}
+	for _, h := range a.CopyHeaders {
+		if !headerRe.MatchString(h) {
+			l.errf(where+".copy_headers", "%q is not a header name", h)
+		}
+	}
+}
+
+// copiedHeaders warns of another way to the upstream of the route n on which a client's own copy
+// of a header its forward_auth copies arrives: another front route to the same service and port
+// that does not remove it, or an L4 route there, which the front removes nothing from. The
+// upstream reads who the client is from that header, so there the client says it itself.
+func (l *linter) copiedHeaders(where string, n int) {
+	route := l.s.Front.Routes[n]
+	if len(route.ForwardAuth.CopyHeaders) == 0 {
+		return
+	}
+	for i, r := range l.s.Front.Routes {
+		if i == n || r.Upstream != route.Upstream {
+			continue
+		}
+		removed := r.StripHeaders
+		if r.ForwardAuth != nil {
+			removed = append(slices.Clone(removed), r.ForwardAuth.CopyHeaders...)
+		}
+		if left := slices.DeleteFunc(slices.Clone(route.ForwardAuth.CopyHeaders), func(h string) bool { return strips(removed, h) }); len(left) > 0 {
+			l.warnf(where, "route %s reaches %s too and leaves a client's own %s in place, which %s reads as the authentication service's answer: list it in front.routes[%d].strip_headers", r.Name, r.Upstream, strings.Join(left, ", "), r.Upstream, i)
+		}
+	}
+	for _, r := range l.s.L4.Routes {
+		if r.Protocol == "tcp" && r.Upstream == route.Upstream {
+			l.warnf(where, "the L4 route %s reaches %s too, where the front removes no header: a client's own %s is read there as the authentication service's answer; give the L4 route a port of its own", r.Name, r.Upstream, strings.Join(route.ForwardAuth.CopyHeaders, ", "))
+		}
+	}
+}
+
+// strips reports whether the front's removal of the headers named (a trailing * matches a prefix)
+// removes h, whatever its case.
+func strips(named []string, h string) bool {
+	h = strings.ToLower(h)
+	return slices.ContainsFunc(named, func(n string) bool {
+		n = strings.ToLower(n)
+		prefix, wild := strings.CutSuffix(n, "*")
+		return n == h || wild && strings.HasPrefix(h, prefix)
+	})
+}
+
 // alpnRe is an ALPN protocol ID as l4.routes[].tls.alpn takes it: letters, digits and . _ / + -, a
 // word the Caddyfile reads as it is (RFC 7301 allows any bytes; braces, quotes, # and $ mean
 // something there).
@@ -1326,7 +1398,8 @@ func (l *linter) frontInput(where, key string) {
 // l4 checks the L4 routes: a name, a protocol, a host port none other takes over that protocol,
 // an upstream service of the compose file, and an address input. Over TCP a route's port is not
 // one the front publishes by default — its HTTP and HTTPS ports in the TLS modes, a route's loopback
-// port in loopback mode — and never 80 or 443 while acme is offered, whose challenges need them.
+// port in loopback mode — and never 80 while acme is offered, whose HTTP challenge needs it. One on
+// 443 beside a front moved off it leaves acme that challenge alone.
 func (l *linter) l4() {
 	f := l.s.Front
 	for _, p := range []struct {
@@ -1353,7 +1426,7 @@ func (l *linter) l4() {
 		taken[fmt.Sprintf("tcp/%d", httpsPort)] = "the front's HTTPS port"
 	}
 	if slices.Contains(f.TLSModes, "acme") {
-		taken["tcp/80"], taken["tcp/443"] = "acme's HTTP challenge port", "acme's TLS challenge port"
+		taken["tcp/80"] = "acme's HTTP challenge port"
 	}
 	if slices.Contains(f.TLSModes, "none") {
 		for _, name := range sortedKeys(f.LoopbackPorts) {
@@ -2334,11 +2407,8 @@ func (l *linter) frontAliases() {
 		if mode == "none" {
 			continue
 		}
-		public := cmp.Or(l.s.Front.HTTPSPort, 443)
-		if mode == "acme" {
-			public = 443
-		}
-		for _, key := range spec.FrontNames(l.s.Front, l.s.L4.Routes, strconv.Itoa(public), func(k string) string { return k }) {
+		public := spec.PublicHTTPSPort(l.s.L4.Routes, mode, strconv.Itoa(cmp.Or(l.s.Front.HTTPSPort, 443)))
+		for _, key := range spec.FrontNames(l.s.Front, l.s.L4.Routes, public, func(k string) string { return k }) {
 			for i, r := range l.s.L4.Routes {
 				if r.Terminated() && r.TLS.DomainInput == key {
 					domains[key] = fmt.Sprintf("l4.routes[%d].tls", i)

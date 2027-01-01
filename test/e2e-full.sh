@@ -102,12 +102,13 @@ PY
 grep -q 'not in the current month' "$WORK/ship-$V1.log" && fail "this month's release is out of its month"
 
 step "install $V1 with the bootstrap one-liner (loopback)"
-# Five distinct free ports for the stack, each assigned alone: set -e sees a failed draw.
+# Six distinct free ports for the stack, each assigned alone: set -e sees a failed draw.
 CONSOLE_PORT=$(free_port)
 API_PORT=$(free_port)
 INGEST_PORT=$(free_port)
 OPS_PORT=$(free_port)
 STATUS_PORT=$(free_port)
+ACCOUNT_PORT=$(free_port)
 login_pull
 docker run --rm --pull always "$REG/atlas/atlas-installer:latest" >"$WORK/atlas.sh" || fail "docker run of the installer image"
 # The release's OpenTofu package, as an operator's deploy tool takes it: fetched with the pull
@@ -120,7 +121,7 @@ for f in docker/main.tf docker/versions.tf docker/variables.tf docker/.terraform
 	cmp -s "$P/deploy/opentofu/$f" "$WORK/roots/$f" || fail "the fetched package's $f differs from the project's"
 done
 unset DOCKER_CONFIG # for the next ships; the installer's environment never has it (OPERATOR)
-(cd "$WORK" && "${OPERATOR[@]}" sh atlas.sh --no-input --dir "$D" --ports "console=$CONSOLE_PORT,api=$API_PORT,ingest=$INGEST_PORT,ops=$OPS_PORT,status=$STATUS_PORT" \
+(cd "$WORK" && "${OPERATOR[@]}" sh atlas.sh --no-input --dir "$D" --ports "console=$CONSOLE_PORT,api=$API_PORT,ingest=$INGEST_PORT,ops=$OPS_PORT,status=$STATUS_PORT,account=$ACCOUNT_PORT" \
 	--set ADMIN_EMAIL=admin@atlas.test --set ORG_NAME=Atlas) >"$WORK/install.log" 2>&1 || { cat "$WORK/install.log"; fail "install"; }
 atlas_running "$V1" 1
 # The one-shot echo-check, which no service waits for, exited 0: the install came up all the same.
@@ -137,6 +138,11 @@ expect_code 403 --max-time 10 "http://127.0.0.1:$OPS_PORT/health"
 [[ $(curl -sf --max-time 10 "http://127.0.0.1:$STATUS_PORT/api/v1/status") == *'"version"'* ]] || fail "the status route does not serve the api's status"
 expect_code 404 --max-time 10 "http://127.0.0.1:$STATUS_PORT/health"
 grep -qx "STOWAGE_URL_STATUS='\{0,1\}http://[^:]*:$STATUS_PORT/api/v1/status'\{0,1\}" "$D/.env" || fail "the status route's URL does not carry its path"
+# The account route asks the stack's own authentication service, with no input given: nobody passes
+# without its answer, a client's own identity header included.
+account="http://127.0.0.1:$ACCOUNT_PORT/api/v1/whoami"
+expect_code 401 --max-time 10 -H 'X-Auth-Request-User: mallory' "$account"
+[[ $(curl -sf --max-time 10 -H 'X-Atlas-User: alice' -H 'X-Auth-Request-User: mallory' "$account") == '{"user": "alice"}' ]] || fail "the account route does not pass the authentication service's answer alone"
 grep -qF 'ops refuse(s) everyone in loopback mode' "$WORK/install.log" || { cat "$WORK/install.log"; fail "the install does not say the ops route refuses everyone"; }
 kept "$V1"
 [[ $(status organisation) == Atlas ]] || fail "the api did not record ORG_NAME"

@@ -204,22 +204,32 @@ const clientAuth = "\t\tclient_auth {\n\t\t\tmode require_and_verify\n\t\t\ttrus
 // logins; everyone refused while the route has none), the stripped headers — and the headers
 // forward_auth copies, so a client never forges one, even while it is off, and the login's
 // Authorization — are removed whatever the client sent, the authentication service is asked at
-// its URI (/ when none is given; its answer's listed headers passed on; off while its address is
-// empty), then the upstream serves.
+// its URI (/ when none is given; its answer's listed headers passed on; the stack's own always,
+// another's while its address is given: without one the route is served unasked, or refuses
+// everyone when forward_auth is required), then the upstream serves.
 func routeBody(b *strings.Builder, r spec.Route, get func(string) string, logins map[string]login) {
-	auth, uri := "", "/"
+	auth, uri, closed := "", "/", false
 	strip := r.StripHeaders
 	if a := r.ForwardAuth; a != nil {
-		auth = get(a.AddressInput)
+		auth, uri = a.Service, cmp.Or(a.URI, uri)
+		if auth == "" {
+			auth = get(a.AddressInput)
+		}
+		closed = a.Required && auth == ""
 		if a.URIInput != "" && get(a.URIInput) != "" {
 			uri = get(a.URIInput)
+		}
+		// Caddy asks with the client's own query unless the URI holds one: an empty one clears it
+		// (the service reads the request's in X-Forwarded-Uri).
+		if !strings.Contains(uri, "?") {
+			uri += "?"
 		}
 		strip = append(slices.Clone(strip), a.CopyHeaders...)
 	}
 	if r.BasicAuth != nil {
 		strip = append(slices.Clone(strip), "Authorization")
 	}
-	if auth == "" && r.AllowInput == "" && r.BasicAuth == nil {
+	if auth == "" && !closed && r.AllowInput == "" && r.BasicAuth == nil {
 		for _, h := range strip {
 			fmt.Fprintf(b, "\trequest_header -%s\n", h)
 		}
@@ -247,8 +257,15 @@ func routeBody(b *strings.Builder, r spec.Route, get func(string) string, logins
 	for _, h := range strip {
 		fmt.Fprintf(b, "\t\trequest_header -%s\n", h)
 	}
+	if closed {
+		b.WriteString("\t\trespond 403\n")
+	}
 	if auth != "" {
 		fmt.Fprintf(b, "\t\tforward_auth %s {\n\t\t\turi %s\n", auth, uri)
+		if r.ForwardAuth.Service != "" {
+			// The stack's own, waited for as an upstream is.
+			fmt.Fprintf(b, "\t\t\tlb_try_duration %s\n", proxyRetry)
+		}
 		if hs := r.ForwardAuth.CopyHeaders; len(hs) > 0 {
 			fmt.Fprintf(b, "\t\t\tcopy_headers %s\n", strings.Join(hs, " "))
 		}
@@ -395,16 +412,6 @@ func checkAuthAddress(v string) error {
 
 var schemeRe = regexp.MustCompile(`^https?://`)
 
-var authURIRe = regexp.MustCompile(`^/[A-Za-z0-9._~!$&()*+,;=:@%/?-]*$`)
-
-// checkAuthURI accepts the path (and query) the authentication service is asked at, or none.
-func checkAuthURI(v string) error {
-	if v != "" && !authURIRe.MatchString(v) {
-		return fmt.Errorf("%q is not a path, /…", v)
-	}
-	return nil
-}
-
 // frontCheck is the check of an input a route's front configuration reads, nil for any other.
 func frontCheck(f spec.Front, key string) func(string) error {
 	for _, r := range f.Routes {
@@ -414,7 +421,7 @@ func frontCheck(f spec.Front, key string) func(string) error {
 		case r.ForwardAuth != nil && r.ForwardAuth.AddressInput == key:
 			return checkAuthAddress
 		case r.ForwardAuth != nil && r.ForwardAuth.URIInput == key:
-			return checkAuthURI
+			return spec.CheckAuthURI
 		}
 	}
 	return nil
@@ -655,7 +662,8 @@ func frontCompose(f spec.Front, l4 []spec.L4Route, get func(string) string, mode
 
 // hostDomains are the routes' domains a service on the host's network reaches the front by at the
 // loopback: the front's routes' only where the front publishes the port their URLs name (acme's
-// URLs keep 443 when its host port moves, which nothing on the host holds); an L4 route's it
+// URLs keep 443 when its host port moves, which nothing on the host holds, unless an L4 route
+// does: spec.PublicHTTPSPort); an L4 route's it
 // terminates TLS on where every one of the domain's is published at the loopback, bound to no
 // other address.
 func hostDomains(f spec.Front, l4 []spec.L4Route, mode string, get func(string) string) []string {
@@ -664,7 +672,7 @@ func hostDomains(f spec.Front, l4 []spec.L4Route, mode string, get func(string) 
 			return r.Terminated() && get(r.TLS.DomainInput) == d && bindAddr(r, get) != ""
 		})
 	}
-	served := publicHTTPSPort(mode, get(HTTPSPortVar)) == get(HTTPSPortVar)
+	served := spec.PublicHTTPSPort(l4, mode, get(HTTPSPortVar)) == get(HTTPSPortVar)
 	routes := routeAliases(f, nil, mode, get)
 	return slices.DeleteFunc(routeAliases(f, l4, mode, get), func(d string) bool {
 		if slices.Contains(routes, d) {
@@ -680,7 +688,7 @@ func routeAliases(f spec.Front, l4 []spec.L4Route, mode string, get func(string)
 	if mode == Loopback {
 		return nil
 	}
-	return spec.FrontNames(f, l4, publicHTTPSPort(mode, get(HTTPSPortVar)), get)
+	return spec.FrontNames(f, l4, spec.PublicHTTPSPort(l4, mode, get(HTTPSPortVar)), get)
 }
 
 // The lines frontUserShell prints for what the front's user cannot fix itself, which

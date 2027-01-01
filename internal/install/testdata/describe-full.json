@@ -434,6 +434,10 @@
     {
       "name": "status",
       "loopback_port": 9092
+    },
+    {
+      "name": "account",
+      "loopback_port": 9093
     }
   ],
   "l4_routes": [

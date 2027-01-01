@@ -486,6 +486,22 @@ func FrontL4Inside(l4 []L4Route, i int, public string) bool {
 	return true
 }
 
+// PublicHTTPSPort is the HTTPS port the front's clients reach in a TLS mode, its host port being
+// hostPort: that port, but with acme 443, which a moved host port sits behind a forward of —
+// unless an L4 route holds TCP 443 (L4HoldsHTTPS): the front's is then its host port.
+func PublicHTTPSPort(l4 []L4Route, mode, hostPort string) string {
+	if mode == "acme" && !L4HoldsHTTPS(l4) {
+		return "443"
+	}
+	return hostPort
+}
+
+// L4HoldsHTTPS reports whether an L4 route holds the host's TCP port 443, where a certificate
+// authority's TLS-ALPN challenge then reaches that route's service, never the front.
+func L4HoldsHTTPS(l4 []L4Route) bool {
+	return slices.ContainsFunc(l4, func(r L4Route) bool { return r.Protocol == "tcp" && r.Port == 443 })
+}
+
 // FrontNames are the domains that name the front on the stack's network in a TLS mode, sorted, each
 // once, get giving an input's value and public the HTTPS port clients reach: its routes', and those
 // of the L4 routes it terminates TLS on that it answers at the ports their clients dial
@@ -602,7 +618,7 @@ type Route struct {
 	Path         string   `yaml:"path"`
 	Upstream     string   `yaml:"upstream"`
 	StripHeaders []string `yaml:"strip_headers"`
-	// ForwardAuth asks an authentication service before proxying; off while its address is empty.
+	// ForwardAuth asks an authentication service before proxying.
 	ForwardAuth *ForwardAuth `yaml:"forward_auth"`
 	// AllowInput names the input holding the source addresses (CIDRs) the route serves; the
 	// front refuses any other, and everyone while it is empty.
@@ -621,12 +637,41 @@ type BasicAuth struct {
 	Secret string `yaml:"secret"`
 }
 
-// ForwardAuth is a route's authentication service: the inputs holding its address and the URI it
-// is asked at, and the headers of its answer passed on to the upstream.
+// ForwardAuth is a route's authentication service, and the headers of its answer passed on to the
+// upstream. The service is the stack's own (Service, <service>:<port>, always asked) or the one
+// whose address the input AddressInput names holds: while that is empty the route is served
+// unasked, or refuses everyone when Required. It is asked at URI, the publisher's, or at the value
+// of the input URIInput names; / with neither.
 type ForwardAuth struct {
+	Service      string   `yaml:"service"`
 	AddressInput string   `yaml:"address_input"`
+	Required     bool     `yaml:"required"`
+	URI          string   `yaml:"uri"`
 	URIInput     string   `yaml:"uri_input"`
 	CopyHeaders  []string `yaml:"copy_headers"`
+}
+
+var authURIRe = regexp.MustCompile(`^/[A-Za-z0-9._~!$&()*+,;=:@%/?-]*$`)
+
+// CheckAuthURI accepts the path (and query) an authentication service is asked at, or none.
+func CheckAuthURI(v string) error {
+	if v != "" && !authURIRe.MatchString(v) {
+		return fmt.Errorf("%q is not a path, /…", v)
+	}
+	return nil
+}
+
+// Dials are the services' ports the front connects to for its routes, each <service>:<port>, in
+// the routes' order: their upstreams and the stack's own authentication services.
+func (f Front) Dials() []string {
+	var out []string
+	for _, r := range f.Routes {
+		out = append(out, r.Upstream)
+		if r.ForwardAuth != nil && r.ForwardAuth.Service != "" {
+			out = append(out, r.ForwardAuth.Service)
+		}
+	}
+	return out
 }
 
 // DB is the project's database, the zero Database when it declares none (HasDatabase).

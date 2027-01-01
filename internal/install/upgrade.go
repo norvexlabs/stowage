@@ -842,7 +842,7 @@ func (in *Installer) upgradeRoutes(env, next *EnvFile, mode string, pub publish)
 	}
 	for _, r := range s.Front.Routes {
 		if _, ok := env.Get(spec.URLVar(r.Name)); !ok {
-			routeVars(next, mode, r, pub, domains[r.Name])
+			routeVars(next, in.R.Spec.L4.Routes, mode, r, pub, domains[r.Name])
 		}
 	}
 	return nil

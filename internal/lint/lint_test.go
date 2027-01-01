@@ -522,7 +522,7 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"replaced secret the database's env_file gives", []edit{{cp, "    environment:\n      POSTGRES_DB: atlas\n", "    env_file: [.env]\n    environment:\n      POSTGRES_DB: atlas\n"}}, nil, "secrets[1].replace: SESSION_SECRET is read by the database's service postgres"},
 		{"settable secret rotated", []edit{{sp, "gen: hex32, rotation: true }", "gen: hex32, rotation: true, settable: true }"}}, nil, "secrets[2].settable: INTERNAL_SERVICE_SECRET rotates: `secrets rotate` changes it"},
 		{"login secret rotated", []edit{{sp, "basic_auth: { user: ops, secret: OPS_PASSWORD }", "basic_auth: { user: ops, secret: INTERNAL_SERVICE_SECRET }"}}, nil, "front.routes[3].basic_auth.secret: INTERNAL_SERVICE_SECRET rotates"},
-		{"login beside forward auth", []edit{{sp, "copy_headers: [X-Auth-Request-User] }\n", "copy_headers: [X-Auth-Request-User] }\n      basic_auth: { user: ops, secret: OPS_PASSWORD }\n"}}, nil, "front.routes[1].basic_auth: and forward_auth both ask who the client is"},
+		{"login beside forward auth", []edit{{sp, "uri_input: AUTH_URI, copy_headers: [X-Auth-Request-User] }\n", "uri_input: AUTH_URI, copy_headers: [X-Auth-Request-User] }\n      basic_auth: { user: ops, secret: OPS_PASSWORD }\n"}}, nil, "front.routes[1].basic_auth: and forward_auth both ask who the client is"},
 		{"login field unknown", []edit{{sp, "basic_auth: { user: ops, secret: OPS_PASSWORD }", "basic_auth: { user: ops, secret: OPS_PASSWORD, realm: x }"}}, nil, "field realm not found"},
 		{"l4 port mapped on the vm", []edit{{sp, "port: 17007, upstream: echo:17007, address_input", "port: 17008, upstream: echo:17007, address_input"}}, nil, "l4.routes[0].upstream: echo:17007: on the VM the service runs on the host's network, where nothing maps one port to another: it listens on the route's port, 17008"},
 		{"l4 service on a network", []edit{{cp, "  echo:\n    image: ${STOWAGE_IMAGE_INGEST}\n", "  echo:\n    networks: [default]\n    image: ${STOWAGE_IMAGE_INGEST}\n"}}, nil, "deploy/compose.yaml: services.echo.networks: the VM runs echo on the host's network (the L4 route echo), which holds no other"},
@@ -591,16 +591,16 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"k8s schema image", []edit{{sp, "schema: { url_env: DATABASE_URL, image: postgres }", "schema: { url_env: DATABASE_URL, image: psql }"}}, nil, `shapes.kubernetes.schema.image: "psql" is not an images key`},
 		{"signing without public keys", []edit{{sp, "    public_keys: [keys/release-2026.pub]\n", ""}}, nil, "public_keys is required"},
 		{"loopback env not a safe default", []edit{{sp, `loopback_env: { COOKIE_SECURE: "false",`, `loopback_env: { DEBUG: "1", COOKIE_SECURE: "false",`}}, nil, "front.loopback_env.DEBUG: is not a safe_defaults key"},
-		{"route without loopback port", []edit{{sp, "loopback_ports: { console: 3000, api: 9090, ingest: 8080, ops: 9091, status: 9092 }", "loopback_ports: { console: 3000, api: 9090, ops: 9091 }"}}, nil, "route ingest has no port"},
+		{"route without loopback port", []edit{{sp, "loopback_ports: { console: 3000, api: 9090, ingest: 8080, ops: 9091, status: 9092, account: 9093 }", "loopback_ports: { console: 3000, api: 9090, ops: 9091 }"}}, nil, "route ingest has no port"},
 		{"loopback ports without none", []edit{{sp, "tls_modes: [acme, dns-cloudflare, byo, internal, none]", "tls_modes: [acme, dns-cloudflare, byo, internal]"}}, nil, "front.loopback_ports: tls_modes does not offer none"},
 		{"loopback env without none", []edit{{sp, "tls_modes: [acme, dns-cloudflare, byo, internal, none]", "tls_modes: [acme, dns-cloudflare, byo, internal]"}}, nil, "front.loopback_env: tls_modes does not offer none"},
-		{"duplicate loopback port", []edit{{sp, "status: 9092 }", "status: 9090 }"}}, nil, "is already api's port"},
+		{"duplicate loopback port", []edit{{sp, "account: 9093 }", "account: 9090 }"}}, nil, "front.loopback_ports.api: 9090 is already account's port"},
 		{"reserved service name", nil, map[string]string{cp: "services:\n  stowage-front:\n    image: ${STOWAGE_IMAGE_API}\n"}, "names starting stowage- are Stowage's own"},
 		{"reserved volume name", nil, map[string]string{cp: "services:\n  api:\n    image: ${STOWAGE_IMAGE_API}\nvolumes:\n  stowage-front-data: {}\n"}, "volumes.stowage-front-data: names starting stowage- are Stowage's own"},
 		{"compose variable claimed", []edit{{sp, "  COOKIE_SECURE: \"true\"\n", "  COOKIE_SECURE: \"true\"\n  COMPOSE_PROFILES: \"x\"\n"}}, nil, "COMPOSE_PROFILES: the COMPOSE_ prefix is reserved"},
 		{"process variable claimed", []edit{{sp, "  COOKIE_SECURE: \"true\"\n", "  COOKIE_SECURE: \"true\"\n  HOME: \"/\"\n"}}, nil, "HOME: the Docker client reads it"},
 		{"unrecordable loopback value", []edit{{sp, `loopback_env: { COOKIE_SECURE: "false"`, `loopback_env: { COOKIE_SECURE: "it's false"`}}, nil, "front.loopback_env.COOKIE_SECURE: a value cannot hold a single quote"},
-		{"routes sharing a variable", []edit{{sp, "- name: api", "- name: in_gest"}, {sp, "- name: ingest", "- name: in-gest"}, {sp, "loopback_ports: { console: 3000, api: 9090, ingest: 8080, ops: 9091, status: 9092 }", "loopback_ports: { console: 3000, in_gest: 9090, in-gest: 8080, ops: 9091 }"}}, nil, `"in_gest" and "in-gest" both give STOWAGE_URL_IN_GEST`},
+		{"routes sharing a variable", []edit{{sp, "- name: api", "- name: in_gest"}, {sp, "- name: ingest", "- name: in-gest"}, {sp, "loopback_ports: { console: 3000, api: 9090, ingest: 8080, ops: 9091, status: 9092, account: 9093 }", "loopback_ports: { console: 3000, in_gest: 9090, in-gest: 8080, ops: 9091 }"}}, nil, `"in_gest" and "in-gest" both give STOWAGE_URL_IN_GEST`},
 		{"url of no route", []edit{{cp, "${STOWAGE_URL_INGEST}", "${STOWAGE_URL_INGRESS}"}}, nil, "STOWAGE_URL_INGRESS names no front route"},
 		{"public key missing", []edit{{sp, "public_keys: [keys/release-2026.pub]", "public_keys: [keys/nope.pub]"}}, nil, "signing.public_keys[0]: keys/nope.pub"},
 		{"public key not PEM", nil, map[string]string{"keys/release-2026.pub": "ssh-ed25519 AAAA\n"}, "is not a PEM public key"},
@@ -615,10 +615,19 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"unterminated interpolation", []edit{{cp, "${LOG_LEVEL:-info}", "${LOG_LEVEL:-info"}}, nil, "unterminated"},
 		{"no tls mode", []edit{{sp, "tls_modes: [acme, dns-cloudflare, byo, internal, none]", "tls_modes: []"}}, nil, "at least one TLS mode"},
 		{"bad route name", []edit{{sp, "- name: ingest", "- name: Ingest"}}, nil, "front.routes[2].name"},
-		{"forward auth without address", []edit{{sp, "forward_auth: { address_input: AUTH_ADDRESS, ", "forward_auth: { "}}, nil, "front.routes[1].forward_auth.address_input: is required"},
+		{"forward auth without address", []edit{{sp, "forward_auth: { address_input: AUTH_ADDRESS, required: false, ", "forward_auth: { "}}, nil, "front.routes[1].forward_auth.address_input: is required"},
+		{"forward auth of two services", []edit{{sp, "forward_auth: { service: api:9090, uri: /api/v1/auth, ", "forward_auth: { service: api:9090, uri: /api/v1/auth, address_input: AUTH_ADDRESS, "}}, nil, "front.routes[5].forward_auth.service: and address_input both say which service is asked"},
+		{"forward auth required of a service", []edit{{sp, "forward_auth: { service: api:9090, uri: /api/v1/auth, ", "forward_auth: { service: api:9090, uri: /api/v1/auth, required: true, "}}, nil, "front.routes[5].forward_auth.required: is for address_input"},
+		{"forward auth service without a port", []edit{{sp, "forward_auth: { service: api:9090, uri: /api/v1/auth, ", "forward_auth: { service: api, uri: /api/v1/auth, "}}, nil, "front.routes[5].forward_auth.service: \"api\" must be <service>:<port>"},
+		{"forward auth service port range", []edit{{sp, "forward_auth: { service: api:9090, uri: /api/v1/auth, ", "forward_auth: { service: api:70000, uri: /api/v1/auth, "}}, nil, "front.routes[5].forward_auth.service: 70000 is not a port"},
+		{"forward auth service unknown", []edit{{sp, "forward_auth: { service: api:9090, uri: /api/v1/auth, ", "forward_auth: { service: identity:9090, uri: /api/v1/auth, "}}, nil, "front.routes[5].forward_auth.service: service \"identity\" is not in"},
+		{"forward auth service at an input's uri", []edit{{sp, "uri: /api/v1/auth, ", "uri_input: AUTH_URI, "}}, nil, "front.routes[5].forward_auth.uri_input: is for address_input"},
+		{"forward auth of two uris", []edit{{sp, "uri_input: AUTH_URI, ", "uri: /auth, uri_input: AUTH_URI, "}}, nil, "front.routes[1].forward_auth.uri: and uri_input both say where"},
+		{"forward auth uri not a path", []edit{{sp, "forward_auth: { service: api:9090, uri: /api/v1/auth, ", "forward_auth: { service: api:9090, uri: api/v1/auth, "}}, nil, "front.routes[5].forward_auth.uri: \"api/v1/auth\" is not a path"},
+		{"forward auth required but never asked", []edit{{sp, "address_input: AUTH_ADDRESS, required: false", "address_input: AUTH_ADDRESS, required: true"}}, nil, "front.routes[1].forward_auth.address_input: AUTH_ADDRESS is advanced, never asked"},
 		{"forward auth address no input", []edit{{sp, "address_input: AUTH_ADDRESS", "address_input: AUTH_HOST"}}, nil, "forward_auth.address_input: AUTH_HOST is not an input"},
 		{"forward auth uri no input", []edit{{sp, "uri_input: AUTH_URI", "uri_input: AUTH_PATH"}}, nil, "forward_auth.uri_input: AUTH_PATH is not an input"},
-		{"copy header not a name", []edit{{sp, "copy_headers: [X-Auth-Request-User]", "copy_headers: [X-Auth-Request-User:]"}}, nil, `forward_auth.copy_headers: "X-Auth-Request-User:" is not a header name`},
+		{"copy header not a name", []edit{{sp, "uri_input: AUTH_URI, copy_headers: [X-Auth-Request-User]", "uri_input: AUTH_URI, copy_headers: [X-Auth-Request-User:]"}}, nil, `forward_auth.copy_headers: "X-Auth-Request-User:" is not a header name`},
 		{"allow input no input", []edit{{sp, "allow_input: INGEST_SOURCES", "allow_input: SOURCES"}}, nil, "front.routes[2].allow_input: SOURCES is not an input"},
 		{"allow input not on docker", []edit{{sp, `default: "0.0.0.0/0, ::/0", shapes: [docker, kairos]`, `default: "0.0.0.0/0, ::/0", shapes: [kubernetes]`}}, nil, "INGEST_SOURCES is not an input of the docker shape"},
 		{"allow input not on kairos", []edit{{sp, `default: "0.0.0.0/0, ::/0", shapes: [docker, kairos]`, `default: "0.0.0.0/0, ::/0", shapes: [docker]`}}, nil, "INGEST_SOURCES is not an input of the kairos shape"},
@@ -637,8 +646,8 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"bad domain input", []edit{{sp, "domain_input: INGEST_DOMAIN", "domain_input: ingest-domain"}}, nil, "not an environment variable name"},
 		{"bad upstream", []edit{{sp, "upstream: ingest:8080", "upstream: ingest"}}, nil, "must be <service>:<port>"},
 		{"bad header", []edit{{sp, "strip_headers: [X-Auth-Request-*, X-Atlas-Tenant]\n    - name: api", "strip_headers: [\"X Bad\"]\n    - name: api"}}, nil, "not a header name"},
-		{"loopback names no route", []edit{{sp, "status: 9092 }", "status: 9092, admin: 8081 }"}}, nil, "loopback_ports.admin"},
-		{"loopback bad port", []edit{{sp, "status: 9092 }", "status: 80800 }"}}, nil, "80800 is not a TCP port"},
+		{"loopback names no route", []edit{{sp, "account: 9093 }", "account: 9093, admin: 8081 }"}}, nil, "loopback_ports.admin"},
+		{"loopback bad port", []edit{{sp, "account: 9093 }", "account: 80800 }"}}, nil, "80800 is not a TCP port"},
 		{"health unknown provider", []edit{{sp, "provider: http-json", "provider: grpc"}}, nil, "health: unknown provider"},
 		{"health no expect", []edit{{sp, "  expect: { status: ready }\n", ""}}, nil, "expect is required"},
 		{"health bad port", []edit{{sp, "  port: 9090\n  path: /ready", "  port: 0\n  path: /ready"}}, nil, "is not a TCP port"},
@@ -692,7 +701,7 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"l4 port twice", []edit{{sp, "protocol: udp, port: 17007", "protocol: tcp, port: 17007"}}, nil, "l4.routes[1].port: tcp/17007 is route echo's port"},
 		{"l4 on the front's port", []edit{{sp, "protocol: tcp, port: 17007", "protocol: tcp, port: 443"}}, nil, "l4.routes[0].port: tcp/443 is"},
 		{"l4 on a moved front port", []edit{{sp, "https_port: 443", "https_port: 17007"}}, nil, "tcp/17007 is the front's HTTPS port"},
-		{"l4 on acme's port", []edit{{sp, "https_port: 443", "https_port: 8443"}, {sp, "protocol: tcp, port: 17007", "protocol: tcp, port: 443"}}, nil, "tcp/443 is acme's TLS challenge port"},
+		{"l4 on acme's port", []edit{{sp, "http_port: 80 ", "http_port: 8080 "}, {sp, "protocol: tcp, port: 17007", "protocol: tcp, port: 80"}}, nil, "tcp/80 is acme's HTTP challenge port"},
 		{"l4 on a loopback port", []edit{{sp, "protocol: tcp, port: 17007", "protocol: tcp, port: 3000"}}, nil, "tcp/3000 is route console's loopback port"},
 		{"front ports equal", []edit{{sp, "https_port: 443", "https_port: 80"}}, nil, "front.https_port: 80 is the HTTP port too"},
 		{"front port range", []edit{{sp, "http_port: 80 ", "http_port: 70000 "}}, nil, "front.http_port: 70000 is not a TCP port"},
@@ -723,7 +732,7 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"backup volume twice", []edit{{sp, "volumes: [spool] ", "volumes: [spool, spool] "}}, nil, `backup: pg-age-rclone: volumes[1] "spool" is listed twice`},
 		{"published port on the VM", []edit{{cp, "    command: [atlas-server, echo, \"17007\", \"17009\"]\n", "    command: [atlas-server, echo, \"17007\", \"17009\"]\n    ports: [\"17008:17007\"]\n"}}, nil, "services.echo.ports: the VM's firewall opens only what Stowage publishes"},
 		{"profile on kubernetes only", []edit{{sp, "profile: relay, shapes: [docker, kairos]", "profile: relay, shapes: [kubernetes]"}}, nil, "this input is asked on neither"},
-		{"endpoint no route", []edit{{sp, "endpoint: api\n", "endpoint: admin\n"}}, nil, `endpoint: "admin" is not a route of front.routes (console, api, ingest, ops, status)`},
+		{"endpoint no route", []edit{{sp, "endpoint: api\n", "endpoint: admin\n"}}, nil, `endpoint: "admin" is not a route of front.routes (console, api, ingest, ops, status, account)`},
 		{"bad when", []edit{{sp, "when: tls,", "when: always,"}}, nil, "expected tls or loopback"},
 		{"bad shape", []edit{{sp, "shapes: [docker, kairos] }\n  - { key: ADMIN_EMAIL", "shapes: [docker, nomad] }\n  - { key: ADMIN_EMAIL"}}, nil, "unknown shape"},
 		{"unknown image var", []edit{{cp, "ATLAS_VERSION: ${STOWAGE_PROJECT_VERSION}", "ATLAS_VERSION: ${STOWAGE_IMAGE_TYPO}"}}, nil, "STOWAGE_IMAGE_TYPO names no image"},
@@ -742,19 +751,19 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"backup exclude pattern", []edit{{sp, "lean: { exclude: [events", "lean: { exclude: [events-x"}}, nil, "is not a table pattern"},
 		{"backup profile name", []edit{{sp, "    config: [organisations", "    con-fig: [organisations"}}, nil, "lowercase letters and digits"},
 		{"postgres mode", []edit{{sp, "postgres_modes: [embedded, external]", "postgres_modes: [rds]"}}, nil, "unknown mode \"rds\""},
-		{"guarded empty", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: []"}}, nil, "stowage.yaml:252: shapes.kubernetes.guarded is written with nothing under it"},
-		{"guarded twice", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [api, api]"}}, nil, "shapes.kubernetes.guarded[1]: api is given twice"},
-		{"guarded no route", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [metrics]"}}, nil, "shapes.kubernetes.guarded[0]: metrics is neither a front route (front.routes[].name) nor an L4 route"},
-		{"guarded no guard", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [console]"}}, nil, "shapes.kubernetes.guarded[0]: console: the route has no guard"},
-		{"guarded key", []edit{{sp, "guarded: [api, ops, echo-udp]", "guard: [api, ops, echo-udp]"}}, nil, "field guard not found"},
-		{"unserved empty", []edit{{sp, "unserved: [ingest]", "unserved: []"}}, nil, "stowage.yaml:251: shapes.kubernetes.unserved is written with nothing under it"},
+		{"guarded empty", []edit{{sp, "guarded: [api, ops, account, echo-udp]", "guarded: []"}}, nil, "stowage.yaml:261: shapes.kubernetes.guarded is written with nothing under it"},
+		{"guarded twice", []edit{{sp, "guarded: [api, ops, account, echo-udp]", "guarded: [api, api]"}}, nil, "shapes.kubernetes.guarded[1]: api is given twice"},
+		{"guarded no route", []edit{{sp, "guarded: [api, ops, account, echo-udp]", "guarded: [metrics]"}}, nil, "shapes.kubernetes.guarded[0]: metrics is neither a front route (front.routes[].name) nor an L4 route"},
+		{"guarded no guard", []edit{{sp, "guarded: [api, ops, account, echo-udp]", "guarded: [console]"}}, nil, "shapes.kubernetes.guarded[0]: console: the route has no guard"},
+		{"guarded key", []edit{{sp, "guarded: [api, ops, account, echo-udp]", "guard: [api, ops, echo-udp]"}}, nil, "field guard not found"},
+		{"unserved empty", []edit{{sp, "unserved: [ingest]", "unserved: []"}}, nil, "stowage.yaml:260: shapes.kubernetes.unserved is written with nothing under it"},
 		{"unserved twice", []edit{{sp, "unserved: [ingest]", "unserved: [ingest, ingest]"}}, nil, "shapes.kubernetes.unserved[1]: ingest is given twice"},
 		{"unserved no route", []edit{{sp, "unserved: [ingest]", "unserved: [metrics]"}}, nil, "shapes.kubernetes.unserved[0]: metrics is neither a front route (front.routes[].name) nor an L4 route"},
 		{"unserved no guard", []edit{{sp, "unserved: [ingest]", "unserved: [status]"}}, nil, "shapes.kubernetes.unserved[0]: status: the route has no guard"},
-		{"guarded L4 no guard", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [api, ops, echo]"}}, nil, "shapes.kubernetes.guarded[2]: echo: the route has no guard"},
+		{"guarded L4 no guard", []edit{{sp, "guarded: [api, ops, account, echo-udp]", "guarded: [api, ops, echo]"}}, nil, "shapes.kubernetes.guarded[2]: echo: the route has no guard"},
 		{"unserved L4 no guard", []edit{{sp, "unserved: [ingest]", "unserved: [echo-tls]"}}, nil, "shapes.kubernetes.unserved[0]: echo-tls: the route has no guard"},
-		{"unserved and guarded L4", []edit{{sp, "unserved: [ingest]", "unserved: [ingest, echo-udp]"}}, nil, "shapes.kubernetes.guarded[2]: echo-udp is in shapes.kubernetes.unserved too"},
-		{"unserved and guarded", []edit{{sp, "guarded: [api, ops, echo-udp]", "guarded: [api, ops, ingest]"}}, nil, "shapes.kubernetes.guarded[2]: ingest is in shapes.kubernetes.unserved too"},
+		{"unserved and guarded L4", []edit{{sp, "unserved: [ingest]", "unserved: [ingest, echo-udp]"}}, nil, "shapes.kubernetes.guarded[3]: echo-udp is in shapes.kubernetes.unserved too"},
+		{"unserved and guarded", []edit{{sp, "guarded: [api, ops, account, echo-udp]", "guarded: [api, ops, ingest]"}}, nil, "shapes.kubernetes.guarded[2]: ingest is in shapes.kubernetes.unserved too"},
 		{"kairos base", []edit{{sp, "    base: " + kbase + "\n", ""}}, nil, "shapes.kairos.base: is required"},
 		{"kairos init", []edit{{sp, "    kairos_init: " + kinit + "\n", ""}}, nil, "shapes.kairos.kairos_init: is required"},
 		{"kairos base unpinned", []edit{{sp, "base: " + kbase, "base: " + unpinned(kbase)}}, nil, `shapes.kairos.base: "` + unpinned(kbase) + `" must be pinned by digest`},
@@ -1205,7 +1214,7 @@ func TestRevisionLikeVersionRefused(t *testing.T) {
 // Findings come out in the same order on every run.
 func TestFindingsAreDeterministic(t *testing.T) {
 	root := testutil.CopyExample(t, "full")
-	testutil.Edit(t, root, specFile, "{ console: 3000, api: 9090, ingest: 8080, ops: 9091, status: 9092 }", "{ console: 0, api: 70000, ingest: 99999, ops: 9091, a: 1, b: 2 }")
+	testutil.Edit(t, root, specFile, "{ console: 3000, api: 9090, ingest: 8080, ops: 9091, status: 9092, account: 9093 }", "{ console: 0, api: 70000, ingest: 99999, ops: 9091, a: 1, b: 2 }")
 	first := run(t, root).Findings
 	for range 20 {
 		again := run(t, root).Findings
@@ -2048,7 +2057,7 @@ func TestNoLoopbackPortsWithoutNone(t *testing.T) {
 	t.Parallel()
 	root := testutil.CopyExample(t, "full")
 	testutil.Edit(t, root, specFile, "tls_modes: [acme, dns-cloudflare, byo, internal, none]", "tls_modes: [acme, dns-cloudflare, byo, internal]")
-	testutil.Edit(t, root, specFile, "  loopback_ports: { console: 3000, api: 9090, ingest: 8080, ops: 9091, status: 9092 }\n", "")
+	testutil.Edit(t, root, specFile, "  loopback_ports: { console: 3000, api: 9090, ingest: 8080, ops: 9091, status: 9092, account: 9093 }\n", "")
 	testutil.Edit(t, root, specFile, "  loopback_env: { COOKIE_SECURE: \"false\", TRUSTED_PROXY_HOPS: \"0\" }\n", "")
 	if errs := errorsOf(run(t, root)); len(errs) > 0 {
 		t.Fatal(strings.Join(errs, "\n"))
@@ -2138,7 +2147,7 @@ func TestHostNetworkWithoutDockerNorKairosWarns(t *testing.T) {
 	if slices.ContainsFunc(res.Findings, func(f Finding) bool { return strings.Contains(f.String(), "l4.routes[1].allow_input") }) {
 		t.Fatalf("the guarded allowlist warned: %+v", res.Findings)
 	}
-	testutil.Edit(t, root, specFile, "guarded: [api, ops, echo-udp]", "guarded: [api, ops]")
+	testutil.Edit(t, root, specFile, "guarded: [api, ops, account, echo-udp]", "guarded: [api, ops]")
 	if res := run(t, root); !slices.ContainsFunc(res.Findings, func(f Finding) bool {
 		return f.Severity == Warning && strings.Contains(f.String(), "l4.routes[1].allow_input: echo-udp: on Kubernetes the chart publishes the route")
 	}) {
@@ -2220,7 +2229,7 @@ func TestL4AllowlistOnKubernetes(t *testing.T) {
 	if errs := errorsOf(res); len(errs) > 0 || warned(res) {
 		t.Fatalf("asked on kubernetes, guarded: %v %+v", errs, res.Findings)
 	}
-	testutil.Edit(t, root, specFile, "guarded: [api, ops, echo-udp]", "guarded: [api, ops]")
+	testutil.Edit(t, root, specFile, "guarded: [api, ops, account, echo-udp]", "guarded: [api, ops]")
 	if res := run(t, root); !warned(res) {
 		t.Fatalf("not listed: %+v", res.Findings)
 	}
@@ -2230,7 +2239,7 @@ func TestL4AllowlistOnKubernetes(t *testing.T) {
 	}
 	// A chart that publishes no L4 route says so, and warns of no allowlist.
 	root = testutil.CopyExample(t, "full")
-	testutil.Edit(t, root, specFile, "guarded: [api, ops, echo-udp]", "guarded: [api, ops]")
+	testutil.Edit(t, root, specFile, "guarded: [api, ops, account, echo-udp]", "guarded: [api, ops]")
 	testutil.Edit(t, root, "deploy/chart/templates/echo.yaml", "{{- range .Values.stowage.l4 }}", "{{- range .Values.stowage.routes }}")
 	if res := run(t, root); warned(res) {
 		t.Fatalf("no L4 route published: %+v", res.Findings)
@@ -2545,6 +2554,7 @@ func TestAGuardedRouteOnAChartsIngressWarnsInFull(t *testing.T) {
 		"warning: front.routes[1]: api: on Kubernetes the chart's ingress may serve the route, and Stowage enforces none of its guards there (forward_auth): " + hint("api"),
 		"warning: front.routes[2]: ingest: on Kubernetes the chart's ingress may serve the route, and Stowage enforces none of its guards there (allow_input): " + hint("ingest"),
 		"warning: front.routes[3]: ops: on Kubernetes the chart's ingress may serve the route, and Stowage enforces none of its guards there (client_auth, basic_auth): " + hint("ops"),
+		"warning: front.routes[5]: account: on Kubernetes the chart's ingress may serve the route, and Stowage enforces none of its guards there (forward_auth): " + hint("account"),
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("findings %q", got)
@@ -2559,9 +2569,9 @@ func TestKubernetesRouteLists(t *testing.T) {
 		unserved, guarded, template string
 		want                        []string
 	}{
-		"operator guards": {"", "[api, echo-udp]", routes, []string{"ingest", "ops"}},
-		"unserved":        {"[ingest]", "[echo-udp]", routes, []string{"api", "ops"}},
-		"both lists":      {"[ingest]", "[api, ops, echo-udp]", routes, nil},
+		"operator guards": {"", "[api, echo-udp]", routes, []string{"ingest", "ops", "account"}},
+		"unserved":        {"[ingest]", "[echo-udp]", routes, []string{"api", "ops", "account"}},
+		"both lists":      {"[ingest]", "[api, ops, account, echo-udp]", routes, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -3398,6 +3408,50 @@ func TestAFeederWithoutTheSetsRoutesIsWarned(t *testing.T) {
 	want := "warning: services.api.feeds: api feeds the sets through the app socket, whose sets routes shapes.kairos.host_api does not give it"
 	if !slices.ContainsFunc(run(t, root).Findings, func(f Finding) bool { return strings.HasPrefix(f.String(), want) }) {
 		t.Errorf("findings: %v", run(t, root).Findings)
+	}
+}
+
+// An L4 route may hold 443 beside a front moved off it, acme offered: the port is that route's.
+func TestAnL4RouteTakes443FromAMovedFront(t *testing.T) {
+	t.Parallel()
+	root := testutil.CopyExample(t, "full")
+	testutil.Edit(t, root, specFile, "https_port: 443", "https_port: 8443")
+	testutil.Edit(t, root, specFile, "port: 17443\n", "port: 443\n")
+	if f := run(t, root).Findings; len(f) != 0 {
+		t.Errorf("findings %v", f)
+	}
+}
+
+// A route whose authentication service names the client in a header is warned of each other way to
+// its upstream's port that leaves a client's own header in place: a front route that does not
+// strip it (by its name, whatever its case, or a prefix; one that copies it strips it), and an L4
+// route, over TCP alone. One to another port is none.
+func TestACopiedHeaderAClientCanForgeIsWarned(t *testing.T) {
+	t.Parallel()
+	const status = "      upstream: api:9090\n      strip_headers: [X-Auth-Request-*]\n    - name: account\n"
+	const echo = "port: 17007, upstream: echo:17007, address_input"
+	forged := "route status reaches api:9090 too and leaves a client's own X-Auth-Request-User in place, which api:9090 reads as the authentication service's answer: list it in front.routes[4].strip_headers"
+	for name, c := range map[string]struct{ old, new, want string }{
+		"not stripped":         {status, strings.Replace(status, "      strip_headers: [X-Auth-Request-*]\n", "", 1), forged},
+		"another stripped":     {status, strings.Replace(status, "X-Auth-Request-*", "X-Auth-Request-Email", 1), forged},
+		"a longer prefix":      {status, strings.Replace(status, "X-Auth-Request-*", "X-Auth-Request-Users*", 1), forged},
+		"stripped by its name": {status, strings.Replace(status, "X-Auth-Request-*", "x-auth-request-user", 1), ""},
+		"another port":         {status, "      upstream: api:9091\n    - name: account\n", ""},
+		"an l4 route":          {echo, "port: 17007, upstream: api:9090, address_input", "the L4 route echo reaches api:9090 too, where the front removes no header"},
+		"an l4 route's other":  {echo, "port: 17007, upstream: api:9091, address_input", ""},
+	} {
+		root := testutil.CopyExample(t, "full")
+		testutil.Edit(t, root, specFile, c.old, c.new)
+		var got []string
+		for _, f := range run(t, root).Findings {
+			if s := f.String(); strings.Contains(s, "copy_headers") {
+				got = append(got, s)
+			}
+		}
+		// The api and account routes copy the header: each says it.
+		if c.want == "" && len(got) != 0 || c.want != "" && (len(got) != 2 || !strings.Contains(got[0], "warning: front.routes[1].forward_auth.copy_headers: "+c.want) || !strings.Contains(got[1], "warning: front.routes[5].forward_auth.copy_headers: "+c.want)) {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
 	}
 }
 

@@ -3,6 +3,28 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.80.0]
+
+### Added
+
+- `front.routes[].forward_auth.service: <service>:<port>`: the authentication service is one of the
+  stack's, always asked, with no input to give. `uri` fixes the path it is asked at, for one service
+  answering several routes.
+- `front.routes[].forward_auth.required: true`: while the input `address_input` names is empty, the route
+  answers 403 to everyone. Without it, as before, an empty address serves the route without
+  authentication.
+- `lint` warns of a route (or a TCP L4 route) to the same upstream as a `forward_auth` route that leaves a
+  copied identity header in place: a client could send its own there. Add the header to that route's
+  `strip_headers`.
+- `tls_modes: [acme]` with an L4 route on TCP 443 and `front.https_port` moved off it, which `lint` refused:
+  certificates are proven over port 80 alone, and the routes' URLs name the moved port. An
+  upgrade that moves them warns of it (on the VM, in the host daemon's log alone).
+
+### Fixed
+
+- `forward_auth` asks the authentication service at its path without the client's own query string, which
+  a client could use to add parameters to the request. The service still reads it in `X-Forwarded-Uri`.
+
 ## [0.79.0] - 2027-01-01
 
 ### Added

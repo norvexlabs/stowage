@@ -123,6 +123,18 @@ func TestTheVMRunsTheL4RoutesServicesOnTheHostsNetwork(t *testing.T) {
 	}
 }
 
+// The firewall lets the front reach its routes' authentication service on the host's network, on
+// its own port, beside what the service opens otherwise.
+func TestTheFrontReachesAnAuthServiceOnTheHostsNetwork(t *testing.T) {
+	t.Parallel()
+	in, m, _ := hostNetInstaller(t, true)
+	in.R.Spec.Front.Routes = append(slices.Clone(in.R.Spec.Front.Routes), spec.Route{Name: "web", Upstream: "web:80", ForwardAuth: &spec.ForwardAuth{Service: "echo:18080"}})
+	hn, err := in.hostNetwork(context.Background(), m, nil)
+	if err != nil || !slices.Contains(hn.bridged(), peerPort{18080, "tcp"}) {
+		t.Errorf("bridged %v %v, want 18080/tcp among them", hn.bridged(), err)
+	}
+}
+
 // Docker publishes the routes' ports from the stack's network: nothing of the host's network.
 func TestDockerRunsTheL4RoutesServicesOnTheStacksNetwork(t *testing.T) {
 	t.Parallel()
