@@ -1252,6 +1252,15 @@ func TestK8sKitKeepsWhatItCannotTell(t *testing.T) {
 	if n := len(c.f.ran(del)); n != 2 || len(c.f.ran("kubectl delete job")) != 1 {
 		t.Errorf("deletes %q", c.f.ran("kubectl delete"))
 	}
+	// Another run's Job in its place: the objects of the name are that run's, none deleted past it.
+	o := k8sIssuing(t)
+	o.f.runJob = func(map[string]any) (string, string, map[string]string) {
+		o.f.job = `{"metadata":{"name":"` + name + `","labels":{"stowage.dev/run":"another"}},"status":{"active":1}}`
+		return `{"items":[{"metadata":{"name":"x"},"status":{"phase":"Failed"}}]}`, o.f.outputs, nil
+	}
+	if _, err := o.installer(nil).K8sCheckKit(context.Background(), "client", "site-1"); err == nil || !strings.Contains(err.Error(), "another run replaced it") || len(o.f.ran(del)) != 1 {
+		t.Errorf("replaced: %v, deletes %q", err, o.f.ran("kubectl delete"))
+	}
 	r := k8sIssuing(t)
 	r.hookRuns("Succeeded", "", map[string]string{kitExitKey: "0"})
 	r.f.kitReadErrs = kitReadTries

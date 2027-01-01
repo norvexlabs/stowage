@@ -342,16 +342,16 @@ NS=atlas
 [[ $(status events) == 1 ]] || fail "reset-db of atlas-eval touched the external release's data"
 
 step "k8s secrets rotate INTERNAL_SERVICE_SECRET: --stage, the swap, --finish, each restarting the release"
-# k8s_secret <key>: the value the release's Secret holds. api_post <token>: the HTTP status the api
-# answers an event posted with that bearer token, inside its pod.
+# k8s_secret <key>: the value the release's Secret holds. api_post <token> [path]: the HTTP status
+# the api answers a POST of /api/v1/<path> (events) with that bearer token, inside its pod.
 k8s_secret() { k8s_get atlas-stowage "$1"; }
 api_post() {
 	kubectl exec -n "$NS" deploy/atlas-api -c api -- python3 -c 'import sys, urllib.request, urllib.error
-r = urllib.request.Request("http://127.0.0.1:9090/api/v1/events", data=b"{}", method="POST", headers={"Content-Type": "application/json", "Authorization": "Bearer " + sys.argv[1]})
+r = urllib.request.Request("http://127.0.0.1:9090/api/v1/" + sys.argv[2], data=b"{}", method="POST", headers={"Content-Type": "application/json", "Authorization": "Bearer " + sys.argv[1]})
 try:
     print(urllib.request.urlopen(r, timeout=10).status)
 except urllib.error.HTTPError as e:
-    print(e.code)' "$1"
+    print(e.code)' "$1" "${2:-events}"
 }
 rotate() { ctl v1.sh k8s secrets rotate INTERNAL_SERVICE_SECRET "$@" --timeout 5m >"$WORK/rotate.log" 2>&1 || { cat "$WORK/rotate.log"; cluster_logs >&2; fail "k8s secrets rotate $*"; }; }
 old=$(k8s_secret INTERNAL_SERVICE_SECRET)
@@ -365,6 +365,14 @@ rotate
 [[ $(k8s_secret INTERNAL_SERVICE_SECRET) == "$next" && $(k8s_secret INTERNAL_SERVICE_SECRET_PREVIOUS) == "$old" ]] || fail "the swap did not make the new value current and keep the old one"
 [[ $(api_post "$old") == 201 ]] || fail "the api refuses the previous value before --finish"
 ingest_event
+# Events sealed before the swap still need the previous value: the finish check's Job refuses, keeping it.
+rc=0
+ctl v1.sh k8s secrets rotate INTERNAL_SERVICE_SECRET --finish --timeout 5m >"$WORK/rotate.log" 2>&1 || rc=$?
+[[ $rc == 3 ]] && tail -n 1 "$WORK/rotate.log" | drained -E 'INTERNAL_SERVICE_SECRET_PREVIOUS is kept: its finish_check \(exit 1\) says it is still needed: [1-9][0-9]* events are still sealed with the previous value; ' ||
+	{ cat "$WORK/rotate.log"; cluster_logs >&2; fail "--finish before the events are resealed: exit $rc, want 3 and the check's words"; }
+[[ $(k8s_secret INTERNAL_SERVICE_SECRET_PREVIOUS) == "$old" ]] || fail "a refused --finish dropped the previous value"
+k8s_absent "$NS" job/atlas-stowage || fail "the finish check's Job is left"
+[[ $(api_post "$next" reseal) == 200 ]] || fail "the api did not reseal its events"
 rotate --finish
 [[ -z $(k8s_secret INTERNAL_SERVICE_SECRET_PREVIOUS) ]] || fail "--finish kept the previous value"
 [[ $(api_post "$old") == 401 ]] || fail "the api still takes the old value after --finish"

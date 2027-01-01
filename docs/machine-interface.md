@@ -99,7 +99,7 @@ real `describe --json`, of [examples/full](../examples/full), is
   the install keeps (`registry-ca.pem`, the `--registry-ca` file as given), absent when it keeps
   none — so a program compares what it would give with what the install holds; `restore_awaited` (`true`, absent otherwise) while
   an install given an export by `--secrets` awaits its data (from Stowage 0.48.0 every one whose release runs
-  backups, or whose hook is given the export's provision values: until `restore` loads a backup,
+  backups, whose hook is given the export's provision values, or with a secret's `finish_check`: until `restore` loads a backup,
   or `provision` or `reset-db` ends the wait; meanwhile no start waits for its stack to be ready —
   the install made again exits 0 on a stack whose readiness hangs on its data, and so do Docker's
   upgrade, rollback and a secret's rotation or change, unless the project's compose file makes a
@@ -263,23 +263,25 @@ real `describe --json`, of [examples/full](../examples/full), is
     when none. A program issuing a kit reads it to build the request, and to tell the keys a kit
     gives from the ones it gives itself.
   - `secrets`: the secrets the release generates (`secrets` in its spec), in the spec's order,
-    each `{key, rotate, settable, as_file}` — never a value. `rotate` and `settable` hold one key
+    each `{key, rotate, settable, as_file, finish_check}` — never a value. `rotate` and `settable` hold one key
     per shape the release declares (`shapes`'s names): `rotate` is how `secrets rotate KEY` changes
     the secret there — `passes` (`rotation: true`: `--stage`, the swap, `--finish`), `replace`
     (`replace: true`: one pass, `--yes` to confirm without a terminal; Docker and `kairos` alone,
     as `k8s secrets rotate` takes the three passes alone) or `none` (refused, exit 3); `settable`
     whether `secrets set` records a value the operator chooses there (`settable: true`; never on
     `kubernetes`, which has no `secrets set`). `as_file` is whether a service reads it from a
-    file. `[]` when none. A program rotating a secret reads it to pick the passes on its shape, or
+    file. `finish_check` is whether the release's own check must agree before `--finish` drops the
+    previous value: a `--finish` it refuses (exit 3; on the VM 1, its job failed) changed nothing and is run again later, the
+    passes before it kept. `[]` when none. A program rotating a secret reads it to pick the passes on its shape, or
     to refuse a key before it runs one:
     ```json
     { "key": "SESSION_SECRET", "rotate": { "docker": "replace", "kubernetes": "none" },
-      "settable": { "docker": false, "kubernetes": false }, "as_file": false }
+      "settable": { "docker": false, "kubernetes": false }, "as_file": false, "finish_check": false }
     ```
   Without `--json`, a `route` line per route (`route     NAME (loopback port N)`), an `l4 route`
   line per L4 route (`l4 route  NAME (PROTOCOL/PORT)`), a `handoff` line per handoff
   (`handoff   NAME (for PROJECT, gives KEY,…[, checked])`), a `secret` line per secret
-  (`secret    KEY (rotate SHAPE=WAY …[, settable SHAPE,…][, as file])`), `registry  PREFIX` and `stowage   VERSION`
+  (`secret    KEY (rotate SHAPE=WAY …[, settable SHAPE,…][, as file][, finish checked])`), `registry  PREFIX` and `stowage   VERSION`
   (the Stowage that built the installer; left out when its manifest records none) come before
   `first install only: …`.
 

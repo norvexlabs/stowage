@@ -97,7 +97,8 @@
       "settable": {
         "key": true
       },
-      "as_file": true
+      "as_file": true,
+      "finish_check": true
     }
   ]
 }

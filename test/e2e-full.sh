@@ -381,6 +381,13 @@ rotate
 	fail "the swap did not make the new value current and keep the old one"
 api_event "$old"
 event "http://127.0.0.1:$INGEST_PORT/events"
+# Events sealed before the swap still need the previous value: the finish check refuses, keeping it.
+rc=0
+"${CTL[@]}" secrets rotate INTERNAL_SERVICE_SECRET --dir "$D" --finish >"$WORK/rotate.log" 2>&1 || rc=$?
+[[ $rc == 3 ]] && tail -n 1 "$WORK/rotate.log" | drained -E 'INTERNAL_SERVICE_SECRET_PREVIOUS is kept: its finish_check \(exit 1\) says it is still needed: [1-9][0-9]* events are still sealed with the previous value; ' ||
+	{ cat "$WORK/rotate.log"; fail "--finish before the events are resealed: exit $rc, want 3 and the check's words"; }
+[[ $(secret INTERNAL_SERVICE_SECRET_PREVIOUS) == "$old" ]] || fail "a refused --finish dropped the previous value"
+expect_code 200 --max-time 10 -X POST -H "Authorization: Bearer $next" "http://127.0.0.1:$API_PORT/api/v1/reseal"
 rotate --finish
 [[ -z $(secret INTERNAL_SERVICE_SECRET_PREVIOUS) ]] || fail "--finish kept the previous value"
 expect_code 401 --max-time 10 -X POST -H "Authorization: Bearer $old" "http://127.0.0.1:$API_PORT/api/v1/events"

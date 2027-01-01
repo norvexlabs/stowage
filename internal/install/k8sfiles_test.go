@@ -248,6 +248,25 @@ func TestK8sUpgradeRestartsWhatReadsARecordedValueItChanges(t *testing.T) {
 	}
 }
 
+// An advanced input is unrecorded while nothing gives it, its empty file mounted: the first value
+// given restarts what mounts it.
+func TestK8sAnAdvancedFileInputFirstGivenRestartsItsReaders(t *testing.T) {
+	t.Parallel()
+	e := newKubeEnv(t, spec.Provider{Name: "none"})
+	e.release = e.at("1.0.0", 1, func(s *spec.Spec) {
+		s.Inputs = append(s.Inputs, spec.Input{Key: "CA", Prompt: "CA", Type: spec.InputFile, Advanced: true})
+	})
+	e.runs("1.0.0", 1)
+	e.stored(map[string]string{"ADMIN_EMAIL": "a@example.org", "SESSION_SECRET": "s", "POSTGRES_PASSWORD": "p"}, ours)
+	e.f.manifest = "kind: Deployment\nmetadata: {name: notes-mounts}\nspec: {template: {spec: {volumes: [{name: ca, secret: {secretName: notes-stowage-files}}]}}}\n"
+	if err := e.installer(func(o *Options) { o.Set = map[string]string{"CA": encodeFileInput([]byte(pemCA))} }).K8sUpgrade(context.Background()); err != nil {
+		t.Fatalf("%v\n%s", err, e.log)
+	}
+	if want := []string{"deployment/notes-mounts"}; !slices.Equal(restarted(e), want) {
+		t.Errorf("restarted %q", restarted(e))
+	}
+}
+
 // Another tool's Secret of the name is never written over.
 func TestK8sNeverWritesOverAFilesSecretItDidNotWrite(t *testing.T) {
 	t.Parallel()

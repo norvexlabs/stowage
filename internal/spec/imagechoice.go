@@ -112,8 +112,8 @@ func (s *Spec) Chosen(get func(string) string) map[string]Choice {
 }
 
 // HookImages are the keys of images: the hooks run or read (provision, backup, health, the schema
-// compatibility check's command or the image whose label its sql provider reads) and the
-// handoffs' runs and checks, sorted, each once.
+// compatibility check's command or the image whose label its sql provider reads), the
+// handoffs' runs and checks and the secrets' finish checks, sorted, each once.
 func (s *Spec) HookImages() []string {
 	var out []string
 	add := func(k string) {
@@ -138,6 +138,11 @@ func (s *Spec) HookImages() []string {
 		add(h.Run.Image)
 		if h.Check != nil {
 			add(h.Check.Image)
+		}
+	}
+	for _, sec := range s.Secrets {
+		if sec.FinishCheck != nil {
+			add(sec.FinishCheck.Image)
 		}
 	}
 	slices.Sort(out)

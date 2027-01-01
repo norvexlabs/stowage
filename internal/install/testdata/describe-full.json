@@ -489,7 +489,8 @@
         "kairos": false,
         "kubernetes": false
       },
-      "as_file": true
+      "as_file": true,
+      "finish_check": false
     },
     {
       "key": "SESSION_SECRET",
@@ -503,7 +504,8 @@
         "kairos": false,
         "kubernetes": false
       },
-      "as_file": false
+      "as_file": false,
+      "finish_check": false
     },
     {
       "key": "INTERNAL_SERVICE_SECRET",
@@ -517,7 +519,8 @@
         "kairos": false,
         "kubernetes": false
       },
-      "as_file": false
+      "as_file": false,
+      "finish_check": true
     },
     {
       "key": "POSTGRES_PASSWORD",
@@ -531,7 +534,8 @@
         "kairos": false,
         "kubernetes": false
       },
-      "as_file": false
+      "as_file": false,
+      "finish_check": false
     },
     {
       "key": "APP_DB_PASSWORD",
@@ -545,7 +549,8 @@
         "kairos": false,
         "kubernetes": false
       },
-      "as_file": false
+      "as_file": false,
+      "finish_check": false
     },
     {
       "key": "OPS_PASSWORD",
@@ -559,7 +564,8 @@
         "kairos": true,
         "kubernetes": false
       },
-      "as_file": false
+      "as_file": false,
+      "finish_check": false
     }
   ]
 }

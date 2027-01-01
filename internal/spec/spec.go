@@ -692,6 +692,9 @@ type Secret struct {
 	// Rotation lets `secrets rotate` replace the value in three passes, through KEY_NEXT and
 	// KEY_PREVIOUS.
 	Rotation bool `yaml:"rotation"`
+	// FinishCheck says, by its exit status, whether the rotation may end: 0 when nothing the data
+	// keeps needs KEY_PREVIOUS any more; any other status keeps it. Only with Rotation.
+	FinishCheck *HandoffStep `yaml:"finish_check"`
 	// Replace lets `secrets rotate` replace the value in one pass, nothing of the old one kept: the
 	// publisher's word that nothing the data keeps is made with it (a session key, a token).
 	Replace bool `yaml:"replace"`
@@ -712,7 +715,7 @@ type Input struct {
 	When     string   `yaml:"when"`
 	Shapes   []string `yaml:"shapes"`
 	// Advanced makes the input a tunable: never asked, recorded only when given, the compose
-	// file's default otherwise.
+	// file's default otherwise (a file input's file is then empty).
 	Advanced bool `yaml:"advanced"`
 	// Profile names the compose profile the input turns on while it holds a value: the services
 	// of that profile run only then.

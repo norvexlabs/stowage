@@ -1779,6 +1779,12 @@ func (l *linter) secretsAndInputs() {
 				l.errf(w+".replace", "%s rotates: `secrets rotate` changes it in three passes; keep one of rotation and replace", s.Key)
 			}
 		}
+		if s.FinishCheck != nil {
+			if !s.Rotation {
+				l.errf(w+".finish_check", "%s does not rotate: the check answers `secrets rotate %s --finish`, which rotation: true gives", s.Key, s.Key)
+			}
+			l.step(w+".finish_check", s.FinishCheck, l.stepKeys())
+		}
 		if s.Replace && !s.Rotation { // with rotation, its own refusal says so once
 			l.keptByData(w+".replace", s.Key, "replaced")
 			if s.Settable {
@@ -1827,9 +1833,6 @@ func (l *linter) secretsAndInputs() {
 		case spec.InputFile, spec.InputPEM:
 			if in.Default != "" {
 				l.errf(w+".type", "a file input is given as a file: no default")
-			}
-			if in.Advanced {
-				l.errf(w+".type", "a file input is mounted by a service, so asked: not advanced")
 			}
 		default:
 			l.errf(w+".type", "%q: expected %s or %s", in.Type, spec.InputFile, spec.InputPEM)
@@ -2101,8 +2104,8 @@ func (l *linter) profileInput(w string, in spec.Input) {
 var composeProfile = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
 // readInputs reports whether something reads an input: a compose service, a route of the front,
-// the env of the provision hook, of a `command` provider (a backup's aside) or of a handoff
-// step; one asked on Kubernetes only is the chart's, taken as read.
+// the env of the provision hook, of a `command` provider (a backup's aside), of a handoff
+// step or of a secret's finish check; one asked on Kubernetes only is the chart's, taken as read.
 func (l *linter) readInputs() func(spec.Input) bool {
 	inCompose := map[string]bool{}
 	for _, v := range l.compose.Vars {
@@ -2134,6 +2137,13 @@ func (l *linter) readInputs() func(spec.Input) bool {
 				for _, k := range st.Env {
 					inCompose[k] = true
 				}
+			}
+		}
+	}
+	for _, sec := range l.s.Secrets {
+		if sec.FinishCheck != nil {
+			for _, k := range sec.FinishCheck.Env {
+				inCompose[k] = true
 			}
 		}
 	}

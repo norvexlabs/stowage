@@ -252,6 +252,10 @@ func (o *Options) bootID() string { return readBootID(cmp.Or(o.BootIDFile, kerne
 type Installer struct {
 	R *Release
 	O Options
+	// stepLog, when set, gets what a one-shot step's container writes on standard error, beside the log.
+	stepLog io.Writer
+	// jobRun is the label value of the Job this installer created last (createJob).
+	jobRun string
 	// keptSpecs holds recordedSpec's reads of the kept installer, by release ("name version
 	// revision"): each read, and its error logged, once per run (keptCache makes it).
 	keptSpecs *sync.Map
@@ -381,8 +385,8 @@ const (
 	changingFile   = ".stowage-changing"
 	installingFile = ".stowage-installing"
 	// restoreAwaitedFile marks an install made again by --secrets that awaits its data (written
-	// before .env by madeAgainRecords): its release runs backups (a restore loads them), or its hook
-	// was given the old install's provision values. While it is there the hook does not run
+	// before .env by madeAgainRecords): its release runs backups (a restore loads them), its hook
+	// was given the old install's provision values, or a secret has a finish check. While it is there the hook does not run
 	// (provisionUp) and no backup is taken; restore, provision or reset-db removes it.
 	restoreAwaitedFile = ".stowage-restore-awaited"
 	// madeAgainFile records an install made by --secrets, from another install's export: written
@@ -3273,6 +3277,8 @@ func (in *Installer) tunables(env *EnvFile, tls bool) {
 			v = "(not set)"
 		case i.Secret:
 			v = redact(v)
+		case isFileInput(i, v):
+			v = fileLogDigest(v)
 		}
 		pr.Field(9, "tunable", fmt.Sprintf("%s=%s", i.Key, v))
 	}
@@ -3523,8 +3529,7 @@ func (in *Installer) inputs(ctx context.Context, list []input, back bool) (map[s
 	var qs []Question
 	for n, i := range list {
 		v, ok := o.Set[i.Key]
-		// An advanced input is never taken from the environment: it would be recorded unseen.
-		if !ok && !i.Advanced && in.inputEnv(i.Key) != "" {
+		if !ok && in.inputEnv(i.Key) != "" {
 			v, ok = in.inputEnv(i.Key), true
 			// On a terminal a route's domain from the environment is asked, as the default: what
 			// the stack is published on is never taken from an exported variable unseen.
@@ -3538,6 +3543,8 @@ func (in *Installer) inputs(ctx context.Context, list []input, back bool) (map[s
 		}
 		if ok {
 			given[i.Key] = v
+		} else if i.Advanced {
+			continue // never asked
 		} else if i.File() {
 			// Asked as a path, which is no secret; recorded as the file's content below.
 			check := func(path string) error {
@@ -3551,7 +3558,7 @@ func (in *Installer) inputs(ctx context.Context, list []input, back bool) (map[s
 				return i.check(v)
 			}
 			qs = append(qs, Question{Title: cmp.Or(i.Prompt, i.Key), Key: i.Key, Required: i.Required, Check: check})
-		} else if !i.Advanced {
+		} else {
 			qs = append(qs, Question{Title: cmp.Or(i.Prompt, i.Key), Key: i.Key, Required: i.Required, Secret: i.Secret, Check: envAnd(i.check)})
 		}
 	}
@@ -4202,7 +4209,8 @@ func (o *Options) rand() io.Reader {
 	return rand.Reader
 }
 
-// inputEnv is an input's value in the environment; none for a VM created from afar, which the
+// inputEnv is an input's value as --secrets gives it, else in the environment: never an advanced
+// input's, which would be recorded unseen; none for a VM created from afar, which the
 // operator's environment says nothing about.
 func (in *Installer) inputEnv(k string) string {
 	if v := in.restoredSecret(k); v != "" {
@@ -4212,7 +4220,7 @@ func (in *Installer) inputEnv(k string) string {
 		return ""
 	}
 	// A file input is a file given by name: never a variable that happens to be exported.
-	if i, ok := in.R.Spec.Input(k); ok && i.File() {
+	if i, ok := in.R.Spec.Input(k); ok && (i.File() || i.Advanced) {
 		return ""
 	}
 	return in.O.getenv(k)

@@ -9,7 +9,9 @@ api [port]     migrates the database (DATABASE_URL, the migrate role) with migra
                provision hook registers (with its API key, which GET /api/v1/key checks: the key as
                the bearer token, 401 when unknown), ingested events and the disk-pressure purge (each POST
                with Authorization: Bearer INTERNAL_SERVICE_SECRET, or its _NEXT or _PREVIOUS value
-               while it rotates); /api/v1/auth, a forward-auth endpoint (200 naming the user of
+               while it rotates), each event sealed with INTERNAL_SERVICE_SECRET: /api/v1/rotation
+               counts those sealed with another value (left), POST /api/v1/reseal seals them
+               again; /api/v1/auth, a forward-auth endpoint (200 naming the user of
                X-Atlas-User in X-Auth-Request-User, else 401), and /api/v1/whoami (the
                X-Auth-Request-User it was given)
 ingest [port]  liveness on /health; POST /events forwards the body to the api
@@ -22,6 +24,7 @@ line is `-- rollback barrier: <why>` is recorded with the description `rollback 
 which the spec's schema_compat query reads.
 """
 import glob
+import hashlib
 import json
 import os
 import re
@@ -43,6 +46,8 @@ SECRET = os.environ.get("INTERNAL_SERVICE_SECRET", "")
 # The values accepted: the secret, and while it rotates the staged and the previous one.
 ACCEPTED = [v for v in (SECRET, os.environ.get("INTERNAL_SERVICE_SECRET_NEXT", ""),
                         os.environ.get("INTERNAL_SERVICE_SECRET_PREVIOUS", "")) if v]
+# What an event's body records of the secret that sealed it: stands for data encrypted with it.
+SEAL = hashlib.sha256(SECRET.encode()).hexdigest()[:16]
 SEARCH_URL = os.environ.get("SEARCH_URL", "")
 # psql's errors when the database is not reachable yet.
 UNREACHABLE = re.compile(r"could not translate host name|could not connect to server|Connection refused|Connection timed out|"
@@ -145,6 +150,11 @@ class API(Handler):
                 key = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
                 owner = psql(app, "SELECT owner FROM api_keys WHERE key_sha256 = encode(sha256(convert_to(:'p1', 'UTF8')), 'hex') LIMIT 1", key)
                 return self.reply(200, {"owner": owner}) if owner else self.reply(401, {"error": "unknown key"})
+            if self.path == "/api/v1/rotation":
+                if not self.authorized():
+                    return self.reply(401, {"error": "unauthorized"})
+                left = psql(app, "SELECT count(*) FROM events WHERE body->>'sealed_by' IS DISTINCT FROM :'p1'", SEAL)
+                return self.reply(200, {"left": int(left)})
             if self.path == "/ready":
                 psql(app, "SELECT count(*) FROM organisations")
                 return self.reply(200, {"status": "ready"})
@@ -174,8 +184,11 @@ ON CONFLICT (email) DO UPDATE SET password_sha256 = excluded.password_sha256, ad
 WHERE NOT EXISTS (SELECT 1 FROM api_keys WHERE owner = :'p1' AND key_sha256 = encode(sha256(convert_to(:'p2', 'UTF8')), 'hex'))""", data["email"], data["api_key"])
                 return self.reply(200, {"admin": data["email"]})
             if self.path == "/api/v1/events":
-                psql(app, "INSERT INTO events (body) VALUES (:'p1')", json.dumps(data))
+                psql(app, "INSERT INTO events (body) VALUES (:'p1')", json.dumps({**data, "sealed_by": SEAL}))
                 return self.reply(201, {"stored": True})
+            if self.path == "/api/v1/reseal":
+                psql(app, "UPDATE events SET body = body || jsonb_build_object('sealed_by', :'p1') WHERE body->>'sealed_by' IS DISTINCT FROM :'p1'", SEAL)
+                return self.reply(200, {"resealed": True})
             if self.path == "/api/v1/maintenance/purge":
                 n = psql(app, "WITH d AS (DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY id LIMIT 1000) RETURNING 1) SELECT count(*) FROM d")
                 log(f"disk pressure {data.get('level')}: purged {n} events")

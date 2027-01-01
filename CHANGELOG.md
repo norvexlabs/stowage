@@ -3,6 +3,25 @@
 Stowage's own releases. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 follow [SemVer](https://semver.org/).
 
+## [0.79.0]
+
+### Added
+
+- `secrets[].finish_check`, on a secret with `rotation: true`: a command of the release that
+  `secrets rotate KEY --finish` runs before it drops the previous value, which it keeps unless the check
+  exits 0. A key that data is encrypted with is no longer dropped while values still need it: the refusal
+  quotes what the check said (`12 values left`). An install made again from an export awaits its data when
+  its release has such a check, and refuses `--finish` until then. Docker, the VM and Kubernetes; `describe --json`
+  gives it as `secrets[].finish_check`.
+- A file input may be `advanced`: never asked, given with `--set-file`, its file empty until then.
+
+### Fixed
+
+- Kubernetes: a provision or kit Job whose place another run's Job took is no longer read, or deleted,
+  as this run's.
+- Kubernetes: the first value given to an `advanced` input restarts the workloads that read it.
+- A secret `advanced` input an export holds is given back by `--secrets`; it was left out in silence.
+
 ## [0.78.0] - 2026-12-30
 
 ### Added

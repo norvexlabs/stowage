@@ -487,7 +487,7 @@ func newCommandOn(platform string, r *Release, self string, stdout, stderr io.Wr
 	regLogin := registryLoginCommand(in, &o, stdout, nil)
 	dirFlag(regLogin)
 	root.AddCommand(regLogin)
-	// What a hook's Job and a handoff's Job run.
+	// What a hook's Job and a handoff's Job run (a finish check's runs its own image alone).
 	if r.Spec.Shapes.Kubernetes != nil && (r.Spec.Hooks.Provision != nil || len(r.Spec.Handoffs) > 0) {
 		root.AddCommand(k8sHookPodCommand(stderr))
 	}
@@ -778,10 +778,11 @@ func k8sCommand(in *Installer, o *Options, prepare func() error, terminal func(b
 	jsonFlag(back, false)
 	jsonFlag(uninstall, true)
 	k.AddCommand(install, up, back, status, reset, uninstall, tuneCmd)
-	if in.R.Spec.Hooks.Provision != nil {
+	// Without a hook, what ends the wait a finish check's --secrets install began (K8sProvision).
+	if in.R.Spec.Hooks.Provision != nil || in.finishChecks() {
 		prov := &cobra.Command{
 			Use:   "provision",
-			Short: "Run the provision hook again on the release, as a Job (idempotent; continues an unfinished one)",
+			Short: "Run the provision hook again on the release, as a Job (idempotent; continues an unfinished one); ends the wait for its data of a release made with --secrets",
 			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
 				return run(cmd, 0, false, in.K8sProvision)

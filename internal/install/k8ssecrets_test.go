@@ -186,7 +186,7 @@ func TestK8sInstallTakesADockerExportAndWaitsForItsData(t *testing.T) {
 	if strings.Join(order, ", ") != "kubectl patch, helm upgrade" {
 		t.Errorf("order %q", order)
 	}
-	if e.f.created != nil || !strings.Contains(e.log.String(), "not provisioned: the provision hook's values in the Secret notes-stowage-provision came with --secrets") {
+	if e.f.created != nil || !strings.Contains(e.log.String(), "not provisioned: the release was made with the --secrets of another install and awaits its data") {
 		t.Errorf("the hook ran on the empty database: %v\n%s", e.f.created != nil, e.log)
 	}
 	noValueIn(t, "the log", e.log.Bytes(), get(was, "SESSION_SECRET"), get(was, "POSTGRES_PASSWORD"), "smtp-pw", "hook-pw")

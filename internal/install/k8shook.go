@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -273,7 +275,7 @@ func (in *Installer) k8sProvisioned(ctx context.Context, p *k8sHookPlan, awaited
 		return nil
 	}
 	if awaited {
-		in.O.logf("not provisioned: the provision hook's values in the Secret %s came with --secrets from another install and belong to its data (label %s): load its backup into the release's database, then `%s` runs the hook",
+		in.O.logf("not provisioned: the release was made with the --secrets of another install and awaits its data, which the provision hook's values belong to (the Secret %s, label %s): load its backup into the release's database, then `%s` runs the hook",
 			in.O.K8s.provisionName(), restoreAwaitedLabel, in.k8sCtl("provision"))
 		return nil
 	}
@@ -314,7 +316,7 @@ func (in *Installer) K8sProvision(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if h == nil {
+	if h == nil && !in.finishChecks() {
 		return fmt.Errorf("%s has no provision hook", m.Name)
 	}
 	if _, err := in.checkHelm(ctx); err != nil {
@@ -330,6 +332,21 @@ func (in *Installer) K8sProvision(ctx context.Context) error {
 	if r := cur.Release; r.Version != m.ProjectVersion || r.Revision != m.Revision {
 		return refuse(in.runningInstaller(cur), "release %s in %s runs %s %s (revision %d), and this installer carries %s (revision %d): provision it with %s",
 			k.Release, k.Namespace, m.Name, r.Version, r.Revision, m.ProjectVersion, m.Revision, in.runningInstaller(cur))
+	}
+	if h == nil {
+		// Made again by --secrets, it may await its data (k8sRestoredOutputs): loaded, this ends the wait.
+		awaited, err := in.k8sRestoreAwaited(ctx)
+		if err != nil {
+			return err
+		}
+		if !awaited || len(in.O.Set) > 0 {
+			return fmt.Errorf("%s has no provision hook", m.Name)
+		}
+		if err := in.k8sRestoreDone(ctx); err != nil {
+			return err
+		}
+		in.O.logf("%s has no provision hook: the data loaded ended the wait --secrets began", m.Name)
+		return nil
 	}
 	in.O.NoProvision = false // the verb runs the hook
 	// The registry is read with the pull Secret's login (k8sLogins).
@@ -352,7 +369,9 @@ func (in *Installer) K8sProvision(ctx context.Context) error {
 	}
 	// Run by the operator: the data is what they chose, the wait a --secrets install began is over.
 	if awaited {
-		in.k8sRestoreDone(ctx)
+		if err := in.k8sRestoreDone(ctx); err != nil {
+			in.O.logf("%v", err) // the hook ran: the release is provisioned
+		}
 	}
 	return nil
 }
@@ -479,12 +498,8 @@ func (in *Installer) k8sRunHook(ctx context.Context, p *k8sHookPlan, set map[str
 	if err := in.clearHookJob(ctx); err != nil {
 		return fail(err)
 	}
-	job, err := json.Marshal(in.hookJobObject(p, env, outs, chart, sortedKeys(reserved)))
-	if err != nil {
-		return err
-	}
 	o.logf("provisioning %s: the Job %s runs the hook", in.R.Spec.Name, k.hookJob())
-	if _, err := in.kubectl(ctx, Cmd{Args: []string{"create", "--filename", "-"}, Stdin: bytes.NewReader(job)}); err != nil {
+	if err := in.createJob(ctx, in.hookJobObject(p, env, outs, chart, sortedKeys(reserved))); err != nil {
 		return fail(err)
 	}
 	runErr := in.awaitHookJob(ctx)
@@ -589,9 +604,39 @@ func (in *Installer) checkGrants(ctx context.Context, grants [][2]string, what, 
 	return nil
 }
 
-// deleteHookJob deletes the provision Job and waits for its pod to go.
+// jobRunLabel tells the Job a run created, and its pod, from another run's of the same name.
+const jobRunLabel = "stowage.dev/run"
+
+// errJobReplaced is the Job's name holding another run's Job: this run's ended and was deleted.
+var errJobReplaced = errors.New("another run replaced it with a Job of its own")
+
+// createJob creates job, marked as this run's (jobRunLabel): awaitJobPod and deleteHookJob then
+// take it, and its pod, alone.
+func (in *Installer) createJob(ctx context.Context, job map[string]any) error {
+	in.jobRun = strings.ToLower(rand.Text())
+	tmpl := job["spec"].(map[string]any)["template"].(map[string]any)
+	for _, o := range []map[string]any{job, tmpl} {
+		md := o["metadata"].(map[string]any)
+		labels := maps.Clone(md["labels"].(map[string]string))
+		labels[jobRunLabel] = in.jobRun
+		md["labels"] = labels
+	}
+	raw, err := json.Marshal(job)
+	if err != nil {
+		return err
+	}
+	_, err = in.kubectl(ctx, Cmd{Args: []string{"create", "--filename", "-"}, Stdin: bytes.NewReader(raw)})
+	return err
+}
+
+// deleteHookJob deletes the provision Job and waits for its pod to go: the one this run created
+// (createJob), else the one of its name.
 func (in *Installer) deleteHookJob(ctx context.Context) error {
-	_, err := in.kubectl(ctx, Cmd{Args: []string{"delete", "job", in.O.K8s.hookJob(), "--ignore-not-found", "--cascade=foreground", "--wait", "--timeout", "60s"}})
+	which := []string{in.O.K8s.hookJob()}
+	if in.jobRun != "" {
+		which = []string{"--selector", jobRunLabel + "=" + in.jobRun}
+	}
+	_, err := in.kubectl(ctx, Cmd{Args: append(append([]string{"delete", "job"}, which...), "--ignore-not-found", "--cascade=foreground", "--wait", "--timeout", "60s")})
 	return err
 }
 
@@ -666,9 +711,13 @@ type k8sJob struct {
 	Metadata struct {
 		Name   string            `json:"name"`
 		Labels map[string]string `json:"labels"`
+		// DeletionTimestamp is set once it is being deleted, before its containers are told to stop.
+		DeletionTimestamp string `json:"deletionTimestamp"`
 	} `json:"metadata"`
 	Status struct {
-		Active     int `json:"active"`
+		// Reason is why the node ended the pod (Evicted, a shutdown); empty for one that ran to its end.
+		Reason     string `json:"reason"`
+		Active     int    `json:"active"`
 		Conditions []struct {
 			Type    string `json:"type"`
 			Status  string `json:"status"`
@@ -710,6 +759,7 @@ func (j k8sJob) finished() (string, string) {
 // still runs: another run of the hook may be under way.
 func (in *Installer) clearHookJob(ctx context.Context) error {
 	k := in.O.K8s
+	in.jobRun = "" // the Job of the name, whoever created it
 	out, err := in.kubectl(ctx, Cmd{Args: []string{"get", "job", k.hookJob(), "--ignore-not-found", "--output", "json"}})
 	if err != nil {
 		return err
@@ -734,6 +784,19 @@ func (in *Installer) clearHookJob(ctx context.Context) error {
 // awaitHookJob waits for the provision Job to end, then prints its two steps' logs (the hook's
 // stderr, and the keys the record step wrote): nil when it completed.
 func (in *Installer) awaitHookJob(ctx context.Context) error {
+	pod, err := in.awaitJobPod(ctx, (*k8sJob).podEnded)
+	if err != nil || pod.Status.Phase == "Succeeded" {
+		return err
+	}
+	return podFailure(pod)
+}
+
+// podEnded is whether the pod ended, Succeeded or Failed.
+func (j *k8sJob) podEnded() bool { return j.Status.Phase == "Succeeded" || j.Status.Phase == "Failed" }
+
+// awaitJobPod waits for the Job's pod to end as ended says, prints its steps' logs and returns it;
+// an error when it ended no such way.
+func (in *Installer) awaitJobPod(ctx context.Context, ended func(*k8sJob) bool) (*k8sJob, error) {
 	k := in.O.K8s
 	_, stop := in.O.wait("waiting for the provision Job " + k.hookJob())
 	defer stop()
@@ -747,23 +810,24 @@ func (in *Installer) awaitHookJob(ctx context.Context) error {
 		pod, j, why, err := in.hookJobState(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return nil, ctx.Err()
 			}
 			why = err.Error()
 		}
-		if err == nil && pod != nil && (pod.Status.Phase == "Succeeded" || pod.Status.Phase == "Failed") {
+		// Whatever its own pod says: what the run reads or deletes next by name is the other run's.
+		if errors.Is(err, errJobReplaced) {
+			return nil, fmt.Errorf("the Job %s: %w before how it ended was read", k.hookJob(), err)
+		}
+		if err == nil && pod != nil && ended(pod) {
 			in.hookLogs(ctx, pod)
-			if pod.Status.Phase == "Succeeded" {
-				return nil
-			}
-			return podFailure(pod)
+			return pod, nil
 		}
 		if err == nil {
 			if done, msg := j.finished(); done == "Failed" {
 				if pod != nil {
 					in.hookLogs(ctx, pod)
 				}
-				return fmt.Errorf("the Job %s failed (%s)", k.hookJob(), msg)
+				return nil, fmt.Errorf("the Job %s failed (%s)", k.hookJob(), msg)
 			}
 		}
 		// An unschedulable pod waits longer: a cluster autoscaler may be adding its node. Each kind
@@ -787,14 +851,14 @@ func (in *Installer) awaitHookJob(ctx context.Context) error {
 			if pod != nil {
 				in.hookLogs(ctx, pod) // what the steps that ran said, before the Job goes
 			}
-			return fmt.Errorf("the Job %s: %s", k.hookJob(), why)
+			return nil, fmt.Errorf("the Job %s: %s", k.hookJob(), why)
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the Job %s did not end within %s", k.hookJob(), provisionTimeout+k8sHookGrace)
+			return nil, fmt.Errorf("the Job %s did not end within %s", k.hookJob(), provisionTimeout+k8sHookGrace)
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		case <-time.After(k8sHookPoll):
 		}
 	}
@@ -805,7 +869,7 @@ func (in *Installer) awaitHookJob(ctx context.Context) error {
 func (in *Installer) hookJobState(ctx context.Context) (pod *k8sJob, j k8sJob, why string, err error) {
 	k := in.O.K8s
 	{
-		out, err := in.kubectl(ctx, Cmd{Args: []string{"get", "pods", "--selector", "job-name=" + k.hookJob(), "--output", "json"}})
+		out, err := in.kubectl(ctx, Cmd{Args: []string{"get", "pods", "--selector", "job-name=" + k.hookJob() + "," + jobRunLabel + "=" + in.jobRun, "--output", "json"}})
 		if err != nil {
 			return nil, j, "", err
 		}
@@ -822,6 +886,9 @@ func (in *Installer) hookJobState(ctx context.Context) (pod *k8sJob, j k8sJob, w
 		}
 		if err := json.Unmarshal(jout, &j); err != nil {
 			return pod, j, "", fmt.Errorf("job %s: %w", k.hookJob(), err)
+		}
+		if j.Metadata.Labels[jobRunLabel] != in.jobRun {
+			return pod, j, "", errJobReplaced
 		}
 	}
 	if pod == nil {
@@ -865,6 +932,9 @@ func (in *Installer) hookLogs(ctx context.Context, pod *k8sJob) {
 			in.O.logf("the %s step's log could not be read: %v", c, err)
 			continue
 		}
+		if c == "provision" && in.stepLog != nil {
+			_, _ = in.stepLog.Write(out)
+		}
 		if len(out) > 0 {
 			log := in.O.logOut()
 			fmt.Fprintf(log, "%s", out)
@@ -898,12 +968,13 @@ func podFailure(pod *k8sJob) error {
 // k8sFilesHeld refuses a Job whose step lists a file input asked on Kubernetes, or a secret delivered
 // as a file, that env (k8sRecorded) does not hold: its pod would start without the file or its
 // variable. Each is written on every deploy, empty or not, so one missing is the release's Secrets
-// changed by hand.
+// changed by hand; but an advanced file input left alone, which has no value recorded and its file
+// written empty.
 func (in *Installer) k8sFilesHeld(h *providers.ProvisionHook, env map[string]string) error {
 	var missing []string
 	for _, key := range h.Keys() {
 		i, isInput := in.R.Spec.Input(key)
-		if (isInput && i.File() && i.OnKubernetes() || in.R.Spec.AsFile(key)) && !hasKey(env, key) {
+		if (isInput && i.File() && i.OnKubernetes() && !i.Advanced || in.R.Spec.AsFile(key)) && !hasKey(env, key) {
 			missing = append(missing, key)
 		}
 	}
@@ -941,8 +1012,10 @@ func (in *Installer) hookJobObject(p *k8sHookPlan, env, outs map[string]string, 
 	}
 	var inputFiles, secretFiles []any
 	for _, key := range p.hook.Keys() {
-		if _, ok := env[key]; ok {
-			if i, isInput := s.Input(key); isInput && i.File() {
+		i, isInput := s.Input(key)
+		// An advanced file input left alone has no value recorded, and its file all the same, empty.
+		if _, ok := env[key]; ok || isInput && i.File() && i.Advanced {
+			if isInput && i.File() {
 				// A value kept from a release that asked it here has no file: the input is not asked now.
 				if !i.OnKubernetes() {
 					continue

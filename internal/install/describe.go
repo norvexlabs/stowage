@@ -88,13 +88,15 @@ type Description struct {
 
 // DescribedSecret is a secret the release generates: for each shape the release declares, how
 // `secrets rotate` changes it there (rotateWay: RotatePasses, RotateReplace or RotateNone) and
-// whether `secrets set` takes a chosen value there (settableOn); and whether a service reads it
-// from a file.
+// whether `secrets set` takes a chosen value there (settableOn); whether a service reads it
+// from a file; and whether the release's own check must agree before --finish (finish_check).
 type DescribedSecret struct {
 	Key      string            `json:"key"`
 	Rotate   map[string]string `json:"rotate"`
 	Settable map[string]bool   `json:"settable"`
 	AsFile   bool              `json:"as_file"`
+	// FinishCheck: `--finish` is refused, exit 3, while the release still needs the previous value.
+	FinishCheck bool `json:"finish_check"`
 }
 
 // DescribedRoute is a front route: its name, and the host port it binds in loopback mode when
@@ -176,7 +178,7 @@ func Describe(r *Release) Description {
 		Secrets:        []DescribedSecret{},
 	}
 	for _, sec := range r.Spec.Secrets {
-		ds := DescribedSecret{Key: sec.Key, Rotate: map[string]string{}, Settable: map[string]bool{}, AsFile: sec.AsFile}
+		ds := DescribedSecret{Key: sec.Key, Rotate: map[string]string{}, Settable: map[string]bool{}, AsFile: sec.AsFile, FinishCheck: sec.FinishCheck != nil}
 		for _, shape := range d.Shapes {
 			ds.Rotate[shape], ds.Settable[shape] = rotateWay(sec, shape), settableOn(sec, shape)
 		}
@@ -350,6 +352,9 @@ func (d Description) print(w io.Writer) error {
 		}
 		if sec.AsFile {
 			tags = append(tags, "as file")
+		}
+		if sec.FinishCheck {
+			tags = append(tags, "finish checked")
 		}
 		fmt.Fprintf(&b, "secret    %s (%s)\n", sec.Key, strings.Join(tags, ", "))
 	}

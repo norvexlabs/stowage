@@ -162,7 +162,7 @@ data:
 secrets:
   - { key: ENCRYPTION_KEY,          gen: hex32, as_file: true }   # a file the api mounts, never a variable
   - { key: SESSION_SECRET,          gen: hex32, replace: true }    # secrets rotate, in one pass
-  - { key: INTERNAL_SERVICE_SECRET, gen: hex32, rotation: true }   # secrets rotate
+  - { key: INTERNAL_SERVICE_SECRET, finish_check: { image: provision, cmd: [rotation.py], env: [INTERNAL_SERVICE_SECRET] }, gen: hex32, rotation: true }   # secrets rotate: --finish drops the old value on finish_check's exit 0 alone
   - { key: POSTGRES_PASSWORD,       gen: pass18 }
   - { key: APP_DB_PASSWORD,         gen: pass18 }
   - { key: OPS_PASSWORD,            gen: pass18, settable: true }   # the ops route's login; secrets set

@@ -667,7 +667,8 @@ sudo <short>-stow network attach --role ROLE --mac MAC [--mode dhcp|static|none]
   address — IPv4, else IPv6 (a network without IPv4) — on the first network by name that gives
   it one and is not `internal: true` (the host
   has no route into an internal network); a service on internal networks alone is not ready.
-- `secrets rotate` is the Docker shape's, its three passes and its one pass alike, run by the
+- `secrets rotate` is the Docker shape's, its three passes (a `finish_check` included, whose refusal
+  fails the job: exit 1) and its one pass alike, run by the
   daemon as a job (`rotate`) once the health gate judged the boot (its restarts could fail the
   gate's deadline), on the operator's socket alone; `<short>-stow` refuses a pass the secret does
   not take and asks the one pass's confirmation (or takes `--yes`) before it asks the daemon,

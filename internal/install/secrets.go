@@ -752,7 +752,8 @@ func (in *Installer) restoredSecret(k string) string {
 
 // madeAgainRecords writes the records of a first install: made_again when it is given a secrets
 // export (Export: a seeded file makes a plain install), and restore_awaited when that install awaits its data — its release runs backups (a
-// restore loads them), or its hook is given the file's provision values: the machine made again
+// restore loads them), its hook is given the file's provision values, or a finish check has to
+// read that data: the machine made again
 // is not the old one until a backup of it is loaded (restore), or the operator says it is
 // (provision, reset-db). One an earlier attempt left (its .env never written) is removed when
 // this install makes none. Run before .env, so no install exists without its records. It says
@@ -768,7 +769,7 @@ func (in *Installer) madeAgainRecords() (written []string, err error) {
 			return nil, fmt.Errorf("--secrets: %w", err)
 		}
 	}
-	awaits := again && (providers.RunsBackups(in.R.Spec) || len(in.restored.Provision) > 0 && h != nil)
+	awaits := again && (providers.RunsBackups(in.R.Spec) || len(in.restored.Provision) > 0 && h != nil || in.finishChecks())
 	for _, r := range []struct {
 		file string
 		on   bool

@@ -528,8 +528,8 @@ check: each runs the release it carries by design.
     An install made by an earlier Stowage has no `stowage-content.yaml` until its next start, and
     a rollback to a release it kept removes the file (the labels go with their compose file);
   - `provision.env` and the hook's `outputs` file;
-  - `.stowage-restore-awaited`, written by an install given `--secrets` with provision values
-    (with them, before its stack starts): while it is there no run provisions; `provision`, a
+  - `.stowage-restore-awaited`, written by an install given `--secrets` that awaits its data
+    (with the provision values it gives, before its stack starts): while it is there no run provisions; `provision`, a
     `restore` that loaded and `reset-db` remove it;
   - `<short>-stow`, `tls/cert.pem` and `tls/key.pem` (`byo`);
   - `snapshots/`, `.stowage-prev/`, `.stowage-failed/`, `.stowage-next-*/` (an installer
@@ -998,10 +998,11 @@ check: each runs the release it carries by design.
   seal"), and one an export without that key, or a backup without a seal, leaves unproven needs
   `--unrecorded`; a backup loaded by hand instead is followed
   by `provision`, which runs it, as it does an empty database. A file without provision values (or a
-  release without a hook) awaits its data too when the release runs backups — the install says so
+  release without a hook) awaits its data too when the release runs backups, or a secret of its has a
+  `finish_check`, which has to read that data — the install says so
   — until `restore` loads it, or `provision` (which, on a release without a hook, only ends the
   wait while one is awaited, and refuses `--set`) or `reset-db` says it is the install's; a release
-  with neither a hook nor backups awaits nothing. While it awaits, no backup is taken (a timer's
+  with none of a hook, backups and a `finish_check` awaits nothing. While it awaits, no backup is taken (a timer's
   run and `backup run` are refused naming the way on, an upgrade takes none first): it would store
   an empty machine beside the old one's backups. While it awaits, no start waits for the stack to
   be ready (`docker compose up --detach` without `--wait`, said by the start: `not waiting for the
@@ -1079,7 +1080,9 @@ check: each runs the release it carries by design.
     (refused while one is staged, or while `KEY_PREVIOUS` holds one: finish first);
   - without a flag, `KEY_NEXT` becomes `KEY`, the old value is kept as `KEY_PREVIOUS` (still
     accepted) and `KEY_NEXT` is emptied (refused when nothing is staged);
-  - `--finish` empties `KEY_PREVIOUS`; with it empty already, it changes nothing and succeeds.
+  - `--finish` empties `KEY_PREVIOUS`; with it empty already, it changes nothing and succeeds. A
+    secret whose spec entry has a `finish_check` asks the release first, and keeps the value on any
+    answer but yes (see "The finish check" below).
   `--finish` while a new value is staged is refused. A pass run again once its state is recorded
   (its restart failed) changes nothing and brings the stack up again. Between two passes every
   service runs with both values it may meet, so none refuses the other age's tokens. `KEY_NEXT` and `KEY_PREVIOUS` are recorded empty from the first install (or the
@@ -1088,6 +1091,31 @@ check: each runs the release it carries by design.
   while one is staged, else `KEY_PREVIOUS`; empty outside a rotation, as the two are never both
   set), each pass and each upgrade writing it again: a service that accepts one more value beside
   `KEY` reads `${KEY_ACCEPTED}` alone. It is a secret, as the two are.
+- **The finish check** (`finish_check: { image, cmd, env }` on a secret with `rotation: true`): for a
+  key that data is encrypted with, only the project knows when nothing needs the old value any more.
+  `secrets rotate KEY --finish` runs the check before it records anything, under the install's lock,
+  on every shape: a one-shot container of the release's image, confined as a handoff's `check` is (see
+  [kits](kits.md)), on the project's `default` network beside the running stack, for 30 minutes at
+  most. It gets the values Stowage provides, each route's URL and the keys its `env` lists (an input, a
+  secret or a safe default, never `KEY_PREVIOUS`: what does not read with `KEY` still needs the old
+  value), a file input or a secret delivered as a file as its file. Its exit status answers:
+  - 0: nothing needs the previous value, and `--finish` goes on;
+  - 2: it could not tell; any other below 125: still needed. Either way `--finish` is refused (exit 3;
+    on the VM, where the host daemon's job runs it, the job fails: `rotate failed: KEY_PREVIOUS is
+    kept: …`, exit 1) with nothing changed, quoting the last line the check wrote on standard error (300 characters at most):
+    `KEY_PREVIOUS is kept: its finish_check (exit 1) says it is still needed: 12 values left;
+    `<short>-stow secrets rotate KEY --finish --dir D` asks again`.
+  A check that does not run to its end, its command not found or killed included (exit status 125 and
+  above), or its pod stopped (its deadline, an eviction, whatever its exit status), is an error (`KEY_PREVIOUS is kept, as its finish_check did not
+  run to its end: …`, exit 1), and nothing changed either. A container Docker could not start may exit 1,
+  as a check that refuses: the line quoted is then Docker's. Write nothing on standard output: Docker
+  throws it away, and a Kubernetes pod has one log for both, printed and quoted whole. It does not run
+  when `--finish` is refused for its order or has nothing to drop. An install that awaits its data
+  (made again by `--secrets`, not restored) refuses a checked `--finish`: the backup to come may need
+  the old value. No flag passes over the check, and no new rotation starts while it refuses: a check
+  whose remaining values read with neither key exits 0, as the old key would not bring them back. A
+  backup taken before the data was encrypted again still needs the old value: keep a `secrets export`
+  made before the rotation as long as such a backup is kept.
 - `secrets rotate KEY` replaces a generated secret whose spec entry has `replace: true` (the
   publisher's word that nothing the data keeps is made with it: a session signing key, an
   internal client secret, one delivered as a file) in one pass, without `--stage` or `--finish`
@@ -1553,7 +1581,9 @@ check: each runs the release it carries by design.
   file, and the host's other users stay out), named `<KEY>-<12 hex of the value's digest>`, and
   records its path as `STOWAGE_INPUT_FILE_<KEY>` in `.env`, relative to the install directory, for
   every file input whatever its `when` or `shapes`; a value left empty writes an empty file, so a
-  mount never makes a directory. A service mounts it: `- ${STOWAGE_INPUT_FILE_CA}:/etc/app/ca.pem:ro`.
+  mount never makes a directory. With `advanced: true` it is never asked (`--set-file`, `--answers` or
+  the VM's settings give it) and its file is empty until then; `status` shows it as a `tunable` by
+  `sha256:<12 hex>`, a secret one `<redacted>`. A service mounts it: `- ${STOWAGE_INPUT_FILE_CA}:/etc/app/ca.pem:ro`.
   A new value is a new path, so compose recreates the services mounting it; the files of earlier
   values and of inputs no longer declared are removed once the stack has started (a warning when
   that fails). `uninstall` keeps them with `.env`, and `--data` removes them. Lint refuses `${KEY}`

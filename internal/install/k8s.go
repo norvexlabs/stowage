@@ -1241,6 +1241,11 @@ func (in *Installer) k8sDeploy(ctx context.Context, upgrade bool) (err error) {
 			return err
 		}
 	}
+	// Every install that waits has its Secret: without one, the wait is an attempt's that stopped.
+	leftWait := awaited && restoredOuts == nil && !upgrade && len(in.recorded) == 0
+	if leftWait {
+		awaited = false
+	}
 	args := helmDeploy(major, k, chart, valuesFile, !awaited)
 	if upgrade {
 		// helm keeps the values given before, over the new chart's own: the operator's and the
@@ -1251,17 +1256,25 @@ func (in *Installer) k8sDeploy(ctx context.Context, upgrade bool) (err error) {
 		args = append(args, "--values", f)
 	}
 	if o.DryRun {
-		if restoredOuts != nil {
+		if restoredOuts != nil && !givesValue(restoredOuts) {
+			o.logf("--secrets: a run marks the release as awaiting its data (label %s on the Secret %s)", restoreAwaitedLabel, k.provisionName())
+		} else if restoredOuts != nil {
 			o.logf("--secrets: a run writes the provision hook's values %s into the Secret %s, and the hook waits for the backup they belong to", strings.Join(sortedKeys(in.restored.Provision), ", "), k.provisionName())
 		}
 		c := m.Artifacts.Chart
 		return in.printDeploy(d, args, map[string]string{chart: "oci://" + prefix + "/" + c.Repository + "@" + c.Digest, valuesFile: "<the values above>"}, plan)
 	}
 	mutated = true // the Secrets, then helm
-	if err := in.applySecrets(ctx, d); err != nil {
+	if leftWait {
+		if err := in.k8sForgetWait(ctx); err != nil {
+			return err
+		}
+	}
+	// First: the release's Secret, once there, refuses --secrets, so no run records it without the wait.
+	if err := in.k8sWriteRestoredOutputs(ctx, restoredOuts, d.namespace); err != nil {
 		return err
 	}
-	if err := in.k8sWriteRestoredOutputs(ctx, restoredOuts); err != nil {
+	if err := in.applySecrets(ctx, d); err != nil {
 		return err
 	}
 	// The schema before helm migrates, which a rollback past this upgrade is checked against; empty
@@ -1277,7 +1290,7 @@ func (in *Installer) k8sDeploy(ctx context.Context, upgrade bool) (err error) {
 	}
 	o.logf("helm: %s %s %s (chart %s) in %s", map[bool]string{false: "installing", true: "upgrading to"}[upgrade], m.Name, m.ProjectVersion, m.Artifacts.Chart.Version, k.Namespace)
 	if awaited {
-		o.logf("helm: not waiting for the release to be ready: it awaits its data (label %s on the Secret %s), so a release that is not ready is neither failed nor rolled back; `%s` once the backup is loaded runs the provision hook and ends the wait", restoreAwaitedLabel, k.provisionName(), in.k8sCtl("provision"))
+		o.logf("helm: not waiting for the release to be ready: it awaits its data (label %s on the Secret %s), so a release that is not ready is neither failed nor rolled back; `%s` once the backup is loaded runs the provision hook, if any, and ends the wait", restoreAwaitedLabel, k.provisionName(), in.k8sCtl("provision"))
 	}
 	if err := in.helmWaited(ctx, "helm: waiting for "+k.Release, args); err != nil {
 		if sysctls {
@@ -1652,7 +1665,7 @@ func (in *Installer) givenValue(i input) string {
 	if v, ok := in.O.Set[i.Key]; ok {
 		return v
 	}
-	if v := in.inputEnv(i.Key); v != "" && !i.Advanced {
+	if v := in.inputEnv(i.Key); v != "" {
 		return v
 	}
 	return in.O.Answers[i.Key]

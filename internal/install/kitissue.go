@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	// KitService and KitCompose are the one-shot container a handoff's run or check is on Docker and
-	// the VM, and the file naming it, removed after each run.
+	// KitService and KitCompose are the one-shot container a handoff's run or check, or a secret's
+	// finish check, is on Docker and the VM, and the file naming it, removed after each run.
 	KitService = "stowage-kit"
 	KitCompose = ".stowage-kit.yaml"
 
@@ -150,7 +150,7 @@ func (in *Installer) kitContainer(ctx, runCtx context.Context, env *EnvFile, ste
 	if hosts := in.targetHosts(); len(hosts) > 0 {
 		svc["extra_hosts"] = hosts
 	}
-	file, err := serviceFile("a handoff's step", KitService, svc)
+	file, err := serviceFile("a one-shot step", KitService, svc)
 	if err != nil {
 		return err
 	}
@@ -162,10 +162,19 @@ func (in *Installer) kitContainer(ctx, runCtx context.Context, env *EnvFile, ste
 	for _, k := range sortedKeys(vars) {
 		environ = append(environ, k+"="+vars[k])
 	}
+	stream := in.O.Log
+	if in.stepLog != nil {
+		// The step's own words alone: without this, compose writes the container's progress among them.
+		environ = append(environ, "COMPOSE_PROGRESS=quiet")
+		stream = in.stepLog
+		if in.O.Log != nil {
+			stream = io.MultiWriter(in.O.Log, in.stepLog)
+		}
+	}
 	_, runErr := in.runNamed(runCtx, name, Cmd{
 		Args:   append(in.composeBase(KitCompose), "run", "--rm", "--no-deps", "-T", "--name", name, KitService),
 		Env:    environ,
-		Stream: in.O.Log,
+		Stream: stream,
 		Stdout: stdout,
 	})
 	return hookRanAs(runErr, user)
@@ -279,15 +288,7 @@ func (in *Installer) CheckKit(ctx context.Context, handoff, instance string) (in
 	}
 	runCtx, cancel := context.WithTimeout(ctx, provisionTimeout)
 	defer cancel()
-	err = in.kitContainer(ctx, runCtx, env, h.Check, kitVars(h, instance, nil), io.Discard, func() bool { return false })
-	if err == nil {
-		return KitProven, nil
-	}
-	var ec interface{ ExitCode() int }
-	if errors.As(err, &ec) && runCtx.Err() == nil {
-		return ec.ExitCode(), nil
-	}
-	return 0, err
+	return exitOf(runCtx, in.kitContainer(ctx, runCtx, env, h.Check, kitVars(h, instance, nil), io.Discard, func() bool { return false }))
 }
 
 // handoffCheck refuses a check no run should start: a handoff without one, or an instance no script

@@ -2,15 +2,12 @@ package install
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"bytes"
 
 	"github.com/norvexlabs/stowage/internal/providers"
 	"github.com/norvexlabs/stowage/internal/spec"
@@ -166,11 +163,7 @@ func (in *Installer) k8sKitRun(ctx context.Context, p *k8sHookPlan, answers map[
 			return nil, err
 		}
 	}
-	job, err := json.Marshal(in.hookJobObject(p, env, outs, chart, nil))
-	if err != nil {
-		return nil, err
-	}
-	if _, err := in.kubectl(ctx, Cmd{Args: []string{"create", "--filename", "-"}, Stdin: bytes.NewReader(job)}); err != nil {
+	if err := in.createJob(ctx, in.hookJobObject(p, env, outs, chart, nil)); err != nil {
 		overlap = strings.Contains(err.Error(), "AlreadyExists")
 		if !overlap {
 			// An answer lost may hide a Job the server took: its name was free, so it is this run's.
@@ -193,6 +186,9 @@ func (in *Installer) k8sKitRun(ctx context.Context, p *k8sHookPlan, answers map[
 			delete(got, key)
 		}
 		return got, nil
+	}
+	if errors.Is(runErr, errJobReplaced) {
+		return nil, runErr // the objects of these names are the other run's now
 	}
 	if p.exitOnly {
 		in.k8sKitDone(ctx)

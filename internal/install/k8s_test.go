@@ -62,6 +62,7 @@ type fakeKube struct {
 	manifest     string           // `helm get manifest`
 	claims       []string         // the PersistentVolumeClaims `kubectl get` lists
 	deleteErr    error            // `kubectl delete` fails
+	patchErr     error            // `kubectl patch` fails
 	deleteJobErr error            // `kubectl delete job` fails
 	kitReadErrs  int              // reads of a kit's Secret that fail, once a Job was created
 	kitReadFails string           // the kit's Secret whose reads always fail
@@ -210,6 +211,9 @@ func (k kubeTool) Run(_ context.Context, c Cmd) ([]byte, error) {
 		}
 		return nil, nil
 	case "kubectl patch":
+		if f.patchErr != nil {
+			return nil, f.patchErr
+		}
 		raw, err := os.ReadFile(a[slices.Index(a, "--patch-file")+1])
 		if err != nil {
 			return nil, err

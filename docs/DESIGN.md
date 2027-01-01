@@ -111,7 +111,9 @@ restarting before that still needs it. The path is relative because compose reso
 project directory, so a moved install keeps working. A provision hook naming a file input
 gets the same file at a fixed path, which its variable holds: its container is made anew each run,
 so the digest has no work to do there, and the install's relative path means nothing inside it. The
-run writes the file itself, as `provision` has no start to. The file is 0644 in a 0700 directory rather
+run writes the file itself, as `provision` has no start to. An
+`advanced` one left alone records nothing and has its file all the same, empty, so a mount never depends
+on an answer. The file is 0644 in a 0700 directory rather
 than 0600: the installer cannot know the uid a container runs as, and only that directory's
 owner and the container it is mounted in reach the file.
 Service names starting `stowage-` are Stowage's: the front is the `stowage-front` service, added
@@ -1487,7 +1489,7 @@ Stowage calls a project's programs: the two never share a reader.
 | 21 | Health gate / auto-rollback | failure → prints the rollback command **C** | helm `--atomic` reverts **C** | health gate: deadline, all-healthy, diagnostics, grub fallback, loop guard; kept at a rollback barrier **C** |
 | 22 | Manual rollback | barrier + reads-newer check, else prints the command that loads the upgrade's dump **C** | `helm rollback` after the barrier + reads-newer check in a pod (`shapes.kubernetes.schema`) **C** | `<short>-stow rollback`, rollback-check refuses only on proof **C** |
 | 23 | Reset data | `reset-db`: stack down, the `data.reset` volumes deleted (`keep_on_reset` kept), provisioned as first installed **C** | `k8s reset-db`: uninstall, the release's claims deleted, installed again with its values and Secrets **C** | `reset-db`, a host daemon job, the Docker shape's, no reboot **C** |
-| 24 | Rotate secrets | `secrets rotate KEY` for `rotation: true`, three passes (`--stage` → `KEY_NEXT` accepted; swap → `KEY_PREVIOUS` accepted; `--finish`), the stack up again at each; `replace: true` in one pass, confirmed first (nothing of the old value kept: the publisher's word that nothing the data keeps is made with it; lint refuses it on what the database's service reads) **C** | `k8s secrets rotate`: the same three passes on the Secret, each workload's rollout restarted and awaited **C**; the one pass not yet **X** | the Docker shape's verb, a host daemon job on the operator's socket alone **C** |
+| 24 | Rotate secrets | `secrets rotate KEY` for `rotation: true`, three passes (`--stage` → `KEY_NEXT` accepted; swap → `KEY_PREVIOUS` accepted; `--finish`, once the secret's `finish_check` agrees), the stack up again at each; `replace: true` in one pass, confirmed first (nothing of the old value kept: the publisher's word that nothing the data keeps is made with it; lint refuses it on what the database's service reads) **C** | `k8s secrets rotate`: the same three passes on the Secret, each workload's rollout restarted and awaited **C**; the one pass not yet **X** | the Docker shape's verb, a host daemon job on the operator's socket alone **C** |
 | 24b | Set a secret | `secrets set KEY` for `settable: true` (opt-in: a database password or an encryption key changed in `.env` alone breaks the data made with it), the value on standard input, the stack up again **C** | not yet **X** | the Docker shape's verb, a host daemon job on the operator's socket alone **C** |
 | 24c | Show a login | `secrets show KEY` for `settable: true`, standard output a terminal or refused; the closing report names the logins and the verb **C** | `k8s secrets show`, from the release's Secret (or its secret files' one) **C** | the Docker shape's verb, the host daemon's answer on the operator's socket alone, never logged **C** |
 | 25 | Registry credential rotation | `.env` / installer flag **C** | pull Secret **C** | sealed env + `reconfigure-userdata` **C** → the pull account the OS bundle carries; an install's own login, `registry-login` / `--registry-login-file` on every shape (Kubernetes: the pull Secret it writes), comes before it, after the password a run sets; a mirror without one: root's Docker login on the VM |
@@ -3218,6 +3220,21 @@ every shape, the VM end-to-end test upgrading through it), then the health gate.
 - **`KEY_ACCEPTED` is derived, never chosen**: written from `KEY_NEXT` and `KEY_PREVIOUS` by
   every pass, upgrade and install, since the two are never both set; a compose file or a chart
   reading it alone accepts what both would.
+- **The last pass of a rotation asks the project** (`secrets[].finish_check`): Stowage cannot know when
+  nothing needs the previous value. For a secret that signs tokens, waiting their lifetime is enough;
+  data encrypted with a key stays so until the application encrypts it again, and a `--finish` before
+  that loses it. So the release answers, before anything is recorded, where `health` and the provision
+  hook run after the value is gone. It is a step shaped as a handoff's `check`, one contract (exit 0,
+  2 unknown, any other no), and unknown keeps the value. No flag overrides it: a check that can only
+  refuse for ever is the project's bug, and one whose remaining values no key reads answers 0. On
+  Kubernetes its Job holds the step's container alone, its exit status read from the pod's: a handoff's
+  check records its own in a Secret, as its run does, which takes an account, the installer's image and
+  so the registry; `k8s secrets rotate` reads none. It takes the provision Job's name, since a longer
+  one could pass a Job's 63 characters with a long release name, and a refusal there would hold the
+  rotation for good. Every Job Stowage creates, and its pod,
+  carries a label of its run, so a run never reads, nor deletes, the Job another put in its place. With no lock there, the values are read again after it, and a previous value that
+  changed meanwhile is not dropped on its answer. A release is run by the installer it carries, which
+  reads its own spec, so the key adds no feature to `needs`.
 - **The month guard refuses at release time only**: `lint` stays a warning, so a project checks
   and plans across a month's turn, and `ship` and the commit hook — the two ways a release
   starts — refuse; `promote` re-tags a published release, whatever its month.

@@ -380,7 +380,14 @@ the current directory. A release with no chart (published without the shape) is 
   one), one after the other (`kubectl rollout restart`, then `kubectl
   rollout status`, each bounded by `--timeout`). The chart gives `KEY_NEXT` and `KEY_PREVIOUS`
   (or `KEY_ACCEPTED`, the one of them that holds a value, as on Docker; the Secret holds the three)
-  to the pods that check the value.
+  to the pods that check the value. A secret's `finish_check` (see "The finish check" in
+  [installer](installer.md)) runs before `--finish` changes the Secret, as the Job
+  `<release>-stowage` (the provision Job's name: refused while a hook runs), of the check's container
+  alone, its exit status read from its pod and its log printed; the Job is deleted after it. It reads
+  no registry, and needs no more of the account than to create, read and delete Jobs, read pods and
+  their logs, and read ConfigMaps (another is refused first, naming what it lacks); it gets the keys of the chart's ConfigMap
+  `<release>-stowage-provision` too, as the hook. A `KEY_PREVIOUS` that changed while the check ran is
+  refused, nothing dropped.
 - `secrets export --recipient age1…` (repeatable, 1 to 16 keys, classic `age1…` or post-quantum
   `age1pq1…`, never both in one list, classic keys alone warned about, as on Docker; `-o FILE`, default
   `<name>-secrets.age`, 0600, never over a file; `-` for standard output) writes the release's
@@ -428,7 +435,9 @@ the current directory. A release with no chart (published without the shape) is 
   backup into the release's database, then `k8s provision` runs the hook, and removes the label
   once it succeeds. While the label is there, helm judges no readiness (no `--wait`, no
   rollback on failure; see the deploy above), which that data may hold. A file without provision values awaits nothing: the hook runs as on any first
-  install. `--dry-run` says what a run would write there, and writes nothing.
+  install; unless a secret of the release has a `finish_check`, which has to read that data: the label is
+  then written all the same, and on a release without a hook `k8s provision` only ends the wait (it
+  refuses `--set`, and runs nothing). `--dry-run` says what a run would write there, and writes nothing.
 - `reset-db` takes the release back to its first setup, run by the installer of the release it
   runs (another is refused, as is a `pending-…` release and a project whose `data.reset` names
   nothing). With `--new-baseline`, run by the installer of a release at another schema baseline,

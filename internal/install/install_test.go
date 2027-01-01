@@ -63,6 +63,7 @@ type fakeDocker struct {
 	hookStop  func() // stops the run as the installer would (its context), after the output
 	// kitOut is what a handoff's step prints on stdout, then fails with kitErr; kitEnv its environment.
 	kitOut   string
+	kitSays  string // what it writes on standard error
 	kitErr   error
 	kitEnv   []string
 	kitFile  string // the step's compose file, read when it ran
@@ -295,6 +296,9 @@ func (f *fakeDocker) Run(_ context.Context, c Cmd) ([]byte, error) {
 		f.kitEnv = c.Env
 		raw, _ := os.ReadFile(filepath.Join(c.Args[2], KitCompose))
 		f.kitFile = string(raw)
+		if c.Stream != nil {
+			_, _ = io.WriteString(c.Stream, f.kitSays)
+		}
 		if _, err := io.WriteString(c.Stdout, f.kitOut); err != nil {
 			return nil, err
 		}

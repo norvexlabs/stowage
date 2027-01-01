@@ -218,6 +218,14 @@ func (in *Installer) RotateSecret(ctx context.Context, key, pass string) error {
 		return err
 	}
 	get := func(k string) string { v, _ := env.Get(k); return v }
+	if finishChecked(sec, pass, get) {
+		if in.restoreAwaited() {
+			return in.finishAwaitsData(key, in.awaitedHint())
+		}
+		if err := in.finishAgreed(in.fixOn(onDocker, onVM), sec, func(in *Installer) (int, error) { return in.finishCheck(ctx, env, sec) }); err != nil {
+			return err
+		}
+	}
 	what, err := in.rotatePass(in.fixOn(onDocker, onVM), sec, pass, get, env.Set)
 	if err != nil {
 		return err
@@ -265,6 +273,28 @@ func (in *Installer) K8sRotateSecret(ctx context.Context, key, pass string) erro
 	}
 	if rec == nil {
 		return fmt.Errorf("release %s in %s has no Secret %s", k.Release, k.Namespace, k.envSecret())
+	}
+	if finishChecked(sec, pass, func(k string) string { return rec[k] }) {
+		awaited, err := in.k8sAwaitsData(ctx)
+		if err != nil {
+			return err
+		}
+		if awaited {
+			return in.finishAwaitsData(key, fmt.Sprintf("load its backup into the release's database, then `%s`", in.k8sCtl("provision")))
+		}
+		if err := in.finishAgreed(onK8s, sec, func(in *Installer) (int, error) { return in.k8sFinishCheck(ctx, cur.Registry, sec) }); err != nil {
+			return err
+		}
+		// No lock here, and the check may be long: the values are read again, and what it answered
+		// for must be what this pass drops.
+		prev := rec[PreviousVar(key)]
+		if rec, err = in.readSecret(ctx, k.envSecret()); err != nil {
+			return err
+		}
+		if rec == nil || rec[PreviousVar(key)] != prev {
+			again := in.secretsCmd(onK8s, "rotate "+key+" --finish")
+			return refuse(again, "%s changed while its finish_check ran (another rotation?): nothing is dropped; `%s` asks again", PreviousVar(key), again)
+		}
 	}
 	what, err := in.rotatePass(onK8s, sec, pass, func(k string) string { return rec[k] }, func(k, v string) { rec[k] = v })
 	if err != nil {

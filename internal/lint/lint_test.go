@@ -190,6 +190,33 @@ func TestAHandoffStepListsItsFiles(t *testing.T) {
 	}
 }
 
+// A file input may be advanced: its file is written all the same, empty while nothing gives it.
+func TestAFileInputMayBeAdvanced(t *testing.T) {
+	t.Parallel()
+	root := testutil.CopyExample(t, "full")
+	testutil.Edit(t, root, specFile, "type: pem, optional: true", "type: pem, advanced: true, optional: true")
+	if errs := errorsOf(run(t, root)); len(errs) > 0 {
+		t.Fatalf("errors:\n%s", strings.Join(errs, "\n"))
+	}
+}
+
+// An input a finish check alone reads is read.
+func TestAFinishCheckReadsItsInputs(t *testing.T) {
+	t.Parallel()
+	for env, warned := range map[string]bool{"[INTERNAL_SERVICE_SECRET, NEEDLE]": false, "[INTERNAL_SERVICE_SECRET]": true} {
+		root := testutil.CopyExample(t, "full")
+		testutil.Edit(t, root, specFile, "cmd: [rotation.py], env: [INTERNAL_SERVICE_SECRET]", "cmd: [rotation.py], env: "+env)
+		testutil.Edit(t, root, specFile, "\ninputs:\n", "\ninputs:\n  - { key: NEEDLE, prompt: n, optional: true }\n")
+		var b strings.Builder
+		for _, p := range run(t, root).Findings {
+			fmt.Fprintln(&b, p)
+		}
+		if strings.Contains(b.String(), "NEEDLE") != warned {
+			t.Errorf("env %s: NEEDLE reported is %v, want %v:\n%s", env, !warned, warned, b.String())
+		}
+	}
+}
+
 func TestRegistryPrefixes(t *testing.T) {
 	t.Parallel()
 	for p, ok := range map[string]bool{
@@ -502,7 +529,11 @@ func TestEachRuleFiresOnFull(t *testing.T) {
 		{"l4 service scaled", []edit{{cp, "  echo:\n    image: ${STOWAGE_IMAGE_INGEST}\n", "  echo:\n    scale: 2\n    image: ${STOWAGE_IMAGE_INGEST}\n"}}, nil, "deploy/compose.yaml: services.echo: 2 containers: the VM runs echo on the host's network (the L4 route echo), where one container holds its ports"},
 		{"file input type named", []edit{{sp, "type: pem, optional: true", "type: text, optional: true"}}, nil, `"text": expected file or pem`},
 		{"file input default", []edit{{sp, "type: pem, optional: true", "type: pem, default: x, optional: true"}}, nil, "a file input is given as a file: no default"},
-		{"file input advanced", []edit{{sp, "type: pem, optional: true", "type: pem, advanced: true, optional: true"}}, nil, "a file input is mounted by a service, so asked: not advanced"},
+		{"file input advanced and required", []edit{{sp, "type: pem, optional: true", "type: pem, advanced: true, required: true"}}, nil, "an advanced input is never asked and takes the compose file's default: no required, no default"},
+		{"finish check without rotation", []edit{{sp, "gen: hex32, rotation: true }", "gen: hex32, replace: true }"}}, nil, "secrets[2].finish_check: INTERNAL_SERVICE_SECRET does not rotate"},
+		{"finish check image", []edit{{sp, "finish_check: { image: provision,", "finish_check: { image: nope,"}}, nil, `secrets[2].finish_check.image: "nope" is not an images key`},
+		{"finish check cmd", []edit{{sp, "cmd: [rotation.py]", "cmd: []"}}, nil, "secrets[2].finish_check.cmd: is required"},
+		{"finish check env", []edit{{sp, "cmd: [rotation.py], env: [INTERNAL_SERVICE_SECRET]", "cmd: [rotation.py], env: [INTERNAL_SERVICE_SECRET_PREVIOUS]"}}, nil, "secrets[2].finish_check.env[0]: INTERNAL_SERVICE_SECRET_PREVIOUS is no input, secret or safe default"},
 		{"file input as text", []edit{{cp, "ORG_NAME: ${ORG_NAME}", "ORG_NAME: ${API_CA_BUNDLE}"}}, nil, "${API_CA_BUNDLE} is a file input: what is recorded for it is no text to read; mount ${STOWAGE_INPUT_FILE_API_CA_BUNDLE}"},
 		{"file path of no file input", []edit{{cp, "${STOWAGE_INPUT_FILE_API_CA_BUNDLE}", "${STOWAGE_INPUT_FILE_ORG_NAME}"}}, nil, "STOWAGE_INPUT_FILE_ORG_NAME names no file input"},
 		{"file path of no input", []edit{{cp, "${STOWAGE_INPUT_FILE_API_CA_BUNDLE}", "${STOWAGE_INPUT_FILE_NOPE}"}}, nil, "STOWAGE_INPUT_FILE_NOPE names no file input"},

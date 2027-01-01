@@ -115,9 +115,9 @@ func (in *Installer) k8sRestartList(changed []string) []string {
 	keys := sortedKeys(in.O.givenInputs())
 	for _, key := range slices.Concat(sortedKeys(in.O.Set), sortedKeys(in.O.Answers), changed) {
 		_, was := in.recorded[key]
-		// One given empty back to its default may have left the Secret in a run that failed.
+		// An advanced one is unrecorded while nothing gives it, its readers running all the same.
 		i, isInput := in.R.Spec.Input(key)
-		if was = was || i.Advanced && in.givenValue(input{Input: i}) == ""; was && isInput && !slices.Contains(keys, key) {
+		if (was || i.Advanced) && isInput && !slices.Contains(keys, key) {
 			keys = append(keys, key)
 		}
 	}

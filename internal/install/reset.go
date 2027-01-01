@@ -558,7 +558,7 @@ func (in *Installer) K8sReset(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if hook != nil {
+	if hook != nil || in.finishChecks() {
 		if _, err := in.readSecret(ctx, k.hookName()); err != nil {
 			return err
 		}
@@ -673,7 +673,7 @@ func (in *Installer) K8sReset(ctx context.Context) error {
 			return kept(err, claims)
 		}
 	}
-	if hook != nil {
+	if hook != nil || in.finishChecks() { // a finish check's: it marks a release awaiting its data
 		if _, err := in.kubectl(ctx, Cmd{Args: []string{"delete", "secret", k.hookName(), "--ignore-not-found"}}); err != nil {
 			return kept(err, nil)
 		}

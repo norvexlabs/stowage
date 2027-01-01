@@ -894,9 +894,8 @@ func nftDropsInput(text string) bool {
 // maxHandoffName bounds a handoff's name, which reaches a Kubernetes Job's, with the release's.
 const maxHandoffName = 24
 
-// handoffs checks the issuer's side of each handoff: a name, its target, its questions, its steps and
-// what it gives. The target's own inputs are its installer's to check: lint cannot see its spec.
-func (l *linter) handoffs() {
+// stepKeys are the keys a one-shot step's env may list, each with what it is.
+func (l *linter) stepKeys() map[string]string {
 	known := map[string]string{}
 	for _, i := range l.s.Inputs {
 		known[i.Key] = "an input"
@@ -907,27 +906,37 @@ func (l *linter) handoffs() {
 	for k := range l.s.SafeDefaults {
 		known[k] = "a safe default"
 	}
-	reservedKey := func(k string) bool { return strings.HasPrefix(k, "STOWAGE_") || strings.HasPrefix(k, "COMPOSE_") }
-	step := func(w string, st *spec.HandoffStep) {
-		if _, ok := l.s.Images[st.Image]; !ok {
-			l.errf(w+".image", "%q is not an images key", st.Image)
-		}
-		if len(st.Cmd) == 0 {
-			l.errf(w+".cmd", "is required")
-		}
-		seen := map[string]bool{}
-		for i, k := range st.Env {
-			kw := fmt.Sprintf("%s.env[%d]", w, i)
-			// A file input and a secret delivered as a file reach the step as their files, as the hook's.
-			switch {
-			case seen[k]:
-				l.errf(kw, "%s is listed twice", k)
-			case known[k] == "":
-				l.errf(kw, "%s is no input, secret or safe default", k)
-			}
-			seen[k] = true
-		}
+	return known
+}
+
+// step checks a one-shot step, a handoff's or a secret's finish check, at w: its image, its
+// command and the keys its env lists, each one of known (stepKeys).
+func (l *linter) step(w string, st *spec.HandoffStep, known map[string]string) {
+	if _, ok := l.s.Images[st.Image]; !ok {
+		l.errf(w+".image", "%q is not an images key", st.Image)
 	}
+	if len(st.Cmd) == 0 {
+		l.errf(w+".cmd", "is required")
+	}
+	seen := map[string]bool{}
+	for i, k := range st.Env {
+		kw := fmt.Sprintf("%s.env[%d]", w, i)
+		// A file input and a secret delivered as a file reach the step as their files, as the hook's.
+		switch {
+		case seen[k]:
+			l.errf(kw, "%s is listed twice", k)
+		case known[k] == "":
+			l.errf(kw, "%s is no input, secret or safe default", k)
+		}
+		seen[k] = true
+	}
+}
+
+// handoffs checks the issuer's side of each handoff: a name, its target, its questions, its steps and
+// what it gives. The target's own inputs are its installer's to check: lint cannot see its spec.
+func (l *linter) handoffs() {
+	known := l.stepKeys()
+	reservedKey := func(k string) bool { return strings.HasPrefix(k, "STOWAGE_") || strings.HasPrefix(k, "COMPOSE_") }
 	names := map[string]bool{}
 	for n, h := range l.s.Handoffs {
 		w := fmt.Sprintf("handoffs[%d]", n)
@@ -962,9 +971,9 @@ func (l *linter) handoffs() {
 				l.errf(fmt.Sprintf("%s.gives[%d]", w, i), "%s is what the handoff asks, which the run receives: a kit holds what it issues, under another name", k)
 			}
 		}
-		step(w+".run", &h.Run)
+		l.step(w+".run", &h.Run, known)
 		if h.Check != nil {
-			step(w+".check", h.Check)
+			l.step(w+".check", h.Check, known)
 		}
 		if len(h.Gives) == 0 {
 			l.errf(w+".gives", "is required: a kit holds what its run gives")

@@ -299,7 +299,7 @@ ctl v1.sh k8s install --namespace notes2 --release notes2 --secrets secrets.yaml
 [[ $(kubectl get -n notes2 secret notes2-stowage -o jsonpath='{.data.ADMIN_EMAIL}' | base64 -d) == "$email" ]] || fail "the second release does not take ADMIN_EMAIL from the export's given inputs"
 [[ $(kubectl get -n notes2 secret notes2-stowage-provision -o jsonpath='{.data.ADMIN_PASSWORD}' | base64 -d) == "$hookpw" ]] || fail "the second release's outputs Secret does not hold what the hook returned"
 [[ $(kubectl get -n notes2 secret notes2-stowage-provision -o jsonpath='{.metadata.labels.stowage\.dev/restore-awaited}') == true ]] || fail "the outputs Secret is not marked as awaiting a backup"
-grep -qF 'not provisioned: the provision hook' "$WORK/restore.log" || { cat "$WORK/restore.log"; fail "the install with --secrets ran the hook on an empty database"; }
+grep -qF 'not provisioned: the release was made with the --secrets of another install' "$WORK/restore.log" || { cat "$WORK/restore.log"; fail "the install with --secrets ran the hook on an empty database"; }
 ! grep -qF -- "$session" "$WORK/restore.log" || fail "the install with --secrets logged a value"
 ctl v1.sh k8s provision --namespace notes2 --release notes2 >"$WORK/restore-prov.log" 2>&1 || { cat "$WORK/restore-prov.log"; cluster_logs >&2; fail "k8s provision after the restore"; }
 [[ -z $(kubectl get -n notes2 secret notes2-stowage-provision -o jsonpath='{.metadata.labels.stowage\.dev/restore-awaited}') ]] || fail "k8s provision left the restore-awaited label"

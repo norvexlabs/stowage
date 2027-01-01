@@ -111,7 +111,7 @@ func TestEveryHandoffFieldIsDecidedInDescribe(t *testing.T) {
 // describeSecretFields maps each field of spec.Secret to the JSON key describe gives it, or "" for
 // one it leaves out on purpose (how a value is generated is the release's own).
 var describeSecretFields = map[string]string{"Key": "key", "Gen": "", "Rotation": "rotate", "Replace": "rotate",
-	"Settable": "settable", "AsFile": "as_file"}
+	"FinishCheck": "finish_check", "Settable": "settable", "AsFile": "as_file"}
 
 func TestEverySecretFieldIsDecidedInDescribe(t *testing.T) {
 	t.Parallel()
@@ -134,13 +134,13 @@ func TestEverySecretFieldIsDecidedInDescribe(t *testing.T) {
 		}
 	}
 	// Each way on each shape: Kubernetes takes the three passes alone, and has no `secrets set`.
-	secrets := []spec.Secret{{Key: "P", Gen: "hex32", Rotation: true}, {Key: "R", Gen: "hex32", Replace: true},
+	secrets := []spec.Secret{{Key: "P", Gen: "hex32", Rotation: true, FinishCheck: &spec.HandoffStep{}}, {Key: "R", Gen: "hex32", Replace: true},
 		{Key: "S", Gen: "pass18", Settable: true, AsFile: true}}
 	every := spec.Shapes{Docker: &spec.DockerShape{}, Kubernetes: &spec.K8sShape{}, Kairos: &spec.KairosShape{}}
 	got := Describe(&Release{Spec: &spec.Spec{Secrets: secrets, Shapes: every}, Manifest: &release.Manifest{}}).Secrets
 	no := map[string]bool{onDocker: false, onK8s: false, onVM: false}
 	want := []DescribedSecret{
-		{Key: "P", Rotate: map[string]string{onDocker: RotatePasses, onK8s: RotatePasses, onVM: RotatePasses}, Settable: no},
+		{Key: "P", Rotate: map[string]string{onDocker: RotatePasses, onK8s: RotatePasses, onVM: RotatePasses}, Settable: no, FinishCheck: true},
 		{Key: "R", Rotate: map[string]string{onDocker: RotateReplace, onK8s: RotateNone, onVM: RotateReplace}, Settable: no},
 		{Key: "S", Rotate: map[string]string{onDocker: RotateNone, onK8s: RotateNone, onVM: RotateNone},
 			Settable: map[string]bool{onDocker: true, onK8s: false, onVM: true}, AsFile: true}}

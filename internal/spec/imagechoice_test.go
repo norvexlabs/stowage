@@ -15,8 +15,9 @@ func TestHookImagesNameEveryImageAHookReads(t *testing.T) {
 		Health:   Provider{Name: "command", Config: map[string]any{"image": "tools"}},
 		Database: &Database{SchemaCompat: Provider{Name: "sql", Config: map[string]any{"reads_newer_image": "api"}}},
 		Handoffs: []Handoff{{Run: HandoffStep{Image: "kit"}, Check: &HandoffStep{Image: "kitcheck"}}},
+		Secrets:  []Secret{{Key: "A"}, {Key: "B", FinishCheck: &HandoffStep{Image: "rotated"}}},
 	}
-	if got, want := s.HookImages(), []string{"api", "backup", "kit", "kitcheck", "tools"}; !slices.Equal(got, want) {
+	if got, want := s.HookImages(), []string{"api", "backup", "kit", "kitcheck", "rotated", "tools"}; !slices.Equal(got, want) {
 		t.Errorf("%v, want %v", got, want)
 	}
 }
